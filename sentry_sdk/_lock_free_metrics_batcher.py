@@ -55,8 +55,8 @@ class _Window:
 
 class LockFreeMetricsBatcher(Batcher["Metric"]):
     MAX_UNSAMPLED_BEFORE_FLUSH = 1000
-    MAX_UNSAMPLED_BEFORE_DROP = 10_000
-    MAX_KEPT_PER_WINDOW = 10_000
+    MAX_UNSAMPLED_BEFORE_DROP = 5_000
+    MAX_KEPT_PER_WINDOW = 5_000
     FLUSH_WAIT_TIME = 5.0
 
     TYPE = "trace_metric"

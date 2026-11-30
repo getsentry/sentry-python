@@ -630,12 +630,12 @@ def test_metrics_window_sampling_drops_after_max_reached(
     sentry_init, capture_items, capture_record_lost_event_calls
 ):
     sentry_init(
-        _experiments={"metrics_window_sampling": {"test.sampled": 2000, "test.late": 2}}
+        _experiments={"metrics_window_sampling": {"test.sampled": 1000, "test.late": 2}}
     )
     items = capture_items("trace_metric")
     record_lost_event_calls = capture_record_lost_event_calls()
 
-    for _ in range(10_020):
+    for _ in range(5_020):
         sentry_sdk.metrics.count("test.sampled", 1)
     for _ in range(5):
         sentry_sdk.metrics.count("test.late", 1)
@@ -643,10 +643,10 @@ def test_metrics_window_sampling_drops_after_max_reached(
     get_client().flush()
 
     metrics = [item.payload for item in items]
-    assert len(metrics) == 10_000
+    assert len(metrics) == 5_000
     for metric in metrics:
         assert metric["name"] == "test.sampled"
-        assert metric["attributes"]["sentry.client_sample_rate"] == 10_000 / 10_020
+        assert metric["attributes"]["sentry.client_sample_rate"] == 5_000 / 5_020
 
     assert record_lost_event_calls == [
         ("sample_rate", "trace_metric", None, 25),
