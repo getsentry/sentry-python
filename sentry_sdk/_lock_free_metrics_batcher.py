@@ -105,18 +105,19 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
         if self._flusher_claim.setdefault("flusher", claim) is not claim:
             return True
 
-        flusher = threading.Thread(target=self._flush_loop)
-        flusher.daemon = True
+        self._flusher_pid = pid
+
+        self._flusher = threading.Thread(target=self._flush_loop)
+        self._flusher.daemon = True
+
         try:
-            flusher.start()
+            self._flusher.start()
         except RuntimeError:
             # Unfortunately at this point the interpreter is in a state that no
             # longer allows us to spawn a thread and we have to bail.
             self._running = False
             return False
 
-        self._flusher = flusher
-        self._flusher_pid = pid
         return True
 
     def add(self, item: "Metric") -> None:
