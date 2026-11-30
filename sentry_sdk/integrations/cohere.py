@@ -2,9 +2,10 @@ import sys
 from functools import wraps
 from typing import TYPE_CHECKING
 
+from sentry_conventions.attributes import ATTRIBUTE_NAMES
+
 from sentry_sdk import consts
 from sentry_sdk.ai.utils import set_data_normalized
-from sentry_sdk.consts import SPANDATA
 from sentry_sdk.traces import Span
 
 if TYPE_CHECKING:
@@ -44,32 +45,32 @@ except ImportError:
 
 
 COLLECTED_CHAT_PARAMS = {
-    "model": SPANDATA.AI_MODEL_ID,
-    "k": SPANDATA.AI_TOP_K,
-    "p": SPANDATA.AI_TOP_P,
-    "seed": SPANDATA.AI_SEED,
-    "frequency_penalty": SPANDATA.AI_FREQUENCY_PENALTY,
-    "presence_penalty": SPANDATA.AI_PRESENCE_PENALTY,
-    "raw_prompting": SPANDATA.AI_RAW_PROMPTING,
+    "model": ATTRIBUTE_NAMES._AI_MODEL_ID,
+    "k": ATTRIBUTE_NAMES.AI_TOP_K,
+    "p": ATTRIBUTE_NAMES.AI_TOP_P,
+    "seed": ATTRIBUTE_NAMES.AI_SEED,
+    "frequency_penalty": ATTRIBUTE_NAMES.AI_FREQUENCY_PENALTY,
+    "presence_penalty": ATTRIBUTE_NAMES.AI_PRESENCE_PENALTY,
+    "raw_prompting": ATTRIBUTE_NAMES.AI_RAW_PROMPTING,
 }
 
 COLLECTED_PII_CHAT_PARAMS = {
-    "tools": SPANDATA.AI_TOOLS,
-    "preamble": SPANDATA.AI_PREAMBLE,
+    "tools": ATTRIBUTE_NAMES.AI_TOOLS,
+    "preamble": ATTRIBUTE_NAMES.AI_PREAMBLE,
 }
 
 COLLECTED_CHAT_RESP_ATTRS = {
-    "generation_id": SPANDATA.AI_GENERATION_ID,
-    "is_search_required": SPANDATA.AI_SEARCH_REQUIRED,
-    "finish_reason": SPANDATA.AI_FINISH_REASON,
+    "generation_id": ATTRIBUTE_NAMES.AI_GENERATION_ID,
+    "is_search_required": ATTRIBUTE_NAMES.AI_IS_SEARCH_REQUIRED,
+    "finish_reason": ATTRIBUTE_NAMES.AI_FINISH_REASON,
 }
 
 COLLECTED_PII_CHAT_RESP_ATTRS = {
-    "citations": SPANDATA.AI_CITATIONS,
-    "documents": SPANDATA.AI_DOCUMENTS,
-    "search_queries": SPANDATA.AI_SEARCH_QUERIES,
-    "search_results": SPANDATA.AI_SEARCH_RESULTS,
-    "tool_calls": SPANDATA.AI_TOOL_CALLS,
+    "citations": ATTRIBUTE_NAMES.AI_CITATIONS,
+    "documents": ATTRIBUTE_NAMES.AI_DOCUMENTS,
+    "search_queries": ATTRIBUTE_NAMES.AI_SEARCH_QUERIES,
+    "search_results": ATTRIBUTE_NAMES.AI_SEARCH_RESULTS,
+    "tool_calls": ATTRIBUTE_NAMES.AI_TOOL_CALLS,
 }
 
 
@@ -105,28 +106,28 @@ def _wrap_chat(f: "Callable[..., Any]", streaming: bool) -> "Callable[..., Any]"
             if hasattr(res, "text"):
                 set_data_normalized(
                     span,
-                    SPANDATA.AI_RESPONSES,
+                    ATTRIBUTE_NAMES.AI_RESPONSES,
                     [res.text],
                 )
-            for pii_attr in COLLECTED_PII_CHAT_RESP_ATTRS:
+            for pii_attr, key in COLLECTED_PII_CHAT_RESP_ATTRS.items():
                 if hasattr(res, pii_attr):
-                    set_data_normalized(span, "ai." + pii_attr, getattr(res, pii_attr))
+                    set_data_normalized(span, key, getattr(res, pii_attr))
 
-        for attr in COLLECTED_CHAT_RESP_ATTRS:
+        for attr, key in COLLECTED_CHAT_RESP_ATTRS.items():
             if hasattr(res, attr):
-                set_data_normalized(span, "ai." + attr, getattr(res, attr))
+                set_data_normalized(span, key, getattr(res, attr))
 
         if hasattr(res, "meta"):
             if hasattr(res.meta, "billed_units"):
                 if res.meta.billed_units.input_tokens is not None:
                     span.set_attribute(
-                        SPANDATA.GEN_AI_USAGE_INPUT_TOKENS,
+                        ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS,
                         res.meta.billed_units.input_tokens,
                     )
 
                 if res.meta.billed_units.output_tokens is not None:
                     span.set_attribute(
-                        SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS,
+                        ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS,
                         res.meta.billed_units.output_tokens,
                     )
 
@@ -135,19 +136,20 @@ def _wrap_chat(f: "Callable[..., Any]", streaming: bool) -> "Callable[..., Any]"
                     and res.meta.billed_units.output_tokens is not None
                 ):
                     span.set_attribute(
-                        SPANDATA.GEN_AI_USAGE_TOTAL_TOKENS,
+                        ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS,
                         res.meta.billed_units.input_tokens
                         + res.meta.billed_units.output_tokens,
                     )
             elif hasattr(res.meta, "tokens"):
                 if res.meta.tokens.input_tokens is not None:
                     span.set_attribute(
-                        SPANDATA.GEN_AI_USAGE_INPUT_TOKENS, res.meta.tokens.input_tokens
+                        ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS,
+                        res.meta.tokens.input_tokens,
                     )
 
                 if res.meta.tokens.output_tokens is not None:
                     span.set_attribute(
-                        SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS,
+                        ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS,
                         res.meta.tokens.output_tokens,
                     )
 
@@ -156,12 +158,14 @@ def _wrap_chat(f: "Callable[..., Any]", streaming: bool) -> "Callable[..., Any]"
                     and res.meta.tokens.output_tokens is not None
                 ):
                     span.set_attribute(
-                        SPANDATA.GEN_AI_USAGE_TOTAL_TOKENS,
+                        ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS,
                         res.meta.tokens.input_tokens + res.meta.tokens.output_tokens,
                     )
 
             if hasattr(res.meta, "warnings"):
-                set_data_normalized(span, SPANDATA.AI_WARNINGS, res.meta.warnings)
+                set_data_normalized(
+                    span, ATTRIBUTE_NAMES.AI_WARNINGS, res.meta.warnings
+                )
 
     @wraps(f)
     def new_chat(*args: "Any", **kwargs: "Any") -> "Any":
@@ -179,8 +183,8 @@ def _wrap_chat(f: "Callable[..., Any]", streaming: bool) -> "Callable[..., Any]"
         span = sentry_sdk.start_span(
             name="cohere.client.Chat",
             attributes={
-                "sentry.op": consts.OP.GEN_AI_CHAT,
-                "sentry.origin": CohereIntegration.origin,
+                ATTRIBUTE_NAMES.SENTRY_OP: consts.OP.GEN_AI_CHAT,
+                ATTRIBUTE_NAMES.SENTRY_ORIGIN: CohereIntegration.origin,
             },
         )
 
@@ -198,7 +202,7 @@ def _wrap_chat(f: "Callable[..., Any]", streaming: bool) -> "Callable[..., Any]"
             if sentry_sdk.get_client().options["data_collection"]["gen_ai"]["inputs"]:
                 set_data_normalized(
                     span,
-                    SPANDATA.AI_INPUT_MESSAGES,
+                    ATTRIBUTE_NAMES.AI_INPUT_MESSAGES,
                     list(
                         map(
                             lambda x: {
@@ -217,7 +221,7 @@ def _wrap_chat(f: "Callable[..., Any]", streaming: bool) -> "Callable[..., Any]"
             for k, v in COLLECTED_CHAT_PARAMS.items():
                 if k in kwargs:
                     set_data_normalized(span, v, kwargs[k])
-            set_data_normalized(span, SPANDATA.AI_STREAMING, False)
+            set_data_normalized(span, ATTRIBUTE_NAMES.AI_STREAMING, False)
 
             if streaming:
                 old_iterator = res
@@ -273,8 +277,8 @@ def _wrap_embed(f: "Callable[..., Any]") -> "Callable[..., Any]":
         with sentry_sdk.start_span(
             name="Cohere Embedding Creation",
             attributes={
-                "sentry.op": consts.OP.GEN_AI_EMBEDDINGS,
-                "sentry.origin": CohereIntegration.origin,
+                ATTRIBUTE_NAMES.SENTRY_OP: consts.OP.GEN_AI_EMBEDDINGS,
+                ATTRIBUTE_NAMES.SENTRY_ORIGIN: CohereIntegration.origin,
             },
         ) as span:
             if (
@@ -284,18 +288,20 @@ def _wrap_embed(f: "Callable[..., Any]") -> "Callable[..., Any]":
                 ]
             ):
                 if isinstance(kwargs["texts"], str):
-                    set_data_normalized(span, SPANDATA.AI_TEXTS, [kwargs["texts"]])
+                    set_data_normalized(
+                        span, ATTRIBUTE_NAMES.AI_TEXTS, [kwargs["texts"]]
+                    )
                 elif (
                     isinstance(kwargs["texts"], list)
                     and len(kwargs["texts"]) > 0
                     and isinstance(kwargs["texts"][0], str)
                 ):
                     set_data_normalized(
-                        span, SPANDATA.AI_INPUT_MESSAGES, kwargs["texts"]
+                        span, ATTRIBUTE_NAMES.AI_INPUT_MESSAGES, kwargs["texts"]
                     )
 
             if "model" in kwargs:
-                set_data_normalized(span, SPANDATA.AI_MODEL_ID, kwargs["model"])
+                set_data_normalized(span, ATTRIBUTE_NAMES._AI_MODEL_ID, kwargs["model"])
             try:
                 res = f(*args, **kwargs)
             except Exception as e:
@@ -310,12 +316,12 @@ def _wrap_embed(f: "Callable[..., Any]") -> "Callable[..., Any]":
             ):
                 if res.meta.billed_units.input_tokens is not None:
                     span.set_attribute(
-                        SPANDATA.GEN_AI_USAGE_INPUT_TOKENS,
+                        ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS,
                         res.meta.billed_units.input_tokens,
                     )
 
                     span.set_attribute(
-                        SPANDATA.GEN_AI_USAGE_TOTAL_TOKENS,
+                        ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS,
                         res.meta.billed_units.input_tokens,
                     )
             return res

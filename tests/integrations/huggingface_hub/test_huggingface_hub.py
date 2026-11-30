@@ -3,9 +3,9 @@ from typing import TYPE_CHECKING
 
 import pytest
 from huggingface_hub import InferenceClient
+from sentry_conventions.attributes import ATTRIBUTE_NAMES
 
 import sentry_sdk
-from sentry_sdk.consts import SPANDATA
 from sentry_sdk.integrations.huggingface_hub import HuggingfaceHubIntegration
 from sentry_sdk.utils import package_version, safe_serialize
 from tests.conftest import ApproxDict
@@ -438,39 +438,43 @@ def test_text_generation(
     spans = [item.payload for item in items]
     span = None
     for sp in spans:
-        if "sentry.op" in sp["attributes"] and sp["attributes"]["sentry.op"].startswith(
-            "gen_ai"
-        ):
+        if ATTRIBUTE_NAMES.SENTRY_OP in sp["attributes"] and sp["attributes"][
+            ATTRIBUTE_NAMES.SENTRY_OP
+        ].startswith("gen_ai"):
             assert span is None, "there is exactly one gen_ai span"
             span = sp
-        elif "sentry.op" in sp["attributes"]:
+        elif ATTRIBUTE_NAMES.SENTRY_OP in sp["attributes"]:
             # there should be no other spans, just the gen_ai span
             # and optionally some http.client spans from talking to the hf api
-            assert sp["attributes"]["sentry.op"] == "http.client"
+            assert sp["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "http.client"
 
     assert span is not None
 
-    assert span["attributes"]["sentry.op"] == "gen_ai.text_completion"
+    assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "gen_ai.text_completion"
     assert span["name"] == "text_completion test-model"
-    assert span["attributes"]["sentry.origin"] == "auto.ai.huggingface_hub"
+    assert (
+        span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "auto.ai.huggingface_hub"
+    )
 
     expected_data = {
-        "gen_ai.operation.name": "text_completion",
-        "gen_ai.request.model": "test-model",
-        "gen_ai.response.finish_reasons": "length",
-        "gen_ai.response.streaming": False,
-        "gen_ai.usage.total_tokens": 10,
-        "sentry.op": "gen_ai.text_completion",
-        "sentry.origin": "auto.ai.huggingface_hub",
+        ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME: "text_completion",
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL: "test-model",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_FINISH_REASONS: "length",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_STREAMING: False,
+        ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS: 10,
+        ATTRIBUTE_NAMES.SENTRY_OP: "gen_ai.text_completion",
+        ATTRIBUTE_NAMES.SENTRY_ORIGIN: "auto.ai.huggingface_hub",
     }
 
-    expected_data["gen_ai.request.messages"] = "Hello"
-    expected_data["gen_ai.response.text"] = "[mocked] Hello! How can i help you?"
+    expected_data[ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES] = "Hello"
+    expected_data[ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT] = (
+        "[mocked] Hello! How can i help you?"
+    )
 
     assert span["attributes"] == ApproxDict(expected_data)
 
     # text generation does not set the response model
-    assert "gen_ai.response.model" not in span["attributes"]
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL not in span["attributes"]
 
 
 @pytest.mark.httpx_mock(assert_all_requests_were_expected=False)
@@ -503,39 +507,41 @@ def test_text_generation_no_sensitive_data(
     spans = [item.payload for item in items]
     span = None
     for sp in spans:
-        if "sentry.op" in sp["attributes"] and sp["attributes"]["sentry.op"].startswith(
-            "gen_ai"
-        ):
+        if ATTRIBUTE_NAMES.SENTRY_OP in sp["attributes"] and sp["attributes"][
+            ATTRIBUTE_NAMES.SENTRY_OP
+        ].startswith("gen_ai"):
             assert span is None, "there is exactly one gen_ai span"
             span = sp
-        elif "sentry.op" in sp["attributes"]:
+        elif ATTRIBUTE_NAMES.SENTRY_OP in sp["attributes"]:
             # there should be no other spans, just the gen_ai span
             # and optionally some http.client spans from talking to the hf api
-            assert sp["attributes"]["sentry.op"] == "http.client"
+            assert sp["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "http.client"
 
     assert span is not None
 
-    assert span["attributes"]["sentry.op"] == "gen_ai.text_completion"
+    assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "gen_ai.text_completion"
     assert span["name"] == "text_completion test-model"
-    assert span["attributes"]["sentry.origin"] == "auto.ai.huggingface_hub"
+    assert (
+        span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "auto.ai.huggingface_hub"
+    )
 
     expected_data = {
-        "gen_ai.operation.name": "text_completion",
-        "gen_ai.request.model": "test-model",
-        "gen_ai.response.finish_reasons": "length",
-        "gen_ai.response.streaming": False,
-        "gen_ai.usage.total_tokens": 10,
-        "sentry.op": "gen_ai.text_completion",
-        "sentry.origin": "auto.ai.huggingface_hub",
+        ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME: "text_completion",
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL: "test-model",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_FINISH_REASONS: "length",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_STREAMING: False,
+        ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS: 10,
+        ATTRIBUTE_NAMES.SENTRY_OP: "gen_ai.text_completion",
+        ATTRIBUTE_NAMES.SENTRY_ORIGIN: "auto.ai.huggingface_hub",
     }
 
-    assert "gen_ai.request.messages" not in expected_data
-    assert "gen_ai.response.text" not in expected_data
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in expected_data
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in expected_data
 
     assert span["attributes"] == ApproxDict(expected_data)
 
     # text generation does not set the response model
-    assert "gen_ai.response.model" not in span["attributes"]
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL not in span["attributes"]
 
 
 @pytest.mark.httpx_mock(assert_all_requests_were_expected=False)
@@ -570,40 +576,42 @@ def test_text_generation_streaming(
     spans = [item.payload for item in items]
     span = None
     for sp in spans:
-        if "sentry.op" in sp["attributes"] and sp["attributes"]["sentry.op"].startswith(
-            "gen_ai"
-        ):
+        if ATTRIBUTE_NAMES.SENTRY_OP in sp["attributes"] and sp["attributes"][
+            ATTRIBUTE_NAMES.SENTRY_OP
+        ].startswith("gen_ai"):
             assert span is None, "there is exactly one gen_ai span"
             span = sp
-        elif "sentry.op" in sp["attributes"]:
+        elif ATTRIBUTE_NAMES.SENTRY_OP in sp["attributes"]:
             # there should be no other spans, just the gen_ai span
             # and optionally some http.client spans from talking to the hf api
-            assert sp["attributes"]["sentry.op"] == "http.client"
+            assert sp["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "http.client"
 
     assert span is not None
 
-    assert span["attributes"]["sentry.op"] == "gen_ai.text_completion"
+    assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "gen_ai.text_completion"
     assert span["name"] == "text_completion test-model"
-    assert span["attributes"]["sentry.origin"] == "auto.ai.huggingface_hub"
+    assert (
+        span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "auto.ai.huggingface_hub"
+    )
 
     expected_data = {
-        "gen_ai.operation.name": "text_completion",
-        "gen_ai.request.model": "test-model",
-        "gen_ai.response.finish_reasons": "length",
-        "gen_ai.response.streaming": True,
-        "gen_ai.usage.total_tokens": 10,
-        "sentry.environment": "production",
-        "sentry.op": "gen_ai.text_completion",
-        "sentry.origin": "auto.ai.huggingface_hub",
+        ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME: "text_completion",
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL: "test-model",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_FINISH_REASONS: "length",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_STREAMING: True,
+        ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS: 10,
+        ATTRIBUTE_NAMES.SENTRY_ENVIRONMENT: "production",
+        ATTRIBUTE_NAMES.SENTRY_OP: "gen_ai.text_completion",
+        ATTRIBUTE_NAMES.SENTRY_ORIGIN: "auto.ai.huggingface_hub",
     }
 
-    expected_data["gen_ai.request.messages"] = "Hello"
-    expected_data["gen_ai.response.text"] = "the mocked model response"
+    expected_data[ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES] = "Hello"
+    expected_data[ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT] = "the mocked model response"
 
     assert span["attributes"] == ApproxDict(expected_data)
 
     # text generation does not set the response model
-    assert "gen_ai.response.model" not in span["attributes"]
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL not in span["attributes"]
 
 
 @pytest.mark.httpx_mock(assert_all_requests_were_expected=False)
@@ -637,40 +645,42 @@ def test_text_generation_streaming_no_sensitive_data(
     spans = [item.payload for item in items]
     span = None
     for sp in spans:
-        if "sentry.op" in sp["attributes"] and sp["attributes"]["sentry.op"].startswith(
-            "gen_ai"
-        ):
+        if ATTRIBUTE_NAMES.SENTRY_OP in sp["attributes"] and sp["attributes"][
+            ATTRIBUTE_NAMES.SENTRY_OP
+        ].startswith("gen_ai"):
             assert span is None, "there is exactly one gen_ai span"
             span = sp
-        elif "sentry.op" in sp["attributes"]:
+        elif ATTRIBUTE_NAMES.SENTRY_OP in sp["attributes"]:
             # there should be no other spans, just the gen_ai span
             # and optionally some http.client spans from talking to the hf api
-            assert sp["attributes"]["sentry.op"] == "http.client"
+            assert sp["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "http.client"
 
     assert span is not None
 
-    assert span["attributes"]["sentry.op"] == "gen_ai.text_completion"
+    assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "gen_ai.text_completion"
     assert span["name"] == "text_completion test-model"
-    assert span["attributes"]["sentry.origin"] == "auto.ai.huggingface_hub"
+    assert (
+        span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "auto.ai.huggingface_hub"
+    )
 
     expected_data = {
-        "gen_ai.operation.name": "text_completion",
-        "gen_ai.request.model": "test-model",
-        "gen_ai.response.finish_reasons": "length",
-        "gen_ai.response.streaming": True,
-        "gen_ai.usage.total_tokens": 10,
-        "sentry.environment": "production",
-        "sentry.op": "gen_ai.text_completion",
-        "sentry.origin": "auto.ai.huggingface_hub",
+        ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME: "text_completion",
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL: "test-model",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_FINISH_REASONS: "length",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_STREAMING: True,
+        ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS: 10,
+        ATTRIBUTE_NAMES.SENTRY_ENVIRONMENT: "production",
+        ATTRIBUTE_NAMES.SENTRY_OP: "gen_ai.text_completion",
+        ATTRIBUTE_NAMES.SENTRY_ORIGIN: "auto.ai.huggingface_hub",
     }
 
-    assert "gen_ai.request.messages" not in expected_data
-    assert "gen_ai.response.text" not in expected_data
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in expected_data
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in expected_data
 
     assert span["attributes"] == ApproxDict(expected_data)
 
     # text generation does not set the response model
-    assert "gen_ai.response.model" not in span["attributes"]
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL not in span["attributes"]
 
 
 @pytest.mark.httpx_mock(assert_all_requests_were_expected=False)
@@ -709,37 +719,39 @@ def test_chat_completion(
     spans = [item.payload for item in items]
     span = None
     for sp in spans:
-        if "sentry.op" in sp["attributes"] and sp["attributes"]["sentry.op"].startswith(
-            "gen_ai"
-        ):
+        if ATTRIBUTE_NAMES.SENTRY_OP in sp["attributes"] and sp["attributes"][
+            ATTRIBUTE_NAMES.SENTRY_OP
+        ].startswith("gen_ai"):
             assert span is None, "there is exactly one gen_ai span"
             span = sp
-        elif "sentry.op" in sp["attributes"]:
+        elif ATTRIBUTE_NAMES.SENTRY_OP in sp["attributes"]:
             # there should be no other spans, just the gen_ai span
             # and optionally some http.client spans from talking to the hf api
-            assert sp["attributes"]["sentry.op"] == "http.client"
+            assert sp["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "http.client"
 
     assert span is not None
 
-    assert span["attributes"]["sentry.op"] == "gen_ai.chat"
+    assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "gen_ai.chat"
     assert span["name"] == "chat test-model"
-    assert span["attributes"]["sentry.origin"] == "auto.ai.huggingface_hub"
+    assert (
+        span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "auto.ai.huggingface_hub"
+    )
 
     expected_data = {
-        "gen_ai.operation.name": "chat",
-        "gen_ai.request.model": "test-model",
-        "gen_ai.response.finish_reasons": "stop",
-        "gen_ai.response.model": "test-model-123",
-        "gen_ai.response.streaming": False,
-        "gen_ai.usage.input_tokens": 10,
-        "gen_ai.usage.output_tokens": 8,
-        "gen_ai.usage.total_tokens": 18,
-        "sentry.environment": "production",
-        "sentry.op": "gen_ai.chat",
-        "sentry.origin": "auto.ai.huggingface_hub",
+        ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME: "chat",
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL: "test-model",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_FINISH_REASONS: "stop",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL: "test-model-123",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_STREAMING: False,
+        ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS: 10,
+        ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS: 8,
+        ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS: 18,
+        ATTRIBUTE_NAMES.SENTRY_ENVIRONMENT: "production",
+        ATTRIBUTE_NAMES.SENTRY_OP: "gen_ai.chat",
+        ATTRIBUTE_NAMES.SENTRY_ORIGIN: "auto.ai.huggingface_hub",
     }
 
-    expected_data["gen_ai.request.messages"] = safe_serialize(
+    expected_data[ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES] = safe_serialize(
         [
             {
                 "role": "user",
@@ -748,7 +760,9 @@ def test_chat_completion(
             {"role": "user", "content": "Hello!"},
         ]
     )
-    expected_data["gen_ai.response.text"] = "[mocked] Hello! How can I help you today?"
+    expected_data[ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT] = (
+        "[mocked] Hello! How can I help you today?"
+    )
 
     assert span["attributes"] == ApproxDict(expected_data)
 
@@ -788,38 +802,40 @@ def test_chat_completion_no_sensitive_data(
     spans = [item.payload for item in items]
     span = None
     for sp in spans:
-        if "sentry.op" in sp["attributes"] and sp["attributes"]["sentry.op"].startswith(
-            "gen_ai"
-        ):
+        if ATTRIBUTE_NAMES.SENTRY_OP in sp["attributes"] and sp["attributes"][
+            ATTRIBUTE_NAMES.SENTRY_OP
+        ].startswith("gen_ai"):
             assert span is None, "there is exactly one gen_ai span"
             span = sp
-        elif "sentry.op" in sp["attributes"]:
+        elif ATTRIBUTE_NAMES.SENTRY_OP in sp["attributes"]:
             # there should be no other spans, just the gen_ai span
             # and optionally some http.client spans from talking to the hf api
-            assert sp["attributes"]["sentry.op"] == "http.client"
+            assert sp["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "http.client"
 
     assert span is not None
 
-    assert span["attributes"]["sentry.op"] == "gen_ai.chat"
+    assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "gen_ai.chat"
     assert span["name"] == "chat test-model"
-    assert span["attributes"]["sentry.origin"] == "auto.ai.huggingface_hub"
+    assert (
+        span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "auto.ai.huggingface_hub"
+    )
 
     expected_data = {
-        "gen_ai.operation.name": "chat",
-        "gen_ai.request.model": "test-model",
-        "gen_ai.response.finish_reasons": "stop",
-        "gen_ai.response.model": "test-model-123",
-        "gen_ai.response.streaming": False,
-        "gen_ai.usage.input_tokens": 10,
-        "gen_ai.usage.output_tokens": 8,
-        "gen_ai.usage.total_tokens": 18,
-        "sentry.environment": "production",
-        "sentry.op": "gen_ai.chat",
-        "sentry.origin": "auto.ai.huggingface_hub",
+        ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME: "chat",
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL: "test-model",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_FINISH_REASONS: "stop",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL: "test-model-123",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_STREAMING: False,
+        ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS: 10,
+        ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS: 8,
+        ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS: 18,
+        ATTRIBUTE_NAMES.SENTRY_ENVIRONMENT: "production",
+        ATTRIBUTE_NAMES.SENTRY_OP: "gen_ai.chat",
+        ATTRIBUTE_NAMES.SENTRY_ORIGIN: "auto.ai.huggingface_hub",
     }
 
-    assert "gen_ai.request.messages" not in expected_data
-    assert "gen_ai.response.text" not in expected_data
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in expected_data
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in expected_data
 
     assert span["attributes"] == ApproxDict(expected_data)
 
@@ -862,39 +878,41 @@ def test_chat_completion_streaming(
     spans = [item.payload for item in items]
     span = None
     for sp in spans:
-        if "sentry.op" in sp["attributes"] and sp["attributes"]["sentry.op"].startswith(
-            "gen_ai"
-        ):
+        if ATTRIBUTE_NAMES.SENTRY_OP in sp["attributes"] and sp["attributes"][
+            ATTRIBUTE_NAMES.SENTRY_OP
+        ].startswith("gen_ai"):
             assert span is None, "there is exactly one gen_ai span"
             span = sp
-        elif "sentry.op" in sp["attributes"]:
+        elif ATTRIBUTE_NAMES.SENTRY_OP in sp["attributes"]:
             # there should be no other spans, just the gen_ai span
             # and optionally some http.client spans from talking to the hf api
-            assert sp["attributes"]["sentry.op"] == "http.client"
+            assert sp["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "http.client"
 
     assert span is not None
 
-    assert span["attributes"]["sentry.op"] == "gen_ai.chat"
+    assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "gen_ai.chat"
     assert span["name"] == "chat test-model"
-    assert span["attributes"]["sentry.origin"] == "auto.ai.huggingface_hub"
+    assert (
+        span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "auto.ai.huggingface_hub"
+    )
 
     expected_data = {
-        "gen_ai.operation.name": "chat",
-        "gen_ai.request.model": "test-model",
-        "gen_ai.response.finish_reasons": "stop",
-        "gen_ai.response.model": "test-model-123",
-        "gen_ai.response.streaming": True,
-        "sentry.environment": "production",
-        "sentry.op": "gen_ai.chat",
-        "sentry.origin": "auto.ai.huggingface_hub",
+        ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME: "chat",
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL: "test-model",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_FINISH_REASONS: "stop",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL: "test-model-123",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_STREAMING: True,
+        ATTRIBUTE_NAMES.SENTRY_ENVIRONMENT: "production",
+        ATTRIBUTE_NAMES.SENTRY_OP: "gen_ai.chat",
+        ATTRIBUTE_NAMES.SENTRY_ORIGIN: "auto.ai.huggingface_hub",
     }
     # usage is not available in older versions of the library
     if HF_VERSION and HF_VERSION >= (0, 26, 0):
-        expected_data["gen_ai.usage.input_tokens"] = 183
-        expected_data["gen_ai.usage.output_tokens"] = 14
-        expected_data["gen_ai.usage.total_tokens"] = 197
+        expected_data[ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] = 183
+        expected_data[ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] = 14
+        expected_data[ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS] = 197
 
-    expected_data["gen_ai.request.messages"] = safe_serialize(
+    expected_data[ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES] = safe_serialize(
         [
             {
                 "role": "user",
@@ -903,7 +921,7 @@ def test_chat_completion_streaming(
             {"role": "user", "content": "Hello!"},
         ]
     )
-    expected_data["gen_ai.response.text"] = "the mocked model response"
+    expected_data[ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT] = "the mocked model response"
 
     assert span["attributes"] == ApproxDict(expected_data)
 
@@ -945,40 +963,42 @@ def test_chat_completion_streaming_no_sensitive_data(
     spans = [item.payload for item in items]
     span = None
     for sp in spans:
-        if "sentry.op" in sp["attributes"] and sp["attributes"]["sentry.op"].startswith(
-            "gen_ai"
-        ):
+        if ATTRIBUTE_NAMES.SENTRY_OP in sp["attributes"] and sp["attributes"][
+            ATTRIBUTE_NAMES.SENTRY_OP
+        ].startswith("gen_ai"):
             assert span is None, "there is exactly one gen_ai span"
             span = sp
-        elif "sentry.op" in sp["attributes"]:
+        elif ATTRIBUTE_NAMES.SENTRY_OP in sp["attributes"]:
             # there should be no other spans, just the gen_ai span
             # and optionally some http.client spans from talking to the hf api
-            assert sp["attributes"]["sentry.op"] == "http.client"
+            assert sp["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "http.client"
 
     assert span is not None
 
-    assert span["attributes"]["sentry.op"] == "gen_ai.chat"
+    assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "gen_ai.chat"
     assert span["name"] == "chat test-model"
-    assert span["attributes"]["sentry.origin"] == "auto.ai.huggingface_hub"
+    assert (
+        span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "auto.ai.huggingface_hub"
+    )
 
     expected_data = {
-        "gen_ai.operation.name": "chat",
-        "gen_ai.request.model": "test-model",
-        "gen_ai.response.finish_reasons": "stop",
-        "gen_ai.response.model": "test-model-123",
-        "gen_ai.response.streaming": True,
-        "sentry.environment": "production",
-        "sentry.op": "gen_ai.chat",
-        "sentry.origin": "auto.ai.huggingface_hub",
+        ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME: "chat",
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL: "test-model",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_FINISH_REASONS: "stop",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL: "test-model-123",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_STREAMING: True,
+        ATTRIBUTE_NAMES.SENTRY_ENVIRONMENT: "production",
+        ATTRIBUTE_NAMES.SENTRY_OP: "gen_ai.chat",
+        ATTRIBUTE_NAMES.SENTRY_ORIGIN: "auto.ai.huggingface_hub",
     }
     # usage is not available in older versions of the library
     if HF_VERSION and HF_VERSION >= (0, 26, 0):
-        expected_data["gen_ai.usage.input_tokens"] = 183
-        expected_data["gen_ai.usage.output_tokens"] = 14
-        expected_data["gen_ai.usage.total_tokens"] = 197
+        expected_data[ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] = 183
+        expected_data[ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] = 14
+        expected_data[ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS] = 197
 
-    assert "gen_ai.request.messages" not in expected_data
-    assert "gen_ai.response.text" not in expected_data
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in expected_data
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in expected_data
 
     assert span["attributes"] == ApproxDict(expected_data)
 
@@ -1013,30 +1033,32 @@ def test_chat_completion_api_error(
     spans = [item.payload for item in items if item.type == "span"]
     span = None
     for sp in spans:
-        if "sentry.op" in sp["attributes"] and sp["attributes"]["sentry.op"].startswith(
-            "gen_ai"
-        ):
+        if ATTRIBUTE_NAMES.SENTRY_OP in sp["attributes"] and sp["attributes"][
+            ATTRIBUTE_NAMES.SENTRY_OP
+        ].startswith("gen_ai"):
             assert span is None, "there is exactly one gen_ai span"
             span = sp
-        elif "sentry.op" in sp["attributes"]:
+        elif ATTRIBUTE_NAMES.SENTRY_OP in sp["attributes"]:
             # there should be no other spans, just the gen_ai span
             # and optionally some http.client spans from talking to the hf api
-            assert sp["attributes"]["sentry.op"] == "http.client"
+            assert sp["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "http.client"
 
     assert span is not None
 
-    assert span["attributes"]["sentry.op"] == "gen_ai.chat"
+    assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "gen_ai.chat"
     assert span["name"] == "chat test-model"
-    assert span["attributes"]["sentry.origin"] == "auto.ai.huggingface_hub"
+    assert (
+        span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "auto.ai.huggingface_hub"
+    )
     assert span["status"] == "error"
 
     assert error["contexts"]["trace"]["trace_id"] == span["trace_id"]
     expected_data = {
-        "gen_ai.operation.name": "chat",
-        "gen_ai.request.model": "test-model",
-        "sentry.environment": "production",
-        "sentry.op": "gen_ai.chat",
-        "sentry.origin": "auto.ai.huggingface_hub",
+        ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME: "chat",
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL: "test-model",
+        ATTRIBUTE_NAMES.SENTRY_ENVIRONMENT: "production",
+        ATTRIBUTE_NAMES.SENTRY_OP: "gen_ai.chat",
+        ATTRIBUTE_NAMES.SENTRY_ORIGIN: "auto.ai.huggingface_hub",
     }
     assert span["attributes"] == ApproxDict(expected_data)
 
@@ -1067,15 +1089,15 @@ def test_span_status_error(
     spans = [item.payload for item in items if item.type == "span"]
     span = None
     for sp in spans:
-        if "sentry.op" in sp["attributes"] and sp["attributes"]["sentry.op"].startswith(
-            "gen_ai"
-        ):
+        if ATTRIBUTE_NAMES.SENTRY_OP in sp["attributes"] and sp["attributes"][
+            ATTRIBUTE_NAMES.SENTRY_OP
+        ].startswith("gen_ai"):
             assert span is None, "there is exactly one gen_ai span"
             span = sp
-        elif "sentry.op" in sp["attributes"]:
+        elif ATTRIBUTE_NAMES.SENTRY_OP in sp["attributes"]:
             # there should be no other spans, just the gen_ai span
             # and optionally some http.client spans from talking to the hf api
-            assert sp["attributes"]["sentry.op"] == "http.client"
+            assert sp["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "http.client"
 
     assert span is not None
     assert span["status"] == "error"
@@ -1127,40 +1149,42 @@ def test_chat_completion_with_tools(
     spans = [item.payload for item in items]
     span = None
     for sp in spans:
-        if "sentry.op" in sp["attributes"] and sp["attributes"]["sentry.op"].startswith(
-            "gen_ai"
-        ):
+        if ATTRIBUTE_NAMES.SENTRY_OP in sp["attributes"] and sp["attributes"][
+            ATTRIBUTE_NAMES.SENTRY_OP
+        ].startswith("gen_ai"):
             assert span is None, "there is exactly one gen_ai span"
             span = sp
-        elif "sentry.op" in sp["attributes"]:
+        elif ATTRIBUTE_NAMES.SENTRY_OP in sp["attributes"]:
             # there should be no other spans, just the gen_ai span
             # and optionally some http.client spans from talking to the hf api
-            assert sp["attributes"]["sentry.op"] == "http.client"
+            assert sp["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "http.client"
 
     assert span is not None
 
-    assert span["attributes"]["sentry.op"] == "gen_ai.chat"
+    assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "gen_ai.chat"
     assert span["name"] == "chat test-model"
-    assert span["attributes"]["sentry.origin"] == "auto.ai.huggingface_hub"
+    assert (
+        span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "auto.ai.huggingface_hub"
+    )
 
     expected_data = {
-        "gen_ai.operation.name": "chat",
-        "gen_ai.request.available_tools": '[{"type": "function", "function": {"name": "get_weather", "description": "Get current weather", "parameters": {"type": "object", "properties": {"location": {"type": "string"}}, "required": ["location"]}}}]',
-        "gen_ai.request.model": "test-model",
-        "gen_ai.response.finish_reasons": "tool_calls",
-        "gen_ai.response.model": "test-model-123",
-        "gen_ai.usage.input_tokens": 10,
-        "gen_ai.usage.output_tokens": 8,
-        "gen_ai.usage.total_tokens": 18,
-        "sentry.environment": "production",
-        "sentry.op": "gen_ai.chat",
-        "sentry.origin": "auto.ai.huggingface_hub",
+        ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME: "chat",
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS: '[{"type": "function", "function": {"name": "get_weather", "description": "Get current weather", "parameters": {"type": "object", "properties": {"location": {"type": "string"}}, "required": ["location"]}}}]',
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL: "test-model",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_FINISH_REASONS: "tool_calls",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL: "test-model-123",
+        ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS: 10,
+        ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS: 8,
+        ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS: 18,
+        ATTRIBUTE_NAMES.SENTRY_ENVIRONMENT: "production",
+        ATTRIBUTE_NAMES.SENTRY_OP: "gen_ai.chat",
+        ATTRIBUTE_NAMES.SENTRY_ORIGIN: "auto.ai.huggingface_hub",
     }
 
-    expected_data["gen_ai.request.messages"] = (
+    expected_data[ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES] = (
         '[{"role": "user", "content": "What is the weather in Paris?"}]'
     )
-    expected_data["gen_ai.response.tool_calls"] = (
+    expected_data[ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS] = (
         '[{"function": {"arguments": {"location": "Paris"}, "name": "get_weather", "description": "None"}, "id": "call_123", "type": "function"}]'
     )
 
@@ -1212,39 +1236,41 @@ def test_chat_completion_with_tools_no_sensitive_data(
     spans = [item.payload for item in items]
     span = None
     for sp in spans:
-        if "sentry.op" in sp["attributes"] and sp["attributes"]["sentry.op"].startswith(
-            "gen_ai"
-        ):
+        if ATTRIBUTE_NAMES.SENTRY_OP in sp["attributes"] and sp["attributes"][
+            ATTRIBUTE_NAMES.SENTRY_OP
+        ].startswith("gen_ai"):
             assert span is None, "there is exactly one gen_ai span"
             span = sp
-        elif "sentry.op" in sp["attributes"]:
+        elif ATTRIBUTE_NAMES.SENTRY_OP in sp["attributes"]:
             # there should be no other spans, just the gen_ai span
             # and optionally some http.client spans from talking to the hf api
-            assert sp["attributes"]["sentry.op"] == "http.client"
+            assert sp["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "http.client"
 
     assert span is not None
 
-    assert span["attributes"]["sentry.op"] == "gen_ai.chat"
+    assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "gen_ai.chat"
     assert span["name"] == "chat test-model"
-    assert span["attributes"]["sentry.origin"] == "auto.ai.huggingface_hub"
+    assert (
+        span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "auto.ai.huggingface_hub"
+    )
 
     expected_data = {
-        "gen_ai.operation.name": "chat",
-        "gen_ai.request.model": "test-model",
-        "gen_ai.response.finish_reasons": "tool_calls",
-        "gen_ai.response.model": "test-model-123",
-        "gen_ai.usage.input_tokens": 10,
-        "gen_ai.usage.output_tokens": 8,
-        "gen_ai.usage.total_tokens": 18,
-        "sentry.environment": "production",
-        "sentry.op": "gen_ai.chat",
-        "sentry.origin": "auto.ai.huggingface_hub",
+        ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME: "chat",
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL: "test-model",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_FINISH_REASONS: "tool_calls",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL: "test-model-123",
+        ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS: 10,
+        ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS: 8,
+        ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS: 18,
+        ATTRIBUTE_NAMES.SENTRY_ENVIRONMENT: "production",
+        ATTRIBUTE_NAMES.SENTRY_OP: "gen_ai.chat",
+        ATTRIBUTE_NAMES.SENTRY_ORIGIN: "auto.ai.huggingface_hub",
     }
 
-    assert "gen_ai.request.messages" not in expected_data
-    assert "gen_ai.response.text" not in expected_data
-    assert "gen_ai.response.tool_calls" not in expected_data
-    assert "gen_ai.request.available_tools" not in span["attributes"]
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in expected_data
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in expected_data
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS not in expected_data
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS not in span["attributes"]
 
     assert span["attributes"] == ApproxDict(expected_data)
 
@@ -1298,44 +1324,48 @@ def test_chat_completion_streaming_with_tools(
     spans = [item.payload for item in items]
     span = None
     for sp in spans:
-        if "sentry.op" in sp["attributes"] and sp["attributes"]["sentry.op"].startswith(
-            "gen_ai"
-        ):
+        if ATTRIBUTE_NAMES.SENTRY_OP in sp["attributes"] and sp["attributes"][
+            ATTRIBUTE_NAMES.SENTRY_OP
+        ].startswith("gen_ai"):
             assert span is None, "there is exactly one gen_ai span"
             span = sp
-        elif "sentry.op" in sp["attributes"]:
+        elif ATTRIBUTE_NAMES.SENTRY_OP in sp["attributes"]:
             # there should be no other spans, just the gen_ai span
             # and optionally some http.client spans from talking to the hf api
-            assert sp["attributes"]["sentry.op"] == "http.client"
+            assert sp["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "http.client"
 
     assert span is not None
 
-    assert span["attributes"]["sentry.op"] == "gen_ai.chat"
+    assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "gen_ai.chat"
     assert span["name"] == "chat test-model"
-    assert span["attributes"]["sentry.origin"] == "auto.ai.huggingface_hub"
+    assert (
+        span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "auto.ai.huggingface_hub"
+    )
 
     expected_data = {
-        "gen_ai.operation.name": "chat",
-        "gen_ai.request.available_tools": '[{"type": "function", "function": {"name": "get_weather", "description": "Get current weather", "parameters": {"type": "object", "properties": {"location": {"type": "string"}}, "required": ["location"]}}}]',
-        "gen_ai.request.model": "test-model",
-        "gen_ai.response.finish_reasons": "tool_calls",
-        "gen_ai.response.model": "test-model-123",
-        "gen_ai.response.streaming": True,
-        "sentry.environment": "production",
-        "sentry.op": "gen_ai.chat",
-        "sentry.origin": "auto.ai.huggingface_hub",
+        ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME: "chat",
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS: '[{"type": "function", "function": {"name": "get_weather", "description": "Get current weather", "parameters": {"type": "object", "properties": {"location": {"type": "string"}}, "required": ["location"]}}}]',
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL: "test-model",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_FINISH_REASONS: "tool_calls",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL: "test-model-123",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_STREAMING: True,
+        ATTRIBUTE_NAMES.SENTRY_ENVIRONMENT: "production",
+        ATTRIBUTE_NAMES.SENTRY_OP: "gen_ai.chat",
+        ATTRIBUTE_NAMES.SENTRY_ORIGIN: "auto.ai.huggingface_hub",
     }
 
     if HF_VERSION and HF_VERSION >= (0, 26, 0):
-        expected_data["gen_ai.usage.input_tokens"] = 183
-        expected_data["gen_ai.usage.output_tokens"] = 14
-        expected_data["gen_ai.usage.total_tokens"] = 197
+        expected_data[ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] = 183
+        expected_data[ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] = 14
+        expected_data[ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS] = 197
 
-    expected_data["gen_ai.request.messages"] = (
+    expected_data[ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES] = (
         '[{"role": "user", "content": "What is the weather in Paris?"}]'
     )
-    expected_data["gen_ai.response.text"] = "response with tool calls follows"
-    expected_data["gen_ai.response.tool_calls"] = (
+    expected_data[ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT] = (
+        "response with tool calls follows"
+    )
+    expected_data[ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS] = (
         '[{"function": {"arguments": {"location": "Paris"}, "name": "get_weather"}, "id": "call_123", "type": "function", "index": "None"}]'
     )
 
@@ -1390,42 +1420,44 @@ def test_chat_completion_streaming_with_tools_no_sensitive_data(
     spans = [item.payload for item in items]
     span = None
     for sp in spans:
-        if "sentry.op" in sp["attributes"] and sp["attributes"]["sentry.op"].startswith(
-            "gen_ai"
-        ):
+        if ATTRIBUTE_NAMES.SENTRY_OP in sp["attributes"] and sp["attributes"][
+            ATTRIBUTE_NAMES.SENTRY_OP
+        ].startswith("gen_ai"):
             assert span is None, "there is exactly one gen_ai span"
             span = sp
-        elif "sentry.op" in sp["attributes"]:
+        elif ATTRIBUTE_NAMES.SENTRY_OP in sp["attributes"]:
             # there should be no other spans, just the gen_ai span
             # and optionally some http.client spans from talking to the hf api
-            assert sp["attributes"]["sentry.op"] == "http.client"
+            assert sp["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "http.client"
 
     assert span is not None
 
-    assert span["attributes"]["sentry.op"] == "gen_ai.chat"
+    assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "gen_ai.chat"
     assert span["name"] == "chat test-model"
-    assert span["attributes"]["sentry.origin"] == "auto.ai.huggingface_hub"
+    assert (
+        span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "auto.ai.huggingface_hub"
+    )
 
     expected_data = {
-        "gen_ai.operation.name": "chat",
-        "gen_ai.request.model": "test-model",
-        "gen_ai.response.finish_reasons": "tool_calls",
-        "gen_ai.response.model": "test-model-123",
-        "gen_ai.response.streaming": True,
-        "sentry.environment": "production",
-        "sentry.op": "gen_ai.chat",
-        "sentry.origin": "auto.ai.huggingface_hub",
+        ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME: "chat",
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL: "test-model",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_FINISH_REASONS: "tool_calls",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL: "test-model-123",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_STREAMING: True,
+        ATTRIBUTE_NAMES.SENTRY_ENVIRONMENT: "production",
+        ATTRIBUTE_NAMES.SENTRY_OP: "gen_ai.chat",
+        ATTRIBUTE_NAMES.SENTRY_ORIGIN: "auto.ai.huggingface_hub",
     }
 
     if HF_VERSION and HF_VERSION >= (0, 26, 0):
-        expected_data["gen_ai.usage.input_tokens"] = 183
-        expected_data["gen_ai.usage.output_tokens"] = 14
-        expected_data["gen_ai.usage.total_tokens"] = 197
+        expected_data[ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] = 183
+        expected_data[ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] = 14
+        expected_data[ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS] = 197
 
-    assert "gen_ai.request.messages" not in expected_data
-    assert "gen_ai.response.text" not in expected_data
-    assert "gen_ai.response.tool_calls" not in expected_data
-    assert "gen_ai.request.available_tools" not in span["attributes"]
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in expected_data
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in expected_data
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS not in expected_data
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS not in span["attributes"]
 
     assert span["attributes"] == ApproxDict(expected_data)
 
@@ -1454,20 +1486,20 @@ DATA_COLLECTION_TOOLS = [
         pytest.param(
             {"gen_ai": {"inputs": True, "outputs": False}},
             [
-                SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
             ],
             [
-                SPANDATA.GEN_AI_RESPONSE_TEXT,
+                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT,
             ],
             id="gen-ai-inputs-enabled-outputs-disabled",
         ),
         pytest.param(
             {"gen_ai": {"inputs": False, "outputs": True}},
             [
-                SPANDATA.GEN_AI_RESPONSE_TEXT,
+                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT,
             ],
             [
-                SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
             ],
             id="gen-ai-outputs-enabled-inputs-disabled",
         ),
@@ -1497,12 +1529,16 @@ def test_text_generation_data_collection(
     client.text_generation("Hello", stream=False, details=True)
     sentry_sdk.flush()
     spans = [item.payload for item in captured]
-    (span,) = [sp for sp in spans if sp["attributes"]["sentry.op"].startswith("gen_ai")]
+    (span,) = [
+        sp
+        for sp in spans
+        if sp["attributes"][ATTRIBUTE_NAMES.SENTRY_OP].startswith("gen_ai")
+    ]
     span_data = span["attributes"]
 
     expected_values = {
-        SPANDATA.GEN_AI_REQUEST_MESSAGES: "Hello",
-        SPANDATA.GEN_AI_RESPONSE_TEXT: "[mocked] Hello! How can i help you?",
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES: "Hello",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT: "[mocked] Hello! How can i help you?",
     }
 
     for key in expected_present:
@@ -1512,10 +1548,10 @@ def test_text_generation_data_collection(
     for key in expected_absent:
         assert key not in span_data, f"{key} should not have been collected"
 
-    assert span_data[SPANDATA.GEN_AI_OPERATION_NAME] == "text_completion"
-    assert span_data[SPANDATA.GEN_AI_REQUEST_MODEL] == "test-model"
-    assert span_data[SPANDATA.GEN_AI_RESPONSE_FINISH_REASONS] == "length"
-    assert span_data[SPANDATA.GEN_AI_USAGE_TOTAL_TOKENS] == 10
+    assert span_data[ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME] == "text_completion"
+    assert span_data[ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL] == "test-model"
+    assert span_data[ATTRIBUTE_NAMES.GEN_AI_RESPONSE_FINISH_REASONS] == "length"
+    assert span_data[ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS] == 10
 
 
 @pytest.mark.httpx_mock(assert_all_requests_were_expected=False)
@@ -1526,20 +1562,20 @@ def test_text_generation_data_collection(
         pytest.param(
             {"gen_ai": {"inputs": True, "outputs": False}},
             [
-                SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
             ],
             [
-                SPANDATA.GEN_AI_RESPONSE_TEXT,
+                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT,
             ],
             id="gen-ai-inputs-enabled-outputs-disabled",
         ),
         pytest.param(
             {"gen_ai": {"inputs": False, "outputs": True}},
             [
-                SPANDATA.GEN_AI_RESPONSE_TEXT,
+                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT,
             ],
             [
-                SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
             ],
             id="gen-ai-outputs-enabled-inputs-disabled",
         ),
@@ -1570,12 +1606,16 @@ def test_text_generation_streaming_data_collection(
         pass
     sentry_sdk.flush()
     spans = [item.payload for item in captured]
-    (span,) = [sp for sp in spans if sp["attributes"]["sentry.op"].startswith("gen_ai")]
+    (span,) = [
+        sp
+        for sp in spans
+        if sp["attributes"][ATTRIBUTE_NAMES.SENTRY_OP].startswith("gen_ai")
+    ]
     span_data = span["attributes"]
 
     expected_values = {
-        SPANDATA.GEN_AI_REQUEST_MESSAGES: "Hello",
-        SPANDATA.GEN_AI_RESPONSE_TEXT: "the mocked model response",
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES: "Hello",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT: "the mocked model response",
     }
 
     for key in expected_present:
@@ -1585,11 +1625,11 @@ def test_text_generation_streaming_data_collection(
     for key in expected_absent:
         assert key not in span_data, f"{key} should not have been collected"
 
-    assert span_data[SPANDATA.GEN_AI_OPERATION_NAME] == "text_completion"
-    assert span_data[SPANDATA.GEN_AI_REQUEST_MODEL] == "test-model"
-    assert span_data[SPANDATA.GEN_AI_RESPONSE_FINISH_REASONS] == "length"
-    assert span_data[SPANDATA.GEN_AI_RESPONSE_STREAMING] is True
-    assert span_data[SPANDATA.GEN_AI_USAGE_TOTAL_TOKENS] == 10
+    assert span_data[ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME] == "text_completion"
+    assert span_data[ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL] == "test-model"
+    assert span_data[ATTRIBUTE_NAMES.GEN_AI_RESPONSE_FINISH_REASONS] == "length"
+    assert span_data[ATTRIBUTE_NAMES.GEN_AI_RESPONSE_STREAMING] is True
+    assert span_data[ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS] == 10
 
 
 @pytest.mark.httpx_mock(assert_all_requests_were_expected=False)
@@ -1600,22 +1640,22 @@ def test_text_generation_streaming_data_collection(
         pytest.param(
             {"gen_ai": {"inputs": True, "outputs": False}},
             [
-                SPANDATA.GEN_AI_REQUEST_MESSAGES,
-                SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS,
             ],
             [
-                SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS,
+                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS,
             ],
             id="gen-ai-inputs-enabled-outputs-disabled",
         ),
         pytest.param(
             {"gen_ai": {"inputs": False, "outputs": True}},
             [
-                SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS,
+                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS,
             ],
             [
-                SPANDATA.GEN_AI_REQUEST_MESSAGES,
-                SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS,
             ],
             id="gen-ai-outputs-enabled-inputs-disabled",
         ),
@@ -1649,13 +1689,17 @@ def test_chat_completion_data_collection_tools(
     )
     sentry_sdk.flush()
     spans = [item.payload for item in captured]
-    (span,) = [sp for sp in spans if sp["attributes"]["sentry.op"].startswith("gen_ai")]
+    (span,) = [
+        sp
+        for sp in spans
+        if sp["attributes"][ATTRIBUTE_NAMES.SENTRY_OP].startswith("gen_ai")
+    ]
     span_data = span["attributes"]
 
     expected_values = {
-        SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS: '[{"type": "function", "function": {"name": "get_weather", "description": "Get current weather", "parameters": {"type": "object", "properties": {"location": {"type": "string"}}, "required": ["location"]}}}]',
-        SPANDATA.GEN_AI_REQUEST_MESSAGES: '[{"role": "user", "content": "What is the weather in Paris?"}]',
-        SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS: '[{"function": {"arguments": {"location": "Paris"}, "name": "get_weather", "description": "None"}, "id": "call_123", "type": "function"}]',
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS: '[{"type": "function", "function": {"name": "get_weather", "description": "Get current weather", "parameters": {"type": "object", "properties": {"location": {"type": "string"}}, "required": ["location"]}}}]',
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES: '[{"role": "user", "content": "What is the weather in Paris?"}]',
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS: '[{"function": {"arguments": {"location": "Paris"}, "name": "get_weather", "description": "None"}, "id": "call_123", "type": "function"}]',
     }
 
     for key in expected_present:
@@ -1666,15 +1710,15 @@ def test_chat_completion_data_collection_tools(
         assert key not in span_data, f"{key} should not have been collected"
 
     # This response carries only tool calls, so there is never any response text
-    assert SPANDATA.GEN_AI_RESPONSE_TEXT not in span_data
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in span_data
 
-    assert span_data[SPANDATA.GEN_AI_OPERATION_NAME] == "chat"
-    assert span_data[SPANDATA.GEN_AI_REQUEST_MODEL] == "test-model"
-    assert span_data[SPANDATA.GEN_AI_RESPONSE_MODEL] == "test-model-123"
-    assert span_data[SPANDATA.GEN_AI_RESPONSE_FINISH_REASONS] == "tool_calls"
-    assert span_data[SPANDATA.GEN_AI_USAGE_INPUT_TOKENS] == 10
-    assert span_data[SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS] == 8
-    assert span_data[SPANDATA.GEN_AI_USAGE_TOTAL_TOKENS] == 18
+    assert span_data[ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME] == "chat"
+    assert span_data[ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL] == "test-model"
+    assert span_data[ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL] == "test-model-123"
+    assert span_data[ATTRIBUTE_NAMES.GEN_AI_RESPONSE_FINISH_REASONS] == "tool_calls"
+    assert span_data[ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 10
+    assert span_data[ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] == 8
+    assert span_data[ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS] == 18
 
 
 @pytest.mark.httpx_mock(assert_all_requests_were_expected=False)
@@ -1685,24 +1729,24 @@ def test_chat_completion_data_collection_tools(
         pytest.param(
             {"gen_ai": {"inputs": True, "outputs": False}},
             [
-                SPANDATA.GEN_AI_REQUEST_MESSAGES,
-                SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS,
             ],
             [
-                SPANDATA.GEN_AI_RESPONSE_TEXT,
-                SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS,
+                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT,
+                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS,
             ],
             id="gen-ai-inputs-enabled-outputs-disabled",
         ),
         pytest.param(
             {"gen_ai": {"inputs": False, "outputs": True}},
             [
-                SPANDATA.GEN_AI_RESPONSE_TEXT,
-                SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS,
+                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT,
+                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS,
             ],
             [
-                SPANDATA.GEN_AI_REQUEST_MESSAGES,
-                SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS,
             ],
             id="gen-ai-outputs-enabled-inputs-disabled",
         ),
@@ -1738,14 +1782,18 @@ def test_chat_completion_streaming_data_collection_tools(
         pass
     sentry_sdk.flush()
     spans = [item.payload for item in captured]
-    (span,) = [sp for sp in spans if sp["attributes"]["sentry.op"].startswith("gen_ai")]
+    (span,) = [
+        sp
+        for sp in spans
+        if sp["attributes"][ATTRIBUTE_NAMES.SENTRY_OP].startswith("gen_ai")
+    ]
     span_data = span["attributes"]
 
     expected_values = {
-        SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS: '[{"type": "function", "function": {"name": "get_weather", "description": "Get current weather", "parameters": {"type": "object", "properties": {"location": {"type": "string"}}, "required": ["location"]}}}]',
-        SPANDATA.GEN_AI_REQUEST_MESSAGES: '[{"role": "user", "content": "What is the weather in Paris?"}]',
-        SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS: '[{"function": {"arguments": {"location": "Paris"}, "name": "get_weather"}, "id": "call_123", "type": "function", "index": "None"}]',
-        SPANDATA.GEN_AI_RESPONSE_TEXT: "response with tool calls follows",
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS: '[{"type": "function", "function": {"name": "get_weather", "description": "Get current weather", "parameters": {"type": "object", "properties": {"location": {"type": "string"}}, "required": ["location"]}}}]',
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES: '[{"role": "user", "content": "What is the weather in Paris?"}]',
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS: '[{"function": {"arguments": {"location": "Paris"}, "name": "get_weather"}, "id": "call_123", "type": "function", "index": "None"}]',
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT: "response with tool calls follows",
     }
 
     for key in expected_present:
@@ -1755,13 +1803,13 @@ def test_chat_completion_streaming_data_collection_tools(
     for key in expected_absent:
         assert key not in span_data, f"{key} should not have been collected"
 
-    assert span_data[SPANDATA.GEN_AI_OPERATION_NAME] == "chat"
-    assert span_data[SPANDATA.GEN_AI_REQUEST_MODEL] == "test-model"
-    assert span_data[SPANDATA.GEN_AI_RESPONSE_MODEL] == "test-model-123"
-    assert span_data[SPANDATA.GEN_AI_RESPONSE_FINISH_REASONS] == "tool_calls"
-    assert span_data[SPANDATA.GEN_AI_RESPONSE_STREAMING] is True
+    assert span_data[ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME] == "chat"
+    assert span_data[ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL] == "test-model"
+    assert span_data[ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL] == "test-model-123"
+    assert span_data[ATTRIBUTE_NAMES.GEN_AI_RESPONSE_FINISH_REASONS] == "tool_calls"
+    assert span_data[ATTRIBUTE_NAMES.GEN_AI_RESPONSE_STREAMING] is True
 
     if HF_VERSION and HF_VERSION >= (0, 26, 0):
-        assert span_data[SPANDATA.GEN_AI_USAGE_INPUT_TOKENS] == 183
-        assert span_data[SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS] == 14
-        assert span_data[SPANDATA.GEN_AI_USAGE_TOTAL_TOKENS] == 197
+        assert span_data[ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 183
+        assert span_data[ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] == 14
+        assert span_data[ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS] == 197
