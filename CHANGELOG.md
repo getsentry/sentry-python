@@ -1,5 +1,20 @@
 # Changelog
 
+## 3.0.2
+
+### Bug Fixes 🐛
+
+- (google-genai) Await coroutines in early return by @alexander-alderman-webb in [#8423](https://github.com/getsentry/sentry-python/pull/8423)
+
+### Documentation 📚
+
+- (profiling) Fix stale comment referencing removed `start_profiling` by @sentry-junior in [#8401](https://github.com/getsentry/sentry-python/pull/8401)
+
+### Internal Changes 🔧
+
+- (deps) Update getsentry/craft action to v3.14.1 by @renovate in [#8398](https://github.com/getsentry/sentry-python/pull/8398)
+- (dev) Replace pre-commit with prek by @joshuarli in [#8354](https://github.com/getsentry/sentry-python/pull/8354)
+
 ## 3.0.1b2
 
 ### New Features ✨
@@ -14,6 +29,23 @@
 ## 3.0.1b1
 
 - No documented changes.
+
+## 3.0.1
+
+### New Features ✨
+
+- Coding agents that set up Sentry now get a one-line note when tracing is off or the app sends no logs. The note points to `SETUP_CHECKLIST.md`, a short setup checklist that ships in the package. It only prints while the setup is in progress, for an agent, and never in CI. Turn it off with `SENTRY_AGENT_HINTS=0` or with `_experiments={"agent_setup_complete": True}` in `sentry_sdk.init()`. by @wedamija, @claude and @alexander-alderman-webb in [#8269](https://github.com/getsentry/sentry-python/pull/8269)
+
+### Bug Fixes 🐛
+
+- Avoid double span exit with agents by @alexander-alderman-webb in [#8394](https://github.com/getsentry/sentry-python/pull/8394)
+
+### Internal Changes 🔧
+
+#### Deps
+
+- Update github workflows by @renovate in [#8332](https://github.com/getsentry/sentry-python/pull/8332)
+- Lock file maintenance by @renovate in [#8345](https://github.com/getsentry/sentry-python/pull/8345)
 
 ## 3.0.0
 
