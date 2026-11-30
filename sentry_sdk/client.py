@@ -130,7 +130,7 @@ def _get_options(*args: "Optional[str]", **kwargs: "Any") -> "Dict[str, Any]":
 
     rv["data_collection"] = _resolve_data_collection(rv)
 
-    window_sampling = rv["_experiments"].get("metrics_window_sampling")
+    window_sampling = rv["_experiments"].get("metrics_target_per_second")
     if window_sampling is not None:
         valid_rates = {}
         if isinstance(window_sampling, dict):
@@ -142,16 +142,16 @@ def _get_options(*args: "Optional[str]", **kwargs: "Any") -> "Dict[str, Any]":
                     or rate <= 0
                 ):
                     logger.warning(
-                        "[Metrics] Given window sampling rate for %s is invalid. It must be a positive number. Got %s, not sampling it.",
+                        "[Metrics] metrics_target_per_second for %s is invalid. It must be a positive number. Got %s, not sampling it.",
                         name,
                         rate,
                     )
                     continue
 
-                clamped = min(max(rate, 0.2), 2000)
+                clamped = min(max(rate, 0.2), 1000)
                 if clamped != rate:
                     logger.warning(
-                        "[Metrics] Window sampling rate for %s must be between 0.2 and 2000 metrics per second. Got %s, using %s.",
+                        "[Metrics] metrics_target_per_second for %s must be between 0.2 and 1000. Got %s, using %s.",
                         name,
                         rate,
                         clamped,
@@ -159,12 +159,12 @@ def _get_options(*args: "Optional[str]", **kwargs: "Any") -> "Dict[str, Any]":
                 valid_rates[name] = clamped
         else:
             logger.warning(
-                "[Metrics] metrics_window_sampling must map metric names to rates. Got %s, not sampling.",
+                "[Metrics] metrics_target_per_second must map metric names to metrics per second. Got %s, not sampling.",
                 window_sampling,
             )
         rv["_experiments"] = {
             **rv["_experiments"],
-            "metrics_window_sampling": valid_rates,
+            "metrics_target_per_second": valid_rates,
         }
 
     if rv["socket_options"] and not isinstance(rv["socket_options"], list):
@@ -419,7 +419,7 @@ class _Client(BaseClient):
             )
 
             window_sampling = self.options["_experiments"].get(
-                "metrics_window_sampling"
+                "metrics_target_per_second"
             )
             if window_sampling:
                 self.metrics_batcher = LockFreeMetricsBatcher(
@@ -871,7 +871,7 @@ class _Client(BaseClient):
         elif ty == "metric":
             before_send = get_before_send_metric(self.options)
             serialized = telemetry
-            if self.options["_experiments"].get("metrics_window_sampling"):
+            if self.options["_experiments"].get("metrics_target_per_second"):
                 metric_name = telemetry["name"]  # type: ignore[index, typeddict-item]
 
         elif ty == "span":
@@ -896,7 +896,7 @@ class _Client(BaseClient):
                     return
                 if metric_name is not None and serialized.get("name") != metric_name:
                     logger.debug(
-                        "[Metrics] Changing the metric name in before_send_metric is not supported when metrics_window_sampling is enabled. Keeping the original name %s.",
+                        "[Metrics] Changing the metric name in before_send_metric is not supported when metrics_target_per_second is set. Keeping the original name %s.",
                         metric_name,
                     )
                     serialized["name"] = metric_name  # type: ignore[typeddict-unknown-key]

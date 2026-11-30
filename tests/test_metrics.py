@@ -11,7 +11,7 @@ from sentry_sdk.consts import SPANDATA, VERSION
 
 @pytest.mark.parametrize("window_sampling", [None, {"test.sampled": 2}])
 def test_metrics_basics(sentry_init, window_sampling, capture_items):
-    sentry_init(_experiments={"metrics_window_sampling": window_sampling})
+    sentry_init(_experiments={"metrics_target_per_second": window_sampling})
     items = capture_items("trace_metric")
 
     sentry_sdk.metrics.count("test.counter", 1)
@@ -47,7 +47,7 @@ def test_metrics_with_attributes(sentry_init, window_sampling, capture_items):
         release="1.0.0",
         environment="test",
         server_name="test-server",
-        _experiments={"metrics_window_sampling": window_sampling},
+        _experiments={"metrics_target_per_second": window_sampling},
     )
     items = capture_items("trace_metric")
 
@@ -74,7 +74,7 @@ def test_metrics_with_attributes(sentry_init, window_sampling, capture_items):
 def test_metrics_with_user(sentry_init, window_sampling, capture_items):
     sentry_init(
         data_collection={"user_info": True},
-        _experiments={"metrics_window_sampling": window_sampling},
+        _experiments={"metrics_target_per_second": window_sampling},
     )
     items = capture_items("trace_metric")
 
@@ -97,7 +97,7 @@ def test_metrics_with_user(sentry_init, window_sampling, capture_items):
 def test_metrics_no_user_if_user_info_off(sentry_init, window_sampling, capture_items):
     sentry_init(
         data_collection={"user_info": False},
-        _experiments={"metrics_window_sampling": window_sampling},
+        _experiments={"metrics_target_per_second": window_sampling},
     )
     items = capture_items("trace_metric")
 
@@ -120,7 +120,7 @@ def test_metrics_no_user_if_user_info_off(sentry_init, window_sampling, capture_
 def test_metrics_with_span(sentry_init, window_sampling, capture_items):
     sentry_init(
         traces_sample_rate=1.0,
-        _experiments={"metrics_window_sampling": window_sampling},
+        _experiments={"metrics_target_per_second": window_sampling},
     )
     items = capture_items("trace_metric")
 
@@ -141,7 +141,7 @@ def test_metrics_with_span(sentry_init, window_sampling, capture_items):
 def test_metrics_tracing_without_performance(
     sentry_init, window_sampling, capture_items
 ):
-    sentry_init(_experiments={"metrics_window_sampling": window_sampling})
+    sentry_init(_experiments={"metrics_target_per_second": window_sampling})
     items = capture_items("trace_metric")
 
     with sentry_sdk.isolation_scope() as isolation_scope:
@@ -187,7 +187,7 @@ def test_metrics_before_send(sentry_init, window_sampling, capture_items):
 
     sentry_init(
         before_send_metric=_before_metric,
-        _experiments={"metrics_window_sampling": window_sampling},
+        _experiments={"metrics_target_per_second": window_sampling},
     )
     items = capture_items("trace_metric")
 
@@ -212,7 +212,7 @@ def test_metrics_before_send_raises_does_not_crash_application(
 
     sentry_init(
         before_send_metric=_before_metric,
-        _experiments={"metrics_window_sampling": window_sampling},
+        _experiments={"metrics_target_per_second": window_sampling},
     )
     items = capture_items("trace_metric")
 
@@ -236,7 +236,7 @@ def test_metrics_before_send_raises_records_callback_error(
 
     sentry_init(
         before_send_metric=_before_metric,
-        _experiments={"metrics_window_sampling": window_sampling},
+        _experiments={"metrics_target_per_second": window_sampling},
     )
     items = capture_items("trace_metric")
     record_lost_event_calls = capture_record_lost_event_calls()
@@ -266,7 +266,7 @@ def test_metrics_before_send_returns_none_records_before_send(
 
     sentry_init(
         before_send_metric=_before_metric,
-        _experiments={"metrics_window_sampling": window_sampling},
+        _experiments={"metrics_target_per_second": window_sampling},
     )
     items = capture_items("trace_metric")
     record_lost_event_calls = capture_record_lost_event_calls()
@@ -294,7 +294,7 @@ def test_metrics_before_send_unsupported_edit(sentry_init, capture_items):
 
     sentry_init(
         before_send_metric=_before_metric,
-        _experiments={"metrics_window_sampling": {"test.original": 2}},
+        _experiments={"metrics_target_per_second": {"test.original": 2}},
     )
     items = capture_items("trace_metric")
 
@@ -315,7 +315,7 @@ def test_transport_format(sentry_init, window_sampling, capture_envelopes):
     sentry_init(
         server_name="test-server",
         release="1.0.0",
-        _experiments={"metrics_window_sampling": window_sampling},
+        _experiments={"metrics_target_per_second": window_sampling},
     )
 
     envelopes = capture_envelopes()
@@ -418,7 +418,7 @@ def test_batcher_drops_metrics(sentry_init, monkeypatch):
 def test_metric_gets_attributes_from_scopes(
     sentry_init, window_sampling, capture_items
 ):
-    sentry_init(_experiments={"metrics_window_sampling": window_sampling})
+    sentry_init(_experiments={"metrics_target_per_second": window_sampling})
 
     items = capture_items("trace_metric")
 
@@ -447,7 +447,7 @@ def test_metric_gets_attributes_from_scopes(
 def test_metric_attributes_override_scope_attributes(
     sentry_init, window_sampling, capture_items
 ):
-    sentry_init(_experiments={"metrics_window_sampling": window_sampling})
+    sentry_init(_experiments={"metrics_target_per_second": window_sampling})
 
     items = capture_items("trace_metric")
 
@@ -469,7 +469,7 @@ def test_metric_attributes_override_scope_attributes(
 def test_log_array_attributes(sentry_init, window_sampling, capture_envelopes):
     """Test homogeneous list and tuple attributes, and fallback for inhomogeneous collections."""
 
-    sentry_init(_experiments={"metrics_window_sampling": window_sampling})
+    sentry_init(_experiments={"metrics_target_per_second": window_sampling})
 
     envelopes = capture_envelopes()
 
@@ -538,7 +538,7 @@ def test_attributes_preserialized_in_before_send(
 
     sentry_init(
         before_send_metric=before_send_metric,
-        _experiments={"metrics_window_sampling": window_sampling},
+        _experiments={"metrics_target_per_second": window_sampling},
     )
 
     items = capture_items("trace_metric")
@@ -584,7 +584,7 @@ def test_array_attributes_deep_copied_in_before_send(sentry_init, window_samplin
 
     sentry_init(
         before_send_metric=before_send_metric,
-        _experiments={"metrics_window_sampling": window_sampling},
+        _experiments={"metrics_target_per_second": window_sampling},
     )
 
     sentry_sdk.metrics.count(
@@ -603,7 +603,7 @@ def test_metrics_window_sampling(
     sentry_init, capture_items, capture_record_lost_event_calls
 ):
     sentry_init(
-        _experiments={"metrics_window_sampling": {"test.hot": 1.5, "test.cold": 2}}
+        _experiments={"metrics_target_per_second": {"test.hot": 1.5, "test.cold": 2}}
     )
     items = capture_items("trace_metric")
     record_lost_event_calls = capture_record_lost_event_calls()
@@ -633,7 +633,7 @@ def test_metrics_window_sampling(
 
 
 def test_metrics_window_sampling_new_window(sentry_init, capture_items):
-    sentry_init(_experiments={"metrics_window_sampling": {"test.counter": 2}})
+    sentry_init(_experiments={"metrics_target_per_second": {"test.counter": 2}})
     items = capture_items("trace_metric")
 
     for count in (30, 50):
@@ -653,12 +653,14 @@ def test_metrics_window_sampling_drops_after_max_reached(
     sentry_init, capture_items, capture_record_lost_event_calls
 ):
     sentry_init(
-        _experiments={"metrics_window_sampling": {"test.sampled": 2000, "test.late": 2}}
+        _experiments={
+            "metrics_target_per_second": {"test.sampled": 1000, "test.late": 2}
+        }
     )
     items = capture_items("trace_metric")
     record_lost_event_calls = capture_record_lost_event_calls()
 
-    for _ in range(10_020):
+    for _ in range(5_020):
         sentry_sdk.metrics.count("test.sampled", 1)
     for _ in range(5):
         sentry_sdk.metrics.count("test.late", 1)
@@ -666,10 +668,10 @@ def test_metrics_window_sampling_drops_after_max_reached(
     get_client().flush()
 
     metrics = [item.payload for item in items]
-    assert len(metrics) == 10_000
+    assert len(metrics) == 5_000
     for metric in metrics:
         assert metric["name"] == "test.sampled"
-        assert metric["attributes"]["sentry.client_sample_rate"] == 10_000 / 10_020
+        assert metric["attributes"]["sentry.client_sample_rate"] == 5_000 / 5_020
 
     assert record_lost_event_calls == [
         ("sample_rate", "trace_metric", None, 25),
