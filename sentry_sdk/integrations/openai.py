@@ -40,7 +40,6 @@ from sentry_sdk.ai.utils import (
     normalize_message_roles,
     set_data_normalized,
 )
-from sentry_sdk.consts import SPANDATA
 from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
 from sentry_sdk.traces import Span
 from sentry_sdk.utils import (
@@ -449,7 +448,7 @@ def _set_responses_api_input_data(
         normalized_messages = normalize_message_roles([messages])  # type: ignore
         set_data_normalized(
             span,
-            SPANDATA.GEN_AI_REQUEST_MESSAGES,
+            ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
             normalized_messages,
             unpack=False,
         )
@@ -463,7 +462,7 @@ def _set_responses_api_input_data(
         normalized_messages = normalize_message_roles(non_system_messages)  # type: ignore
         set_data_normalized(
             span,
-            SPANDATA.GEN_AI_REQUEST_MESSAGES,
+            ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
             normalized_messages,
             unpack=False,
         )
@@ -531,7 +530,7 @@ def _set_completions_api_input_data(
         normalized_messages = normalize_message_roles([messages])  # type: ignore
         set_data_normalized(
             span,
-            SPANDATA.GEN_AI_REQUEST_MESSAGES,
+            ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
             normalized_messages,
             unpack=False,
         )
@@ -560,7 +559,7 @@ def _set_completions_api_input_data(
         normalized_messages = normalize_message_roles(non_system_messages)  # type: ignore
         set_data_normalized(
             span,
-            SPANDATA.GEN_AI_REQUEST_MESSAGES,
+            ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
             normalized_messages,
             unpack=False,
         )
@@ -638,7 +637,9 @@ def _set_common_output_data(
                 if choice.message is not None
             ]
             if len(response_text) > 0:
-                set_data_normalized(span, SPANDATA.GEN_AI_RESPONSE_TEXT, response_text)
+                set_data_normalized(
+                    span, ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT, response_text
+                )
 
         _calculate_completions_token_usage(
             messages=input,
@@ -676,14 +677,16 @@ def _set_common_output_data(
             if len(output_messages["tool"]) > 0:
                 set_data_normalized(
                     span,
-                    SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS,
+                    ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS,
                     output_messages["tool"],
                     unpack=False,
                 )
 
             if len(output_messages["response"]) > 0:
                 set_data_normalized(
-                    span, SPANDATA.GEN_AI_RESPONSE_TEXT, output_messages["response"]
+                    span,
+                    ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT,
+                    output_messages["response"],
                 )
 
         _calculate_responses_token_usage(
@@ -932,7 +935,9 @@ def _wrap_synchronous_completions_chunk_iterator(
         if len(data_buf) > 0:
             all_responses = ["".join(chunk) for chunk in data_buf]
             if client.options["data_collection"]["gen_ai"]["outputs"]:
-                set_data_normalized(span, SPANDATA.GEN_AI_RESPONSE_TEXT, all_responses)
+                set_data_normalized(
+                    span, ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT, all_responses
+                )
 
         _calculate_completions_token_usage(
             messages=messages,
@@ -995,7 +1000,9 @@ async def _wrap_asynchronous_completions_chunk_iterator(
         if len(data_buf) > 0:
             all_responses = ["".join(chunk) for chunk in data_buf]
             if client.options["data_collection"]["gen_ai"]["outputs"]:
-                set_data_normalized(span, SPANDATA.GEN_AI_RESPONSE_TEXT, all_responses)
+                set_data_normalized(
+                    span, ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT, all_responses
+                )
 
         _calculate_completions_token_usage(
             messages=messages,
@@ -1062,7 +1069,9 @@ def _wrap_synchronous_responses_event_iterator(
         if len(data_buf) > 0:
             all_responses = ["".join(chunk) for chunk in data_buf]
             if client.options["data_collection"]["gen_ai"]["outputs"]:
-                set_data_normalized(span, SPANDATA.GEN_AI_RESPONSE_TEXT, all_responses)
+                set_data_normalized(
+                    span, ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT, all_responses
+                )
 
             if count_tokens_manually:
                 _calculate_responses_token_usage(
@@ -1130,7 +1139,9 @@ async def _wrap_asynchronous_responses_event_iterator(
             all_responses = ["".join(chunk) for chunk in data_buf]
 
             if client.options["data_collection"]["gen_ai"]["outputs"]:
-                set_data_normalized(span, SPANDATA.GEN_AI_RESPONSE_TEXT, all_responses)
+                set_data_normalized(
+                    span, ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT, all_responses
+                )
 
             if count_tokens_manually:
                 _calculate_responses_token_usage(

@@ -38,7 +38,7 @@ from openai import AsyncOpenAI, OpenAI
 from openai.types import CompletionUsage
 
 from sentry_sdk._types import BLOB_DATA_SUBSTITUTE
-from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.consts import OP
 from sentry_sdk.integrations.litellm import (
     LiteLLMIntegration,
     _convert_message_parts,
@@ -209,14 +209,14 @@ def test_nonstreaming_chat_completion(
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_PROVIDER_NAME] == "openai"
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME] == "chat"
 
-    assert json.loads(span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES]) == [
+    assert json.loads(span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]) == [
         {
             "role": "user",
             "content": "Message demonstrating the absence of truncation.",
         },
         {"role": "user", "content": "Hello!"},
     ]
-    assert SPANDATA.GEN_AI_RESPONSE_TEXT in span["attributes"]
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT in span["attributes"]
 
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 10
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] == 20
@@ -297,8 +297,8 @@ def test_nonstreaming_chat_completion_no_sensitive_data(
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_PROVIDER_NAME] == "openai"
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME] == "chat"
 
-    assert SPANDATA.GEN_AI_REQUEST_MESSAGES not in span["attributes"]
-    assert SPANDATA.GEN_AI_RESPONSE_TEXT not in span["attributes"]
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in span["attributes"]
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in span["attributes"]
 
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 10
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] == 20
@@ -380,14 +380,14 @@ async def test_async_nonstreaming_chat_completion(
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_PROVIDER_NAME] == "openai"
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME] == "chat"
 
-    assert json.loads(span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES]) == [
+    assert json.loads(span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]) == [
         {
             "role": "user",
             "content": "Message demonstrating the absence of truncation.",
         },
         {"role": "user", "content": "Hello!"},
     ]
-    assert SPANDATA.GEN_AI_RESPONSE_TEXT in span["attributes"]
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT in span["attributes"]
 
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 10
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] == 20
@@ -469,8 +469,8 @@ async def test_async_nonstreaming_chat_completion_no_sensitive_data(
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_PROVIDER_NAME] == "openai"
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME] == "chat"
 
-    assert SPANDATA.GEN_AI_REQUEST_MESSAGES not in span["attributes"]
-    assert SPANDATA.GEN_AI_RESPONSE_TEXT not in span["attributes"]
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in span["attributes"]
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in span["attributes"]
 
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 10
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] == 20
@@ -1743,7 +1743,9 @@ def test_binary_content_encoding_image_url(
     )
     assert len(chat_spans) == 1
     span = chat_spans[0]
-    messages_data = json.loads(span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+    messages_data = json.loads(
+        span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
+    )
 
     blob_item = next(
         (
@@ -1839,7 +1841,9 @@ async def test_async_binary_content_encoding_image_url(
     )
     assert len(chat_spans) == 1
     span = chat_spans[0]
-    messages_data = json.loads(span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+    messages_data = json.loads(
+        span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
+    )
 
     blob_item = next(
         (
@@ -1935,7 +1939,9 @@ def test_binary_content_encoding_mixed_content(
     )
     assert len(chat_spans) == 1
     span = chat_spans[0]
-    messages_data = json.loads(span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+    messages_data = json.loads(
+        span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
+    )
 
     content_items = [
         item for msg in messages_data if "content" in msg for item in msg["content"]
@@ -2020,7 +2026,9 @@ async def test_async_binary_content_encoding_mixed_content(
     )
     assert len(chat_spans) == 1
     span = chat_spans[0]
-    messages_data = json.loads(span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+    messages_data = json.loads(
+        span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
+    )
 
     content_items = [
         item for msg in messages_data if "content" in msg for item in msg["content"]
@@ -2101,7 +2109,9 @@ def test_binary_content_encoding_uri_type(
     )
     assert len(chat_spans) == 1
     span = chat_spans[0]
-    messages_data = json.loads(span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+    messages_data = json.loads(
+        span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
+    )
 
     uri_item = next(
         (
@@ -2191,7 +2201,9 @@ async def test_async_binary_content_encoding_uri_type(
     )
     assert len(chat_spans) == 1
     span = chat_spans[0]
-    messages_data = json.loads(span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+    messages_data = json.loads(
+        span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
+    )
 
     uri_item = next(
         (
@@ -2312,14 +2324,14 @@ def test_convert_message_parts_image_url_missing_url():
     [
         pytest.param(
             {"gen_ai": {"inputs": True, "outputs": False}},
-            [SPANDATA.GEN_AI_REQUEST_MESSAGES],
-            [SPANDATA.GEN_AI_RESPONSE_TEXT],
+            [ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES],
+            [ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT],
             id="gen-ai-inputs-enabled-outputs-disabled",
         ),
         pytest.param(
             {"gen_ai": {"inputs": False, "outputs": True}},
-            [SPANDATA.GEN_AI_RESPONSE_TEXT],
-            [SPANDATA.GEN_AI_REQUEST_MESSAGES],
+            [ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT],
+            [ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES],
             id="gen-ai-outputs-enabled-inputs-disabled",
         ),
     ],
@@ -2392,11 +2404,13 @@ def test_chat_completion_data_collection(
     for key in expected_present:
         assert key in span_data, f"{key} should have been collected"
 
-    if SPANDATA.GEN_AI_REQUEST_MESSAGES in expected_present:
-        assert json.loads(span_data[SPANDATA.GEN_AI_REQUEST_MESSAGES]) == messages
+    if ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES in expected_present:
+        assert (
+            json.loads(span_data[ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]) == messages
+        )
 
-    if SPANDATA.GEN_AI_RESPONSE_TEXT in expected_present:
-        response_text = json.loads(span_data[SPANDATA.GEN_AI_RESPONSE_TEXT])
+    if ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT in expected_present:
+        response_text = json.loads(span_data[ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT])
         assert response_text["role"] == "assistant"
         assert response_text["content"] == "Test response"
 

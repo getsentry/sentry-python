@@ -27,7 +27,7 @@ from sentry_sdk.ai.utils import (
     set_data_normalized,
     transform_google_content_part,
 )
-from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.consts import OP
 from sentry_sdk.utils import (
     capture_internal_exceptions,
     event_from_exception,
@@ -924,7 +924,7 @@ def set_span_data_for_request(
                 if client.options["data_collection"]["gen_ai"]["inputs"]:
                     set_data_normalized(
                         span,
-                        SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS,
+                        ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS,
                         formatted_tools,
                         unpack=False,
                     )
@@ -957,7 +957,7 @@ def set_span_data_for_request(
             normalized_messages = normalize_message_roles(messages)
             set_data_normalized(
                 span,
-                SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
                 normalized_messages,
                 unpack=False,
             )
@@ -1035,14 +1035,14 @@ def set_span_data_for_response(
     if tool_calls:
         if client.options["data_collection"]["gen_ai"]["outputs"]:
             span.set_attribute(
-                SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS, safe_serialize(tool_calls)
+                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS, safe_serialize(tool_calls)
             )
 
     if client.options["data_collection"]["gen_ai"]["outputs"]:
         response_texts = _extract_response_text(response)
         if response_texts:
             span.set_attribute(
-                SPANDATA.GEN_AI_RESPONSE_TEXT, safe_serialize(response_texts)
+                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT, safe_serialize(response_texts)
             )
 
 

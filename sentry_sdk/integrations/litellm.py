@@ -9,7 +9,6 @@ from sentry_sdk.ai.utils import (
     set_data_normalized,
     transform_openai_content_part,
 )
-from sentry_sdk.consts import SPANDATA
 from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
 from sentry_sdk.utils import (
     event_from_exception,
@@ -137,7 +136,7 @@ def _input_callback(kwargs: "Dict[str, Any]") -> None:
                 messages = _convert_message_parts(messages)
                 set_data_normalized(
                     span,
-                    SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                    ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
                     messages,
                     unpack=False,
                 )
@@ -208,7 +207,7 @@ def _success_callback(
 
                 if response_messages:
                     set_data_normalized(
-                        span, SPANDATA.GEN_AI_RESPONSE_TEXT, response_messages
+                        span, ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT, response_messages
                     )
 
         # Record token usage

@@ -7,7 +7,7 @@ from sentry_conventions.attributes import ATTRIBUTE_NAMES
 
 import sentry_sdk
 from sentry_sdk.ai.utils import set_data_normalized
-from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.consts import OP
 from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
 from sentry_sdk.utils import (
     capture_internal_exceptions,
@@ -112,9 +112,9 @@ def _wrap_huggingface_task(f: "Callable[..., Any]", op: str) -> "Callable[..., A
         }
 
         if client.options["data_collection"]["gen_ai"]["inputs"]:
-            attribute_mapping["tools"] = SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS
+            attribute_mapping["tools"] = ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS
             set_data_normalized(
-                span, SPANDATA.GEN_AI_REQUEST_MESSAGES, prompt, unpack=False
+                span, ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES, prompt, unpack=False
             )
 
         for attribute, span_attribute in attribute_mapping.items():
@@ -197,7 +197,7 @@ def _wrap_huggingface_task(f: "Callable[..., Any]", op: str) -> "Callable[..., A
                 if client.options["data_collection"]["gen_ai"]["outputs"]:
                     set_data_normalized(
                         span,
-                        SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS,
+                        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS,
                         tool_calls,
                         unpack=False,
                     )
@@ -208,7 +208,7 @@ def _wrap_huggingface_task(f: "Callable[..., Any]", op: str) -> "Callable[..., A
                     if client.options["data_collection"]["gen_ai"]["outputs"]:
                         set_data_normalized(
                             span,
-                            SPANDATA.GEN_AI_RESPONSE_TEXT,
+                            ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT,
                             text_response,
                         )
 
@@ -300,7 +300,7 @@ def _wrap_huggingface_task(f: "Callable[..., Any]", op: str) -> "Callable[..., A
                                 if text_response:
                                     set_data_normalized(
                                         span,
-                                        SPANDATA.GEN_AI_RESPONSE_TEXT,
+                                        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT,
                                         text_response,
                                     )
 
@@ -389,7 +389,7 @@ def _wrap_huggingface_task(f: "Callable[..., Any]", op: str) -> "Callable[..., A
                         ):
                             set_data_normalized(
                                 span,
-                                SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS,
+                                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS,
                                 tool_calls,
                                 unpack=False,
                             )
@@ -402,7 +402,7 @@ def _wrap_huggingface_task(f: "Callable[..., Any]", op: str) -> "Callable[..., A
                             if text_response:
                                 set_data_normalized(
                                     span,
-                                    SPANDATA.GEN_AI_RESPONSE_TEXT,
+                                    ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT,
                                     text_response,
                                 )
 

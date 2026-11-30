@@ -9,7 +9,7 @@ from sentry_conventions.attributes import ATTRIBUTE_NAMES
 
 import sentry_sdk
 from sentry_sdk._types import BLOB_DATA_SUBSTITUTE
-from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.consts import OP
 from sentry_sdk.integrations.google_genai import GoogleGenAIIntegration
 from sentry_sdk.integrations.google_genai.utils import extract_contents_messages
 
@@ -165,7 +165,9 @@ def test_nonstreaming_generate_content(
         == "gemini-1.5-flash"
     )
 
-    assert json.loads(chat_span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES]) == [
+    assert json.loads(
+        chat_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
+    ) == [
         {
             "role": "user",
             "content": [
@@ -182,7 +184,7 @@ def test_nonstreaming_generate_content(
     ]
 
     # Response text is stored as a JSON array
-    response_text = chat_span["attributes"][SPANDATA.GEN_AI_RESPONSE_TEXT]
+    response_text = chat_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT]
 
     # Parse the JSON array
     response_texts = json.loads(response_text)
@@ -253,7 +255,7 @@ def test_nonstreaming_generate_content_no_sensitive_data(
         == "gemini-1.5-flash"
     )
 
-    assert SPANDATA.GEN_AI_RESPONSE_TEXT not in chat_span["attributes"]
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in chat_span["attributes"]
 
     # Check token usage
     assert chat_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 10
@@ -426,7 +428,9 @@ def test_generate_content_with_tools(
     invoke_span = next(item.payload for item in items)
 
     # Check that tools are recorded (data is serialized as a string)
-    tools_data_str = invoke_span["attributes"][SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS]
+    tools_data_str = invoke_span["attributes"][
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS
+    ]
     # Parse the JSON string to verify content
     tools_data = json.loads(tools_data_str)
     assert len(tools_data) == 2
@@ -628,7 +632,9 @@ def test_streaming_generate_content(
     sentry_sdk.flush()
     chat_span = next(item.payload for item in items)
 
-    assert json.loads(chat_span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES]) == [
+    assert json.loads(
+        chat_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
+    ) == [
         {
             "role": "user",
             "content": [
@@ -651,7 +657,7 @@ def test_streaming_generate_content(
     expected_full_text = "Hello! How can I help you today?"
     # Response text is stored as a JSON string
     chat_response_text = json.loads(
-        chat_span["attributes"][SPANDATA.GEN_AI_RESPONSE_TEXT]
+        chat_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT]
     )
 
     assert chat_response_text == [expected_full_text]
@@ -813,7 +819,7 @@ def test_multiple_candidates(
 
     # Should capture all responses
     # Response text is stored as a JSON string when there are multiple responses
-    response_text = chat_span["attributes"][SPANDATA.GEN_AI_RESPONSE_TEXT]
+    response_text = chat_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT]
 
     if isinstance(response_text, str) and response_text.startswith("["):
         # It's a JSON array
@@ -1010,7 +1016,9 @@ def test_contents_as_none(
     invoke_span = next(item.payload for item in items)
 
     # Should handle None contents gracefully
-    messages = invoke_span["attributes"].get(SPANDATA.GEN_AI_REQUEST_MESSAGES, [])
+    messages = invoke_span["attributes"].get(
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES, []
+    )
 
     # Should only have system message if any, not user message
     assert all(msg["role"] != "user" or msg["content"] is not None for msg in messages)
@@ -1083,11 +1091,11 @@ def test_tool_calls_extraction(
     chat_span = next(item.payload for item in items)  # The chat span
 
     # Check that tool calls are extracted and stored
-    assert SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS in chat_span["attributes"]
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS in chat_span["attributes"]
 
     # Parse the JSON string to verify content
     tool_calls = json.loads(
-        chat_span["attributes"][SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS]
+        chat_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS]
     )
 
     assert len(tool_calls) == 2
@@ -1762,7 +1770,9 @@ def test_generate_content_with_content_object(
     sentry_sdk.flush()
     invoke_span = next(item.payload for item in items)
 
-    messages = json.loads(invoke_span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+    messages = json.loads(
+        invoke_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
+    )
 
     assert len(messages) == 1
     assert messages[0]["role"] == "user"
@@ -1804,7 +1814,9 @@ def test_generate_content_with_dict_format(
     sentry_sdk.flush()
     invoke_span = next(item.payload for item in items)
 
-    messages = json.loads(invoke_span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+    messages = json.loads(
+        invoke_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
+    )
 
     assert len(messages) == 1
     assert messages[0]["role"] == "user"
@@ -1855,7 +1867,9 @@ def test_generate_content_with_file_data(
     sentry_sdk.flush()
     invoke_span = next(item.payload for item in items)
 
-    messages = json.loads(invoke_span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+    messages = json.loads(
+        invoke_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
+    )
 
     assert len(messages) == 1
     assert messages[0]["role"] == "user"
@@ -1911,7 +1925,9 @@ def test_generate_content_with_inline_data(
     sentry_sdk.flush()
     invoke_span = next(item.payload for item in items)
 
-    messages = json.loads(invoke_span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+    messages = json.loads(
+        invoke_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
+    )
 
     assert len(messages) == 1
     assert messages[0]["role"] == "user"
@@ -1975,7 +1991,9 @@ def test_generate_content_with_function_response(
     spans = [item.payload for item in items]
     invoke_span = spans[0]
 
-    messages = json.loads(invoke_span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+    messages = json.loads(
+        invoke_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
+    )
     assert len(messages) == 2
     # First message is user message
     assert messages[1]["role"] == "tool"
@@ -2029,7 +2047,9 @@ def test_generate_content_with_mixed_string_and_content(
     spans = [item.payload for item in items]
     invoke_span = spans[0]
 
-    messages = json.loads(invoke_span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+    messages = json.loads(
+        invoke_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
+    )
     assert len(messages) == 3
     # User message
     assert messages[2]["role"] == "user"
@@ -2069,7 +2089,9 @@ def test_generate_content_with_part_object_directly(
     sentry_sdk.flush()
     invoke_span = next(item.payload for item in items)
 
-    messages = json.loads(invoke_span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+    messages = json.loads(
+        invoke_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
+    )
 
     assert len(messages) == 1
     assert messages[0]["role"] == "user"
@@ -2119,7 +2141,9 @@ def test_generate_content_with_list_of_dicts(
     spans = [item.payload for item in items]
     invoke_span = spans[0]
 
-    messages = json.loads(invoke_span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+    messages = json.loads(
+        invoke_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
+    )
     assert len(messages) == 3
     assert messages[2]["role"] == "user"
     assert messages[2]["content"] == [{"text": "Second user message", "type": "text"}]
@@ -2164,7 +2188,9 @@ def test_generate_content_with_dict_inline_data(
     sentry_sdk.flush()
     invoke_span = next(item.payload for item in items)
 
-    messages = json.loads(invoke_span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+    messages = json.loads(
+        invoke_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
+    )
 
     assert len(messages) == 1
     assert messages[0]["role"] == "user"
@@ -2212,7 +2238,9 @@ def test_generate_content_without_parts_property_inline_data(
     sentry_sdk.flush()
     invoke_span = next(item.payload for item in items)
 
-    messages = json.loads(invoke_span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+    messages = json.loads(
+        invoke_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
+    )
 
     assert len(messages) == 1
 
@@ -2267,7 +2295,9 @@ def test_generate_content_without_parts_property_inline_data_and_binary_data_wit
     sentry_sdk.flush()
     invoke_span = next(item.payload for item in items)
 
-    messages = json.loads(invoke_span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+    messages = json.loads(
+        invoke_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
+    )
 
     assert len(messages) == 1
     assert messages[0]["role"] == "user"
@@ -2605,11 +2635,13 @@ def test_extract_contents_messages_object_with_text_attribute():
 
 
 DATA_COLLECTION_CHAT_EXPECTED_VALUES = {
-    SPANDATA.GEN_AI_REQUEST_MESSAGES: [{"role": "user", "content": "Tell me a joke"}],
+    ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES: [
+        {"role": "user", "content": "Tell me a joke"}
+    ],
     ATTRIBUTE_NAMES.GEN_AI_SYSTEM_INSTRUCTIONS: [
         {"type": "text", "content": "You are a helpful assistant."}
     ],
-    SPANDATA.GEN_AI_RESPONSE_TEXT: ["Hello! How can I help you today?"],
+    ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT: ["Hello! How can I help you today?"],
 }
 
 DATA_COLLECTION_EMBED_EXPECTED_VALUES = {
@@ -2626,21 +2658,21 @@ DATA_COLLECTION_EMBED_EXPECTED_VALUES = {
         pytest.param(
             {"gen_ai": {"inputs": True, "outputs": False}},
             [
-                SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
                 ATTRIBUTE_NAMES.GEN_AI_SYSTEM_INSTRUCTIONS,
             ],
             [
-                SPANDATA.GEN_AI_RESPONSE_TEXT,
+                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT,
             ],
             id="gen-ai-inputs-enabled-outputs-disabled",
         ),
         pytest.param(
             {"gen_ai": {"inputs": False, "outputs": True}},
             [
-                SPANDATA.GEN_AI_RESPONSE_TEXT,
+                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT,
             ],
             [
-                SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
                 ATTRIBUTE_NAMES.GEN_AI_SYSTEM_INSTRUCTIONS,
             ],
             id="gen-ai-outputs-enabled-inputs-disabled",
@@ -2711,14 +2743,14 @@ def test_generate_content_data_collection(
     [
         pytest.param(
             {"gen_ai": {"inputs": True, "outputs": False}},
-            [SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS],
-            [SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS],
+            [ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS],
+            [ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS],
             id="gen-ai-inputs-enabled-outputs-disabled-drops-tool-calls-only",
         ),
         pytest.param(
             {"gen_ai": {"inputs": False, "outputs": True}},
-            [SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS],
-            [SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS],
+            [ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS],
+            [ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS],
             id="gen-ai-inputs-disabled-outputs-enabled-drops-available-tools-only",
         ),
     ],
@@ -2804,12 +2836,14 @@ def test_generate_content_data_collection_tools(
     for key in expected_absent:
         assert key not in span_data, f"{key} should not have been collected"
 
-    if SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS in expected_present:
-        available_tools = json.loads(span_data[SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS])
+    if ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS in expected_present:
+        available_tools = json.loads(
+            span_data[ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS]
+        )
         assert [tool["name"] for tool in available_tools] == ["get_weather"]
 
-    if SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS in expected_present:
-        tool_calls = json.loads(span_data[SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS])
+    if ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS in expected_present:
+        tool_calls = json.loads(span_data[ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS])
         assert [tool_call["name"] for tool_call in tool_calls] == ["get_weather"]
         assert json.loads(tool_calls[0]["arguments"]) == {"location": "San Francisco"}
 
@@ -2820,21 +2854,21 @@ def test_generate_content_data_collection_tools(
         pytest.param(
             {"gen_ai": {"inputs": True, "outputs": False}},
             [
-                SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
                 ATTRIBUTE_NAMES.GEN_AI_SYSTEM_INSTRUCTIONS,
             ],
             [
-                SPANDATA.GEN_AI_RESPONSE_TEXT,
+                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT,
             ],
             id="gen-ai-inputs-enabled-outputs-disabled",
         ),
         pytest.param(
             {"gen_ai": {"inputs": False, "outputs": True}},
             [
-                SPANDATA.GEN_AI_RESPONSE_TEXT,
+                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT,
             ],
             [
-                SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
                 ATTRIBUTE_NAMES.GEN_AI_SYSTEM_INSTRUCTIONS,
             ],
             id="gen-ai-outputs-enabled-inputs-disabled",
@@ -2937,14 +2971,14 @@ def test_streaming_generate_content_data_collection(
     [
         pytest.param(
             {"gen_ai": {"inputs": True, "outputs": False}},
-            [SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS],
-            [SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS],
+            [ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS],
+            [ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS],
             id="gen-ai-inputs-enabled-outputs-disabled-drops-tool-calls-only",
         ),
         pytest.param(
             {"gen_ai": {"inputs": False, "outputs": True}},
-            [SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS],
-            [SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS],
+            [ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS],
+            [ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS],
             id="gen-ai-inputs-disabled-outputs-enabled-drops-available-tools-only",
         ),
     ],
@@ -3036,12 +3070,14 @@ def test_streaming_generate_content_data_collection_tools(
     for key in expected_absent:
         assert key not in span_data, f"{key} should not have been collected"
 
-    if SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS in expected_present:
-        available_tools = json.loads(span_data[SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS])
+    if ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS in expected_present:
+        available_tools = json.loads(
+            span_data[ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS]
+        )
         assert [tool["name"] for tool in available_tools] == ["get_weather"]
 
-    if SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS in expected_present:
-        tool_calls = json.loads(span_data[SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS])
+    if ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS in expected_present:
+        tool_calls = json.loads(span_data[ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS])
         assert [tool_call["name"] for tool_call in tool_calls] == ["get_weather"]
 
 
@@ -3121,21 +3157,21 @@ def test_embed_content_data_collection(
         pytest.param(
             {"gen_ai": {"inputs": True, "outputs": False}},
             [
-                SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
                 ATTRIBUTE_NAMES.GEN_AI_SYSTEM_INSTRUCTIONS,
             ],
             [
-                SPANDATA.GEN_AI_RESPONSE_TEXT,
+                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT,
             ],
             id="gen-ai-inputs-enabled-outputs-disabled",
         ),
         pytest.param(
             {"gen_ai": {"inputs": False, "outputs": True}},
             [
-                SPANDATA.GEN_AI_RESPONSE_TEXT,
+                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT,
             ],
             [
-                SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
                 ATTRIBUTE_NAMES.GEN_AI_SYSTEM_INSTRUCTIONS,
             ],
             id="gen-ai-outputs-enabled-inputs-disabled",

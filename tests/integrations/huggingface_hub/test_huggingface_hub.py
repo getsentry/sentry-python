@@ -6,7 +6,6 @@ from huggingface_hub import InferenceClient
 from sentry_conventions.attributes import ATTRIBUTE_NAMES
 
 import sentry_sdk
-from sentry_sdk.consts import SPANDATA
 from sentry_sdk.integrations.huggingface_hub import HuggingfaceHubIntegration
 from sentry_sdk.utils import package_version, safe_serialize
 from tests.conftest import ApproxDict
@@ -467,8 +466,10 @@ def test_text_generation(
         ATTRIBUTE_NAMES.SENTRY_ORIGIN: "auto.ai.huggingface_hub",
     }
 
-    expected_data["gen_ai.request.messages"] = "Hello"
-    expected_data["gen_ai.response.text"] = "[mocked] Hello! How can i help you?"
+    expected_data[ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES] = "Hello"
+    expected_data[ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT] = (
+        "[mocked] Hello! How can i help you?"
+    )
 
     assert span["attributes"] == ApproxDict(expected_data)
 
@@ -534,8 +535,8 @@ def test_text_generation_no_sensitive_data(
         ATTRIBUTE_NAMES.SENTRY_ORIGIN: "auto.ai.huggingface_hub",
     }
 
-    assert "gen_ai.request.messages" not in expected_data
-    assert "gen_ai.response.text" not in expected_data
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in expected_data
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in expected_data
 
     assert span["attributes"] == ApproxDict(expected_data)
 
@@ -604,8 +605,8 @@ def test_text_generation_streaming(
         ATTRIBUTE_NAMES.SENTRY_ORIGIN: "auto.ai.huggingface_hub",
     }
 
-    expected_data["gen_ai.request.messages"] = "Hello"
-    expected_data["gen_ai.response.text"] = "the mocked model response"
+    expected_data[ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES] = "Hello"
+    expected_data[ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT] = "the mocked model response"
 
     assert span["attributes"] == ApproxDict(expected_data)
 
@@ -673,8 +674,8 @@ def test_text_generation_streaming_no_sensitive_data(
         ATTRIBUTE_NAMES.SENTRY_ORIGIN: "auto.ai.huggingface_hub",
     }
 
-    assert "gen_ai.request.messages" not in expected_data
-    assert "gen_ai.response.text" not in expected_data
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in expected_data
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in expected_data
 
     assert span["attributes"] == ApproxDict(expected_data)
 
@@ -750,7 +751,7 @@ def test_chat_completion(
         ATTRIBUTE_NAMES.SENTRY_ORIGIN: "auto.ai.huggingface_hub",
     }
 
-    expected_data["gen_ai.request.messages"] = safe_serialize(
+    expected_data[ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES] = safe_serialize(
         [
             {
                 "role": "user",
@@ -759,7 +760,9 @@ def test_chat_completion(
             {"role": "user", "content": "Hello!"},
         ]
     )
-    expected_data["gen_ai.response.text"] = "[mocked] Hello! How can I help you today?"
+    expected_data[ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT] = (
+        "[mocked] Hello! How can I help you today?"
+    )
 
     assert span["attributes"] == ApproxDict(expected_data)
 
@@ -831,8 +834,8 @@ def test_chat_completion_no_sensitive_data(
         ATTRIBUTE_NAMES.SENTRY_ORIGIN: "auto.ai.huggingface_hub",
     }
 
-    assert "gen_ai.request.messages" not in expected_data
-    assert "gen_ai.response.text" not in expected_data
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in expected_data
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in expected_data
 
     assert span["attributes"] == ApproxDict(expected_data)
 
@@ -909,7 +912,7 @@ def test_chat_completion_streaming(
         expected_data[ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] = 14
         expected_data[ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS] = 197
 
-    expected_data["gen_ai.request.messages"] = safe_serialize(
+    expected_data[ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES] = safe_serialize(
         [
             {
                 "role": "user",
@@ -918,7 +921,7 @@ def test_chat_completion_streaming(
             {"role": "user", "content": "Hello!"},
         ]
     )
-    expected_data["gen_ai.response.text"] = "the mocked model response"
+    expected_data[ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT] = "the mocked model response"
 
     assert span["attributes"] == ApproxDict(expected_data)
 
@@ -994,8 +997,8 @@ def test_chat_completion_streaming_no_sensitive_data(
         expected_data[ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] = 14
         expected_data[ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS] = 197
 
-    assert "gen_ai.request.messages" not in expected_data
-    assert "gen_ai.response.text" not in expected_data
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in expected_data
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in expected_data
 
     assert span["attributes"] == ApproxDict(expected_data)
 
@@ -1166,7 +1169,7 @@ def test_chat_completion_with_tools(
 
     expected_data = {
         ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME: "chat",
-        "gen_ai.request.available_tools": '[{"type": "function", "function": {"name": "get_weather", "description": "Get current weather", "parameters": {"type": "object", "properties": {"location": {"type": "string"}}, "required": ["location"]}}}]',
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS: '[{"type": "function", "function": {"name": "get_weather", "description": "Get current weather", "parameters": {"type": "object", "properties": {"location": {"type": "string"}}, "required": ["location"]}}}]',
         ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL: "test-model",
         ATTRIBUTE_NAMES.GEN_AI_RESPONSE_FINISH_REASONS: "tool_calls",
         ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL: "test-model-123",
@@ -1178,10 +1181,10 @@ def test_chat_completion_with_tools(
         ATTRIBUTE_NAMES.SENTRY_ORIGIN: "auto.ai.huggingface_hub",
     }
 
-    expected_data["gen_ai.request.messages"] = (
+    expected_data[ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES] = (
         '[{"role": "user", "content": "What is the weather in Paris?"}]'
     )
-    expected_data["gen_ai.response.tool_calls"] = (
+    expected_data[ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS] = (
         '[{"function": {"arguments": {"location": "Paris"}, "name": "get_weather", "description": "None"}, "id": "call_123", "type": "function"}]'
     )
 
@@ -1264,10 +1267,10 @@ def test_chat_completion_with_tools_no_sensitive_data(
         ATTRIBUTE_NAMES.SENTRY_ORIGIN: "auto.ai.huggingface_hub",
     }
 
-    assert "gen_ai.request.messages" not in expected_data
-    assert "gen_ai.response.text" not in expected_data
-    assert "gen_ai.response.tool_calls" not in expected_data
-    assert "gen_ai.request.available_tools" not in span["attributes"]
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in expected_data
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in expected_data
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS not in expected_data
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS not in span["attributes"]
 
     assert span["attributes"] == ApproxDict(expected_data)
 
@@ -1341,7 +1344,7 @@ def test_chat_completion_streaming_with_tools(
 
     expected_data = {
         ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME: "chat",
-        "gen_ai.request.available_tools": '[{"type": "function", "function": {"name": "get_weather", "description": "Get current weather", "parameters": {"type": "object", "properties": {"location": {"type": "string"}}, "required": ["location"]}}}]',
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS: '[{"type": "function", "function": {"name": "get_weather", "description": "Get current weather", "parameters": {"type": "object", "properties": {"location": {"type": "string"}}, "required": ["location"]}}}]',
         ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL: "test-model",
         ATTRIBUTE_NAMES.GEN_AI_RESPONSE_FINISH_REASONS: "tool_calls",
         ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL: "test-model-123",
@@ -1356,11 +1359,13 @@ def test_chat_completion_streaming_with_tools(
         expected_data[ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] = 14
         expected_data[ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS] = 197
 
-    expected_data["gen_ai.request.messages"] = (
+    expected_data[ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES] = (
         '[{"role": "user", "content": "What is the weather in Paris?"}]'
     )
-    expected_data["gen_ai.response.text"] = "response with tool calls follows"
-    expected_data["gen_ai.response.tool_calls"] = (
+    expected_data[ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT] = (
+        "response with tool calls follows"
+    )
+    expected_data[ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS] = (
         '[{"function": {"arguments": {"location": "Paris"}, "name": "get_weather"}, "id": "call_123", "type": "function", "index": "None"}]'
     )
 
@@ -1449,10 +1454,10 @@ def test_chat_completion_streaming_with_tools_no_sensitive_data(
         expected_data[ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] = 14
         expected_data[ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS] = 197
 
-    assert "gen_ai.request.messages" not in expected_data
-    assert "gen_ai.response.text" not in expected_data
-    assert "gen_ai.response.tool_calls" not in expected_data
-    assert "gen_ai.request.available_tools" not in span["attributes"]
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in expected_data
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in expected_data
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS not in expected_data
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS not in span["attributes"]
 
     assert span["attributes"] == ApproxDict(expected_data)
 
@@ -1481,20 +1486,20 @@ DATA_COLLECTION_TOOLS = [
         pytest.param(
             {"gen_ai": {"inputs": True, "outputs": False}},
             [
-                SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
             ],
             [
-                SPANDATA.GEN_AI_RESPONSE_TEXT,
+                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT,
             ],
             id="gen-ai-inputs-enabled-outputs-disabled",
         ),
         pytest.param(
             {"gen_ai": {"inputs": False, "outputs": True}},
             [
-                SPANDATA.GEN_AI_RESPONSE_TEXT,
+                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT,
             ],
             [
-                SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
             ],
             id="gen-ai-outputs-enabled-inputs-disabled",
         ),
@@ -1532,8 +1537,8 @@ def test_text_generation_data_collection(
     span_data = span["attributes"]
 
     expected_values = {
-        SPANDATA.GEN_AI_REQUEST_MESSAGES: "Hello",
-        SPANDATA.GEN_AI_RESPONSE_TEXT: "[mocked] Hello! How can i help you?",
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES: "Hello",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT: "[mocked] Hello! How can i help you?",
     }
 
     for key in expected_present:
@@ -1557,20 +1562,20 @@ def test_text_generation_data_collection(
         pytest.param(
             {"gen_ai": {"inputs": True, "outputs": False}},
             [
-                SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
             ],
             [
-                SPANDATA.GEN_AI_RESPONSE_TEXT,
+                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT,
             ],
             id="gen-ai-inputs-enabled-outputs-disabled",
         ),
         pytest.param(
             {"gen_ai": {"inputs": False, "outputs": True}},
             [
-                SPANDATA.GEN_AI_RESPONSE_TEXT,
+                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT,
             ],
             [
-                SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
             ],
             id="gen-ai-outputs-enabled-inputs-disabled",
         ),
@@ -1609,8 +1614,8 @@ def test_text_generation_streaming_data_collection(
     span_data = span["attributes"]
 
     expected_values = {
-        SPANDATA.GEN_AI_REQUEST_MESSAGES: "Hello",
-        SPANDATA.GEN_AI_RESPONSE_TEXT: "the mocked model response",
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES: "Hello",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT: "the mocked model response",
     }
 
     for key in expected_present:
@@ -1635,22 +1640,22 @@ def test_text_generation_streaming_data_collection(
         pytest.param(
             {"gen_ai": {"inputs": True, "outputs": False}},
             [
-                SPANDATA.GEN_AI_REQUEST_MESSAGES,
-                SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS,
             ],
             [
-                SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS,
+                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS,
             ],
             id="gen-ai-inputs-enabled-outputs-disabled",
         ),
         pytest.param(
             {"gen_ai": {"inputs": False, "outputs": True}},
             [
-                SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS,
+                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS,
             ],
             [
-                SPANDATA.GEN_AI_REQUEST_MESSAGES,
-                SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS,
             ],
             id="gen-ai-outputs-enabled-inputs-disabled",
         ),
@@ -1692,9 +1697,9 @@ def test_chat_completion_data_collection_tools(
     span_data = span["attributes"]
 
     expected_values = {
-        SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS: '[{"type": "function", "function": {"name": "get_weather", "description": "Get current weather", "parameters": {"type": "object", "properties": {"location": {"type": "string"}}, "required": ["location"]}}}]',
-        SPANDATA.GEN_AI_REQUEST_MESSAGES: '[{"role": "user", "content": "What is the weather in Paris?"}]',
-        SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS: '[{"function": {"arguments": {"location": "Paris"}, "name": "get_weather", "description": "None"}, "id": "call_123", "type": "function"}]',
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS: '[{"type": "function", "function": {"name": "get_weather", "description": "Get current weather", "parameters": {"type": "object", "properties": {"location": {"type": "string"}}, "required": ["location"]}}}]',
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES: '[{"role": "user", "content": "What is the weather in Paris?"}]',
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS: '[{"function": {"arguments": {"location": "Paris"}, "name": "get_weather", "description": "None"}, "id": "call_123", "type": "function"}]',
     }
 
     for key in expected_present:
@@ -1705,7 +1710,7 @@ def test_chat_completion_data_collection_tools(
         assert key not in span_data, f"{key} should not have been collected"
 
     # This response carries only tool calls, so there is never any response text
-    assert SPANDATA.GEN_AI_RESPONSE_TEXT not in span_data
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in span_data
 
     assert span_data[ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME] == "chat"
     assert span_data[ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL] == "test-model"
@@ -1724,24 +1729,24 @@ def test_chat_completion_data_collection_tools(
         pytest.param(
             {"gen_ai": {"inputs": True, "outputs": False}},
             [
-                SPANDATA.GEN_AI_REQUEST_MESSAGES,
-                SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS,
             ],
             [
-                SPANDATA.GEN_AI_RESPONSE_TEXT,
-                SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS,
+                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT,
+                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS,
             ],
             id="gen-ai-inputs-enabled-outputs-disabled",
         ),
         pytest.param(
             {"gen_ai": {"inputs": False, "outputs": True}},
             [
-                SPANDATA.GEN_AI_RESPONSE_TEXT,
-                SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS,
+                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT,
+                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS,
             ],
             [
-                SPANDATA.GEN_AI_REQUEST_MESSAGES,
-                SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS,
             ],
             id="gen-ai-outputs-enabled-inputs-disabled",
         ),
@@ -1785,10 +1790,10 @@ def test_chat_completion_streaming_data_collection_tools(
     span_data = span["attributes"]
 
     expected_values = {
-        SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS: '[{"type": "function", "function": {"name": "get_weather", "description": "Get current weather", "parameters": {"type": "object", "properties": {"location": {"type": "string"}}, "required": ["location"]}}}]',
-        SPANDATA.GEN_AI_REQUEST_MESSAGES: '[{"role": "user", "content": "What is the weather in Paris?"}]',
-        SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS: '[{"function": {"arguments": {"location": "Paris"}, "name": "get_weather"}, "id": "call_123", "type": "function", "index": "None"}]',
-        SPANDATA.GEN_AI_RESPONSE_TEXT: "response with tool calls follows",
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS: '[{"type": "function", "function": {"name": "get_weather", "description": "Get current weather", "parameters": {"type": "object", "properties": {"location": {"type": "string"}}, "required": ["location"]}}}]',
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES: '[{"role": "user", "content": "What is the weather in Paris?"}]',
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS: '[{"function": {"arguments": {"location": "Paris"}, "name": "get_weather"}, "id": "call_123", "type": "function", "index": "None"}]',
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT: "response with tool calls follows",
     }
 
     for key in expected_present:

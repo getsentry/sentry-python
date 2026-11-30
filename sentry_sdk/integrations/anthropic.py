@@ -13,7 +13,7 @@ from sentry_sdk.ai.utils import (
     set_data_normalized,
     transform_anthropic_content_part,
 )
-from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.consts import OP
 from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
 from sentry_sdk.traces import Span
 from sentry_sdk.utils import (
@@ -550,7 +550,7 @@ def _set_common_input_data(
     if sentry_sdk.get_client().options["data_collection"]["gen_ai"]["inputs"]:
         if tools is not None and _is_given(tools) and len(tools) > 0:  # type: ignore
             span.set_attribute(
-                SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS, safe_serialize(tools)
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS, safe_serialize(tools)
             )
 
         if messages is None or len(messages) == 0:  # type: ignore
@@ -609,7 +609,7 @@ def _set_common_input_data(
 
         set_data_normalized(
             span,
-            SPANDATA.GEN_AI_REQUEST_MESSAGES,
+            ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
             role_normalized_messages,
             unpack=False,
         )
@@ -740,7 +740,7 @@ def _set_output_data(
         if len(tool_calls) > 0:
             set_data_normalized(
                 span,
-                SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS,
+                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS,
                 tool_calls,
                 unpack=False,
             )
@@ -773,7 +773,8 @@ def _set_output_data(
 
     if output_tokens_reasoning is not None:
         span.set_attribute(
-            SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS_REASONING, output_tokens_reasoning
+            ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS_REASONING,
+            output_tokens_reasoning,
         )
 
     if input_tokens is not None and output_tokens is not None:

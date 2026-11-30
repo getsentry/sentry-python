@@ -83,7 +83,7 @@ except ImportError:
 
 from unittest import mock  # python 3.3 and above
 
-from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.consts import OP
 from sentry_sdk.integrations.openai import OpenAIIntegration
 from sentry_sdk.integrations.stdlib import StdlibIntegration
 from sentry_sdk.utils import safe_serialize
@@ -341,8 +341,8 @@ def test_nonstreaming_chat_completion_no_sensitive_data(
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_TOP_P] == 0.9
 
     assert ATTRIBUTE_NAMES.GEN_AI_SYSTEM_INSTRUCTIONS not in span["attributes"]
-    assert SPANDATA.GEN_AI_REQUEST_MESSAGES not in span["attributes"]
-    assert SPANDATA.GEN_AI_RESPONSE_TEXT not in span["attributes"]
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in span["attributes"]
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in span["attributes"]
 
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] == 10
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 20
@@ -495,12 +495,14 @@ def test_nonstreaming_chat_completion(
         == expected_system_instructions
     )
 
-    assert "hello" in span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES]
+    assert "hello" in span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
     assert (
         "Message demonstrating the absence of truncation."
-        in span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES]
+        in span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
     )
-    assert "the model response" in span["attributes"][SPANDATA.GEN_AI_RESPONSE_TEXT]
+    assert (
+        "the model response" in span["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT]
+    )
 
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] == 10
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 20
@@ -570,8 +572,8 @@ async def test_nonstreaming_chat_completion_async_no_sensitive_data(
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_TOP_P] == 0.9
 
     assert ATTRIBUTE_NAMES.GEN_AI_SYSTEM_INSTRUCTIONS not in span["attributes"]
-    assert SPANDATA.GEN_AI_REQUEST_MESSAGES not in span["attributes"]
-    assert SPANDATA.GEN_AI_RESPONSE_TEXT not in span["attributes"]
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in span["attributes"]
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in span["attributes"]
 
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] == 10
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 20
@@ -722,12 +724,14 @@ async def test_nonstreaming_chat_completion_async(
         == expected_system_instructions
     )
 
-    assert "hello" in span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES]
+    assert "hello" in span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
     assert (
         "Message demonstrating the absence of truncation."
-        in span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES]
+        in span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
     )
-    assert "the model response" in span["attributes"][SPANDATA.GEN_AI_RESPONSE_TEXT]
+    assert (
+        "the model response" in span["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT]
+    )
 
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] == 10
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 20
@@ -854,8 +858,8 @@ def test_streaming_chat_completion_no_sensitive_data(
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL] == "model-id"
 
     assert ATTRIBUTE_NAMES.GEN_AI_SYSTEM_INSTRUCTIONS not in span["attributes"]
-    assert SPANDATA.GEN_AI_REQUEST_MESSAGES not in span["attributes"]
-    assert SPANDATA.GEN_AI_RESPONSE_TEXT not in span["attributes"]
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in span["attributes"]
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in span["attributes"]
 
     try:
         import tiktoken  # type: ignore # noqa: F401
@@ -1382,10 +1386,10 @@ def test_streaming_chat_completion(
 
     assert (
         "Message demonstrating the absence of truncation."
-        in span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES]
+        in span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
     )
-    assert "hello" in span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES]
-    assert "hello world" in span["attributes"][SPANDATA.GEN_AI_RESPONSE_TEXT]
+    assert "hello" in span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
+    assert "hello world" in span["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT]
 
     try:
         import tiktoken  # type: ignore # noqa: F401
@@ -1523,8 +1527,8 @@ async def test_streaming_chat_completion_async_no_sensitive_data(
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL] == "model-id"
 
     assert ATTRIBUTE_NAMES.GEN_AI_SYSTEM_INSTRUCTIONS not in span["attributes"]
-    assert SPANDATA.GEN_AI_REQUEST_MESSAGES not in span["attributes"]
-    assert SPANDATA.GEN_AI_RESPONSE_TEXT not in span["attributes"]
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in span["attributes"]
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in span["attributes"]
 
     try:
         import tiktoken  # type: ignore # noqa: F401
@@ -1745,10 +1749,10 @@ async def test_streaming_chat_completion_async(
 
     assert (
         "Message demonstrating the absence of truncation."
-        in span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES]
+        in span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
     )
-    assert "hello" in span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES]
-    assert "hello world" in span["attributes"][SPANDATA.GEN_AI_RESPONSE_TEXT]
+    assert "hello" in span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
+    assert "hello world" in span["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT]
 
     try:
         import tiktoken  # type: ignore # noqa: F401
@@ -2892,8 +2896,8 @@ def test_ai_client_span_responses_api_no_sensitive_data(
         assert spans[0]["attributes"][attr] == value
 
     assert ATTRIBUTE_NAMES.GEN_AI_SYSTEM_INSTRUCTIONS not in spans[0]["attributes"]
-    assert "gen_ai.request.messages" not in spans[0]["attributes"]
-    assert "gen_ai.response.text" not in spans[0]["attributes"]
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in spans[0]["attributes"]
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in spans[0]["attributes"]
 
 
 @pytest.mark.skipif(SKIP_RESPONSES_TESTS, reason="Responses API not available")
@@ -3167,9 +3171,11 @@ def test_ai_client_span_responses_api(
         ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS: 10,
         ATTRIBUTE_NAMES.GEN_AI_USAGE_REASONING_OUTPUT_TOKENS: 8,
         ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS: 30,
-        "gen_ai.request.messages": safe_serialize(expected_request_messages),
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES: safe_serialize(
+            expected_request_messages
+        ),
         ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL: "gpt-4o",
-        "gen_ai.response.text": "the model response",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT: "the model response",
         ATTRIBUTE_NAMES.SENTRY_OP: OP.GEN_AI_CHAT,
         ATTRIBUTE_NAMES.SENTRY_ORIGIN: "auto.ai.openai",
     }
@@ -3501,7 +3507,9 @@ async def test_ai_client_span_responses_async_api(
         ATTRIBUTE_NAMES.GEN_AI_REQUEST_TEMPERATURE: 0.7,
         ATTRIBUTE_NAMES.GEN_AI_REQUEST_TOP_P: 0.9,
         ATTRIBUTE_NAMES.GEN_AI_REQUEST_REASONING_LEVEL: "high",
-        "gen_ai.request.messages": safe_serialize(expected_request_messages),
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES: safe_serialize(
+            expected_request_messages
+        ),
         ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL: "gpt-4o",
         ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL: "response-model-id",
         ATTRIBUTE_NAMES.GEN_AI_RESPONSE_STREAMING: False,
@@ -3511,7 +3519,7 @@ async def test_ai_client_span_responses_async_api(
         ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS: 10,
         ATTRIBUTE_NAMES.GEN_AI_USAGE_REASONING_OUTPUT_TOKENS: 8,
         ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS: 30,
-        "gen_ai.response.text": "the model response",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT: "the model response",
         ATTRIBUTE_NAMES.SENTRY_OP: OP.GEN_AI_CHAT,
         ATTRIBUTE_NAMES.SENTRY_ORIGIN: "auto.ai.openai",
     }
@@ -3730,7 +3738,9 @@ async def test_ai_client_span_streaming_responses_async_api(
     expected_data = {
         ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME: "chat",
         ATTRIBUTE_NAMES.GEN_AI_REQUEST_MAX_TOKENS: 100,
-        "gen_ai.request.messages": safe_serialize(expected_request_messages),
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES: safe_serialize(
+            expected_request_messages
+        ),
         ATTRIBUTE_NAMES.GEN_AI_REQUEST_TEMPERATURE: 0.7,
         ATTRIBUTE_NAMES.GEN_AI_REQUEST_TOP_P: 0.9,
         ATTRIBUTE_NAMES.GEN_AI_REQUEST_REASONING_LEVEL: "high",
@@ -3744,7 +3754,7 @@ async def test_ai_client_span_streaming_responses_async_api(
         ATTRIBUTE_NAMES.GEN_AI_USAGE_REASONING_OUTPUT_TOKENS: 8,
         ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS: 30,
         ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL: "gpt-4o",
-        "gen_ai.response.text": "hello world",
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT: "hello world",
         ATTRIBUTE_NAMES.SENTRY_ENVIRONMENT: "production",
         ATTRIBUTE_NAMES.SENTRY_OP: OP.GEN_AI_CHAT,
         ATTRIBUTE_NAMES.SENTRY_ORIGIN: "auto.ai.openai",
@@ -3939,8 +3949,8 @@ def test_streaming_responses_api(
         span["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL] == "response-model-id"
     )
 
-    assert span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES] == '["hello"]'
-    assert span["attributes"][SPANDATA.GEN_AI_RESPONSE_TEXT] == "hello world"
+    assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES] == '["hello"]'
+    assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT] == "hello world"
 
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 20
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] == 10
@@ -4009,8 +4019,8 @@ def test_streaming_responses_api_no_sensitive_data(
         span["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL] == "response-model-id"
     )
 
-    assert SPANDATA.GEN_AI_REQUEST_MESSAGES not in span["attributes"]
-    assert SPANDATA.GEN_AI_RESPONSE_TEXT not in span["attributes"]
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in span["attributes"]
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in span["attributes"]
 
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 20
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] == 10
@@ -4079,8 +4089,8 @@ async def test_streaming_responses_api_async(
         span["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL] == "response-model-id"
     )
 
-    assert span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES] == '["hello"]'
-    assert span["attributes"][SPANDATA.GEN_AI_RESPONSE_TEXT] == "hello world"
+    assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES] == '["hello"]'
+    assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT] == "hello world"
 
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 20
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] == 10
@@ -4149,8 +4159,8 @@ async def test_streaming_responses_api_async_no_sensitive_data(
         span["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL] == "response-model-id"
     )
 
-    assert SPANDATA.GEN_AI_REQUEST_MESSAGES not in span["attributes"]
-    assert SPANDATA.GEN_AI_RESPONSE_TEXT not in span["attributes"]
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in span["attributes"]
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in span["attributes"]
 
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 20
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] == 10
@@ -4278,9 +4288,11 @@ def test_openai_message_role_mapping(
     sentry_sdk.flush()
     span = next(item.payload for item in items)
     assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "gen_ai.chat"
-    assert SPANDATA.GEN_AI_REQUEST_MESSAGES in span["attributes"]
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES in span["attributes"]
 
-    stored_messages = json.loads(span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+    stored_messages = json.loads(
+        span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
+    )
 
     assert len(stored_messages) == 1
     assert stored_messages[0]["role"] == expected_role

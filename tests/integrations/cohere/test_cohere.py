@@ -8,7 +8,7 @@ from httpx import Client as HTTPXClient
 from sentry_conventions.attributes import ATTRIBUTE_NAMES
 
 import sentry_sdk
-from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.consts import OP
 from sentry_sdk.integrations.cohere import CohereIntegration
 
 
@@ -57,17 +57,17 @@ def test_nonstreaming_chat(
     span = items[0].payload
 
     assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == OP.GEN_AI_CHAT
-    assert span["attributes"][SPANDATA.AI_MODEL_ID] == "some-model"
+    assert span["attributes"][ATTRIBUTE_NAMES._AI_MODEL_ID] == "some-model"
 
     assert (
         '{"role": "system", "content": "some context"}'
-        in span["attributes"][SPANDATA.AI_INPUT_MESSAGES]
+        in span["attributes"][ATTRIBUTE_NAMES.AI_INPUT_MESSAGES]
     )
     assert (
         '{"role": "user", "content": "hello"}'
-        in span["attributes"][SPANDATA.AI_INPUT_MESSAGES]
+        in span["attributes"][ATTRIBUTE_NAMES.AI_INPUT_MESSAGES]
     )
-    assert "the model response" in span["attributes"][SPANDATA.AI_RESPONSES]
+    assert "the model response" in span["attributes"][ATTRIBUTE_NAMES.AI_RESPONSES]
 
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] == 10
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 20
@@ -119,10 +119,10 @@ def test_nonstreaming_chat_no_sensitive_data(
     span = items[0].payload
 
     assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == OP.GEN_AI_CHAT
-    assert span["attributes"][SPANDATA.AI_MODEL_ID] == "some-model"
+    assert span["attributes"][ATTRIBUTE_NAMES._AI_MODEL_ID] == "some-model"
 
-    assert SPANDATA.AI_INPUT_MESSAGES not in span["attributes"]
-    assert SPANDATA.AI_RESPONSES not in span["attributes"]
+    assert ATTRIBUTE_NAMES.AI_INPUT_MESSAGES not in span["attributes"]
+    assert ATTRIBUTE_NAMES.AI_RESPONSES not in span["attributes"]
 
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] == 10
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 20
@@ -189,17 +189,17 @@ def test_streaming_chat(
     span = items[0].payload
 
     assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == OP.GEN_AI_CHAT
-    assert span["attributes"][SPANDATA.AI_MODEL_ID] == "some-model"
+    assert span["attributes"][ATTRIBUTE_NAMES._AI_MODEL_ID] == "some-model"
 
     assert (
         '{"role": "system", "content": "some context"}'
-        in span["attributes"][SPANDATA.AI_INPUT_MESSAGES]
+        in span["attributes"][ATTRIBUTE_NAMES.AI_INPUT_MESSAGES]
     )
     assert (
         '{"role": "user", "content": "hello"}'
-        in span["attributes"][SPANDATA.AI_INPUT_MESSAGES]
+        in span["attributes"][ATTRIBUTE_NAMES.AI_INPUT_MESSAGES]
     )
-    assert "the model response" in span["attributes"][SPANDATA.AI_RESPONSES]
+    assert "the model response" in span["attributes"][ATTRIBUTE_NAMES.AI_RESPONSES]
 
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] == 10
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 20
@@ -266,10 +266,10 @@ def test_streaming_chat_no_sensitive_data(
     span = items[0].payload
 
     assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == OP.GEN_AI_CHAT
-    assert span["attributes"][SPANDATA.AI_MODEL_ID] == "some-model"
+    assert span["attributes"][ATTRIBUTE_NAMES._AI_MODEL_ID] == "some-model"
 
-    assert SPANDATA.AI_INPUT_MESSAGES not in span["attributes"]
-    assert SPANDATA.AI_RESPONSES not in span["attributes"]
+    assert ATTRIBUTE_NAMES.AI_INPUT_MESSAGES not in span["attributes"]
+    assert ATTRIBUTE_NAMES.AI_RESPONSES not in span["attributes"]
 
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] == 10
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 20
@@ -319,7 +319,7 @@ def test_embed(
     span = items[0].payload
 
     assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == OP.GEN_AI_EMBEDDINGS
-    assert "hello" in span["attributes"][SPANDATA.AI_INPUT_MESSAGES]
+    assert "hello" in span["attributes"][ATTRIBUTE_NAMES.AI_INPUT_MESSAGES]
 
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 10
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS] == 10
@@ -368,7 +368,7 @@ def test_embed_no_sensitive_data(
     span = items[0].payload
 
     assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == OP.GEN_AI_EMBEDDINGS
-    assert SPANDATA.AI_INPUT_MESSAGES not in span["attributes"]
+    assert ATTRIBUTE_NAMES.AI_INPUT_MESSAGES not in span["attributes"]
 
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 10
     assert span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS] == 10
@@ -569,26 +569,26 @@ def test_nonstreaming_chat_data_collection(
     assert len(items) == 1
     attributes = items[0].payload["attributes"]
 
-    assert attributes[SPANDATA.AI_MODEL_ID] == "some-model"
+    assert attributes[ATTRIBUTE_NAMES._AI_MODEL_ID] == "some-model"
     assert attributes[ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 20
     assert attributes[ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] == 10
-    assert attributes["ai.generation_id"] == "gen-1"
+    assert attributes[ATTRIBUTE_NAMES.AI_GENERATION_ID] == "gen-1"
 
     if expect_inputs:
         assert '{"role": "user", "content": "hello"}' in str(
-            attributes[SPANDATA.AI_INPUT_MESSAGES]
+            attributes[ATTRIBUTE_NAMES.AI_INPUT_MESSAGES]
         )
-        assert attributes[SPANDATA.AI_PREAMBLE] == "be concise"
+        assert attributes[ATTRIBUTE_NAMES.AI_PREAMBLE] == "be concise"
     else:
-        assert SPANDATA.AI_INPUT_MESSAGES not in attributes
-        assert SPANDATA.AI_PREAMBLE not in attributes
+        assert ATTRIBUTE_NAMES.AI_INPUT_MESSAGES not in attributes
+        assert ATTRIBUTE_NAMES.AI_PREAMBLE not in attributes
 
     if expect_outputs:
-        assert "the model response" in str(attributes[SPANDATA.AI_RESPONSES])
-        assert "doc-1" in str(attributes["ai.citations"])
+        assert "the model response" in str(attributes[ATTRIBUTE_NAMES.AI_RESPONSES])
+        assert "doc-1" in str(attributes[ATTRIBUTE_NAMES.AI_CITATIONS])
     else:
-        assert SPANDATA.AI_RESPONSES not in attributes
-        assert "ai.citations" not in attributes
+        assert ATTRIBUTE_NAMES.AI_RESPONSES not in attributes
+        assert ATTRIBUTE_NAMES.AI_CITATIONS not in attributes
 
 
 @pytest.mark.parametrize(
@@ -657,25 +657,25 @@ def test_streaming_chat_data_collection(
     assert len(items) == 1
     attributes = items[0].payload["attributes"]
 
-    assert attributes[SPANDATA.AI_MODEL_ID] == "some-model"
+    assert attributes[ATTRIBUTE_NAMES._AI_MODEL_ID] == "some-model"
     assert attributes[ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 20
     assert attributes[ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] == 10
 
     if expect_inputs:
         assert '{"role": "user", "content": "hello"}' in str(
-            attributes[SPANDATA.AI_INPUT_MESSAGES]
+            attributes[ATTRIBUTE_NAMES.AI_INPUT_MESSAGES]
         )
-        assert attributes[SPANDATA.AI_PREAMBLE] == "be concise"
+        assert attributes[ATTRIBUTE_NAMES.AI_PREAMBLE] == "be concise"
     else:
-        assert SPANDATA.AI_INPUT_MESSAGES not in attributes
-        assert SPANDATA.AI_PREAMBLE not in attributes
+        assert ATTRIBUTE_NAMES.AI_INPUT_MESSAGES not in attributes
+        assert ATTRIBUTE_NAMES.AI_PREAMBLE not in attributes
 
     if expect_outputs:
-        assert "the model response" in str(attributes[SPANDATA.AI_RESPONSES])
-        assert "doc-1" in str(attributes["ai.citations"])
+        assert "the model response" in str(attributes[ATTRIBUTE_NAMES.AI_RESPONSES])
+        assert "doc-1" in str(attributes[ATTRIBUTE_NAMES.AI_CITATIONS])
     else:
-        assert SPANDATA.AI_RESPONSES not in attributes
-        assert "ai.citations" not in attributes
+        assert ATTRIBUTE_NAMES.AI_RESPONSES not in attributes
+        assert ATTRIBUTE_NAMES.AI_CITATIONS not in attributes
 
 
 @pytest.mark.parametrize(
@@ -718,10 +718,10 @@ def test_embed_data_collection(
     assert len(items) == 1
     attributes = items[0].payload["attributes"]
 
-    assert attributes[SPANDATA.AI_MODEL_ID] == "text-embedding-3-large"
+    assert attributes[ATTRIBUTE_NAMES._AI_MODEL_ID] == "text-embedding-3-large"
     assert attributes[ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 10
 
     if expect_inputs:
-        assert "hello" in str(attributes[SPANDATA.AI_INPUT_MESSAGES])
+        assert "hello" in str(attributes[ATTRIBUTE_NAMES.AI_INPUT_MESSAGES])
     else:
-        assert SPANDATA.AI_INPUT_MESSAGES not in attributes
+        assert ATTRIBUTE_NAMES.AI_INPUT_MESSAGES not in attributes

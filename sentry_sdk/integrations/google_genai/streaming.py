@@ -4,7 +4,6 @@ from sentry_conventions.attributes import ATTRIBUTE_NAMES
 
 import sentry_sdk
 from sentry_sdk.ai.utils import set_data_normalized
-from sentry_sdk.consts import SPANDATA
 from sentry_sdk.traces import Span
 from sentry_sdk.utils import (
     safe_serialize,
@@ -156,13 +155,13 @@ def set_span_data_for_streaming_response(
     if accumulated_response.get("tool_calls"):
         if client.options["data_collection"]["gen_ai"]["outputs"]:
             span.set_attribute(
-                SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS,
+                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS,
                 safe_serialize(accumulated_response["tool_calls"]),
             )
 
     if accumulated_response.get("text"):
         if client.options["data_collection"]["gen_ai"]["outputs"]:
             span.set_attribute(
-                SPANDATA.GEN_AI_RESPONSE_TEXT,
+                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT,
                 safe_serialize([accumulated_response["text"]]),
             )
