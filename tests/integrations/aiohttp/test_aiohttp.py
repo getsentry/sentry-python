@@ -20,7 +20,6 @@ from sentry_conventions.attributes import ATTRIBUTE_NAMES
 import sentry_sdk
 from sentry_sdk import capture_message
 from sentry_sdk._types import OVER_SIZE_LIMIT_SUBSTITUTE
-from sentry_sdk.consts import SPANDATA
 from sentry_sdk.integrations.aiohttp import (
     AioHttpIntegration,
 )
@@ -870,9 +869,9 @@ async def test_request_source_disabled(
 
     assert span["name"].startswith("GET")
 
-    assert SPANDATA.CODE_LINENO not in span["attributes"]
+    assert ATTRIBUTE_NAMES.CODE_LINENO not in span["attributes"]
     assert ATTRIBUTE_NAMES.CODE_NAMESPACE not in span["attributes"]
-    assert SPANDATA.CODE_FILEPATH not in span["attributes"]
+    assert ATTRIBUTE_NAMES.CODE_FILEPATH not in span["attributes"]
     assert ATTRIBUTE_NAMES.CODE_FUNCTION not in span["attributes"]
 
 
@@ -1090,9 +1089,9 @@ async def test_no_request_source_if_duration_too_short(
 
     assert span["name"].startswith("GET")
 
-    assert SPANDATA.CODE_LINENO not in span["attributes"]
+    assert ATTRIBUTE_NAMES.CODE_LINENO not in span["attributes"]
     assert ATTRIBUTE_NAMES.CODE_NAMESPACE not in span["attributes"]
-    assert SPANDATA.CODE_FILEPATH not in span["attributes"]
+    assert ATTRIBUTE_NAMES.CODE_FILEPATH not in span["attributes"]
     assert ATTRIBUTE_NAMES.CODE_FUNCTION not in span["attributes"]
 
 
