@@ -1,5 +1,20 @@
 # Changelog
 
+## 3.0.2
+
+### Bug Fixes 🐛
+
+- (google-genai) Await coroutines in early return by @alexander-alderman-webb in [#8423](https://github.com/getsentry/sentry-python/pull/8423)
+
+### Documentation 📚
+
+- (profiling) Fix stale comment referencing removed `start_profiling` by @sentry-junior in [#8401](https://github.com/getsentry/sentry-python/pull/8401)
+
+### Internal Changes 🔧
+
+- (deps) Update getsentry/craft action to v3.14.1 by @renovate in [#8398](https://github.com/getsentry/sentry-python/pull/8398)
+- (dev) Replace pre-commit with prek by @joshuarli in [#8354](https://github.com/getsentry/sentry-python/pull/8354)
+
 ## 3.0.1
 
 ### New Features ✨
