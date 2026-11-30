@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 from sentry_conventions.attributes import ATTRIBUTE_NAMES
 
 import sentry_sdk
-from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.consts import OP
 from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
 from sentry_sdk.utils import (
     capture_internal_exceptions,
@@ -167,7 +167,7 @@ def _set_span_input_data(
 
     # Set request_id if provided
     if request_id:
-        span.set_attribute(SPANDATA.MCP_REQUEST_ID, request_id)
+        span.set_attribute(ATTRIBUTE_NAMES.MCP_REQUEST_ID, request_id)
 
     # Set session_id if provided
     if session_id:

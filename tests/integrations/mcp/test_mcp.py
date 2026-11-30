@@ -65,7 +65,7 @@ from starlette.routing import Mount, Route
 from starlette.testclient import TestClient
 
 import sentry_sdk
-from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.consts import OP
 from sentry_sdk.integrations.mcp import MCPIntegration
 
 
@@ -171,7 +171,7 @@ async def test_tool_handler_constructor_registration(sentry_init, capture_items,
 
     assert data[ATTRIBUTE_NAMES.GEN_AI_TOOL_NAME] == "calculate"
     assert data[ATTRIBUTE_NAMES.MCP_METHOD_NAME] == "tools/call"
-    assert data[SPANDATA.MCP_REQUEST_ID] == "req-ctor"
+    assert data[ATTRIBUTE_NAMES.MCP_REQUEST_ID] == "req-ctor"
 
 
 @pytest.mark.asyncio
@@ -308,7 +308,7 @@ async def test_tool_handler_stdio(
     assert data[ATTRIBUTE_NAMES.MCP_METHOD_NAME] == "tools/call"
     assert data[ATTRIBUTE_NAMES.MCP_TRANSPORT] == "stdio"
     assert data[ATTRIBUTE_NAMES.NETWORK_TRANSPORT] == "pipe"
-    assert data[SPANDATA.MCP_REQUEST_ID] == "req-123"
+    assert data[ATTRIBUTE_NAMES.MCP_REQUEST_ID] == "req-123"
     assert ATTRIBUTE_NAMES.MCP_SESSION_ID not in data
     assert data["mcp.request.argument.x"] == "10"
     assert data["mcp.request.argument.y"] == "5"
@@ -383,7 +383,7 @@ async def test_tool_handler_stdio_no_sensitive_data(
     assert data[ATTRIBUTE_NAMES.MCP_METHOD_NAME] == "tools/call"
     assert data[ATTRIBUTE_NAMES.MCP_TRANSPORT] == "stdio"
     assert data[ATTRIBUTE_NAMES.NETWORK_TRANSPORT] == "pipe"
-    assert data[SPANDATA.MCP_REQUEST_ID] == "req-123"
+    assert data[ATTRIBUTE_NAMES.MCP_REQUEST_ID] == "req-123"
     assert ATTRIBUTE_NAMES.MCP_SESSION_ID not in data
 
     assert ATTRIBUTE_NAMES.GEN_AI_TOOL_CALL_RESULT not in data
@@ -457,7 +457,7 @@ async def test_tool_handler_streamable_http(sentry_init, capture_items, json_rpc
     assert data[ATTRIBUTE_NAMES.MCP_METHOD_NAME] == "tools/call"
     assert data[ATTRIBUTE_NAMES.MCP_TRANSPORT] == "http"
     assert data[ATTRIBUTE_NAMES.NETWORK_TRANSPORT] == "tcp"
-    assert data[SPANDATA.MCP_REQUEST_ID] == "req-456"
+    assert data[ATTRIBUTE_NAMES.MCP_REQUEST_ID] == "req-456"
     assert data[ATTRIBUTE_NAMES.MCP_SESSION_ID] == session_id
     assert data["mcp.request.argument.data"] == "test"
 
@@ -536,7 +536,7 @@ async def test_tool_handler_streamable_http_no_sensitive_data(
     assert data[ATTRIBUTE_NAMES.MCP_METHOD_NAME] == "tools/call"
     assert data[ATTRIBUTE_NAMES.MCP_TRANSPORT] == "http"
     assert data[ATTRIBUTE_NAMES.NETWORK_TRANSPORT] == "tcp"
-    assert data[SPANDATA.MCP_REQUEST_ID] == "req-456"
+    assert data[ATTRIBUTE_NAMES.MCP_REQUEST_ID] == "req-456"
     assert data[ATTRIBUTE_NAMES.MCP_SESSION_ID] == session_id
 
     assert ATTRIBUTE_NAMES.GEN_AI_TOOL_CALL_RESULT not in data
@@ -592,7 +592,7 @@ async def test_tool_handler_stateless_streamable_http(
 
     assert data[ATTRIBUTE_NAMES.MCP_TRANSPORT] == "http"
     assert data[ATTRIBUTE_NAMES.NETWORK_TRANSPORT] == "tcp"
-    assert data[SPANDATA.MCP_REQUEST_ID] == "req-789"
+    assert data[ATTRIBUTE_NAMES.MCP_REQUEST_ID] == "req-789"
     assert ATTRIBUTE_NAMES.MCP_SESSION_ID not in data
 
 
@@ -703,7 +703,7 @@ async def test_prompt_handler_stdio(
     assert data[ATTRIBUTE_NAMES.GEN_AI_PROMPT_NAME] == "code_help"
     assert data[ATTRIBUTE_NAMES.MCP_METHOD_NAME] == "prompts/get"
     assert data[ATTRIBUTE_NAMES.MCP_TRANSPORT] == "stdio"
-    assert data[SPANDATA.MCP_REQUEST_ID] == "req-prompt"
+    assert data[ATTRIBUTE_NAMES.MCP_REQUEST_ID] == "req-prompt"
     assert data["mcp.request.argument.language"] == "python"
 
     # Message count is always captured
@@ -779,7 +779,7 @@ async def test_prompt_handler_stdio_no_sensitive_data(
     assert data[ATTRIBUTE_NAMES.GEN_AI_PROMPT_NAME] == "code_help"
     assert data[ATTRIBUTE_NAMES.MCP_METHOD_NAME] == "prompts/get"
     assert data[ATTRIBUTE_NAMES.MCP_TRANSPORT] == "stdio"
-    assert data[SPANDATA.MCP_REQUEST_ID] == "req-prompt"
+    assert data[ATTRIBUTE_NAMES.MCP_REQUEST_ID] == "req-prompt"
 
     # Message count is always captured
     assert data[ATTRIBUTE_NAMES.MCP_PROMPT_RESULT_MESSAGE_COUNT] == 1
@@ -1022,7 +1022,7 @@ async def test_resource_handler_stdio(sentry_init, capture_items, stdio):
     assert data[ATTRIBUTE_NAMES.MCP_RESOURCE_URI] == "file:///path/to/file.txt"
     assert data[ATTRIBUTE_NAMES.MCP_METHOD_NAME] == "resources/read"
     assert data[ATTRIBUTE_NAMES.MCP_TRANSPORT] == "stdio"
-    assert data[SPANDATA.MCP_REQUEST_ID] == "req-resource"
+    assert data[ATTRIBUTE_NAMES.MCP_REQUEST_ID] == "req-resource"
     assert data[ATTRIBUTE_NAMES.MCP_RESOURCE_PROTOCOL] == "file"
     # Resources don't capture result content
     assert ATTRIBUTE_NAMES.GEN_AI_TOOL_CALL_RESULT not in data
