@@ -1,12 +1,14 @@
 from functools import wraps
 from typing import TYPE_CHECKING, Any, Callable, List, Optional
 
+from sentry_conventions.attributes import ATTRIBUTE_NAMES
+
 import sentry_sdk
 from sentry_sdk.ai.utils import (
     normalize_message_roles,
     set_data_normalized,
 )
-from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.consts import OP
 from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
 
 # This is fine because langgraph depends on langchain-base, and LangchainIntegration only imports from langchain-base.
@@ -123,14 +125,14 @@ def _wrap_pregel_invoke(f: "Callable[..., Any]") -> "Callable[..., Any]":
         with sentry_sdk.start_span(
             name=f"invoke_agent {graph_name}".strip() if graph_name else "invoke_agent",
             attributes={
-                "sentry.op": OP.GEN_AI_INVOKE_AGENT,
-                "sentry.origin": LanggraphIntegration.origin,
-                SPANDATA.GEN_AI_OPERATION_NAME: "invoke_agent",
+                ATTRIBUTE_NAMES.SENTRY_OP: OP.GEN_AI_INVOKE_AGENT,
+                ATTRIBUTE_NAMES.SENTRY_ORIGIN: LanggraphIntegration.origin,
+                ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME: "invoke_agent",
             },
         ) as span:
             if graph_name:
-                span.set_attribute(SPANDATA.GEN_AI_PIPELINE_NAME, graph_name)
-                span.set_attribute(SPANDATA.GEN_AI_AGENT_NAME, graph_name)
+                span.set_attribute(ATTRIBUTE_NAMES.GEN_AI_PIPELINE_NAME, graph_name)
+                span.set_attribute(ATTRIBUTE_NAMES.GEN_AI_AGENT_NAME, graph_name)
 
             # Store input messages to later compare with output
             input_messages = None
@@ -143,7 +145,7 @@ def _wrap_pregel_invoke(f: "Callable[..., Any]") -> "Callable[..., Any]":
                     normalized_input_messages = normalize_message_roles(input_messages)
                     set_data_normalized(
                         span,
-                        SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                        ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
                         normalized_input_messages,
                         unpack=False,
                     )
@@ -170,14 +172,14 @@ def _wrap_pregel_ainvoke(f: "Callable[..., Any]") -> "Callable[..., Any]":
         with sentry_sdk.start_span(
             name=f"invoke_agent {graph_name}".strip() if graph_name else "invoke_agent",
             attributes={
-                "sentry.op": OP.GEN_AI_INVOKE_AGENT,
-                "sentry.origin": LanggraphIntegration.origin,
-                SPANDATA.GEN_AI_OPERATION_NAME: "invoke_agent",
+                ATTRIBUTE_NAMES.SENTRY_OP: OP.GEN_AI_INVOKE_AGENT,
+                ATTRIBUTE_NAMES.SENTRY_ORIGIN: LanggraphIntegration.origin,
+                ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME: "invoke_agent",
             },
         ) as span:
             if graph_name:
-                span.set_attribute(SPANDATA.GEN_AI_PIPELINE_NAME, graph_name)
-                span.set_attribute(SPANDATA.GEN_AI_AGENT_NAME, graph_name)
+                span.set_attribute(ATTRIBUTE_NAMES.GEN_AI_PIPELINE_NAME, graph_name)
+                span.set_attribute(ATTRIBUTE_NAMES.GEN_AI_AGENT_NAME, graph_name)
 
             input_messages = None
             if len(args) > 0:
@@ -189,7 +191,7 @@ def _wrap_pregel_ainvoke(f: "Callable[..., Any]") -> "Callable[..., Any]":
                     normalized_input_messages = normalize_message_roles(input_messages)
                     set_data_normalized(
                         span,
-                        SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                        ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
                         normalized_input_messages,
                         unpack=False,
                     )
@@ -268,17 +270,19 @@ def _set_response_attributes(
 
     llm_response_text = _extract_llm_response_text(new_messages)
     if llm_response_text:
-        set_data_normalized(span, SPANDATA.GEN_AI_RESPONSE_TEXT, llm_response_text)
+        set_data_normalized(
+            span, ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT, llm_response_text
+        )
     elif new_messages:
-        set_data_normalized(span, SPANDATA.GEN_AI_RESPONSE_TEXT, new_messages)
+        set_data_normalized(span, ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT, new_messages)
     else:
-        set_data_normalized(span, SPANDATA.GEN_AI_RESPONSE_TEXT, result)
+        set_data_normalized(span, ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT, result)
 
     tool_calls = _extract_tool_calls(new_messages)
     if tool_calls:
         set_data_normalized(
             span,
-            SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS,
+            ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS,
             safe_serialize(tool_calls),
             unpack=False,
         )
