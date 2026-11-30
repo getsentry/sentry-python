@@ -11,7 +11,6 @@ from sqlalchemy.orm import relationship, sessionmaker
 
 import sentry_sdk
 from sentry_sdk import capture_message
-from sentry_sdk.consts import SPANDATA
 from sentry_sdk.integrations.sqlalchemy import SqlalchemyIntegration
 from sentry_sdk.tracing_utils import record_sql_queries
 
@@ -220,7 +219,7 @@ def test_transactions_no_engine_url(
     for span in sqlalchemy_spans:
         assert span["attributes"][ATTRIBUTE_NAMES.DB_SYSTEM_NAME] == "sqlite"
         assert span["attributes"][ATTRIBUTE_NAMES.DB_DRIVER_NAME] == "pysqlite"
-        assert SPANDATA.DB_NAME not in span["attributes"]
+        assert ATTRIBUTE_NAMES.DB_NAME not in span["attributes"]
         assert ATTRIBUTE_NAMES.SERVER_PORT not in span["attributes"]
 
 

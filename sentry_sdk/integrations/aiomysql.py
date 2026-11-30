@@ -5,7 +5,7 @@ from typing import Any, Awaitable, Callable, TypeVar
 from sentry_conventions.attributes import ATTRIBUTE_NAMES
 
 import sentry_sdk
-from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.consts import OP
 from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
 from sentry_sdk.traces import Span
 from sentry_sdk.tracing_utils import (
@@ -198,8 +198,8 @@ def _get_connect_data(conn: Any, *, use_streaming_keys: bool = False) -> dict[st
         db_system = ATTRIBUTE_NAMES.DB_SYSTEM_NAME
         db_name = ATTRIBUTE_NAMES.DB_NAMESPACE
     else:
-        db_system = SPANDATA.DB_SYSTEM
-        db_name = SPANDATA.DB_NAME
+        db_system = ATTRIBUTE_NAMES.DB_SYSTEM
+        db_name = ATTRIBUTE_NAMES.DB_NAME
 
     data: dict[str, Any] = {
         db_system: "mysql",

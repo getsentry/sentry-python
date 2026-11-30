@@ -23,7 +23,7 @@ from sentry_conventions.attributes import ATTRIBUTE_NAMES
 
 import sentry_sdk
 from sentry_sdk import capture_message
-from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.consts import OP
 from sentry_sdk.integrations.asyncpg import AsyncPGIntegration
 from sentry_sdk.tracing_utils import record_sql_queries
 from tests.conftest import ApproxDict
@@ -536,9 +536,9 @@ async def test_query_source_disabled(
     assert connect_span["name"] == "connect"
     data = insert_span.get("attributes", {})
 
-    assert SPANDATA.CODE_LINENO not in data
+    assert ATTRIBUTE_NAMES.CODE_LINENO not in data
     assert ATTRIBUTE_NAMES.CODE_NAMESPACE not in data
-    assert SPANDATA.CODE_FILEPATH not in data
+    assert ATTRIBUTE_NAMES.CODE_FILEPATH not in data
     assert ATTRIBUTE_NAMES.CODE_FUNCTION not in data
 
 
@@ -682,9 +682,9 @@ async def test_no_query_source_if_duration_too_short(
     assert connect_span["name"] == "connect"
     data = insert_span.get("attributes", {})
 
-    assert SPANDATA.CODE_LINENO not in data
+    assert ATTRIBUTE_NAMES.CODE_LINENO not in data
     assert ATTRIBUTE_NAMES.CODE_NAMESPACE not in data
-    assert SPANDATA.CODE_FILEPATH not in data
+    assert ATTRIBUTE_NAMES.CODE_FILEPATH not in data
     assert ATTRIBUTE_NAMES.CODE_FUNCTION not in data
 
 
