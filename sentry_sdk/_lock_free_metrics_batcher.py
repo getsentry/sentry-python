@@ -37,7 +37,10 @@ class _ThreadState:
     __slots__ = ("reservoirs",)
 
     def __init__(self) -> None:
-        self.reservoirs: "defaultdict[str, _Reservoir]" = defaultdict(_Reservoir)
+        # Keyed by metric name and whether the metric was captured in a sampled span
+        self.reservoirs: "defaultdict[tuple[str, bool], _Reservoir]" = defaultdict(
+            _Reservoir
+        )
 
 
 class _Window:
@@ -57,6 +60,7 @@ class _Window:
 
 class _Admitted(threading.local):
     window: "Optional[_Window]" = None
+    in_sampled_span = False
 
 
 class LockFreeMetricsBatcher(Batcher["Metric"]):
@@ -158,7 +162,9 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
             if window is None:
                 return
 
-            reservoir = window.threads[threading.get_ident()].reservoirs[item["name"]]
+            reservoir = window.threads[threading.get_ident()].reservoirs[
+                (item["name"], self._admitted.in_sampled_span)
+            ]
             if (
                 len(reservoir.kept) < limit
                 and window.number_kept < self.MAX_KEPT_PER_WINDOW
@@ -174,9 +180,11 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
         finally:
             self._active.flag = False
 
-    def admit(self, name: str) -> bool:
+    def admit(self, name: str, in_sampled_span: bool = False) -> bool:
         """
         Count a captured metric and decide whether window sampling keeps it.
+
+        Metrics captured in a sampled span and other metrics are sampled separately.
         """
         limit = self._limits.get(name)
         if limit is None:
@@ -184,7 +192,10 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
 
         window = self._window
         self._admitted.window = window
-        reservoir = window.threads[threading.get_ident()].reservoirs[name]
+        self._admitted.in_sampled_span = in_sampled_span
+        reservoir = window.threads[threading.get_ident()].reservoirs[
+            (name, in_sampled_span)
+        ]
         reservoir.seen += 1
         if (
             len(reservoir.kept) < limit
@@ -259,44 +270,66 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
         return envelope
 
     def _harvest(self, window: "_Window", items: "list[Metric]") -> int:
-        by_name: "dict[str, list[_Reservoir]]" = {}
+        by_name: "dict[str, dict[bool, list[_Reservoir]]]" = {}
         for state in window.threads.copy().values():
-            for name, reservoir in state.reservoirs.copy().items():
-                by_name.setdefault(name, []).append(reservoir)
+            for (name, in_sampled_span), reservoir in state.reservoirs.copy().items():
+                by_name.setdefault(name, {}).setdefault(in_sampled_span, []).append(
+                    reservoir
+                )
         window.threads.clear()
 
         sampled_out = 0
-        for name, reservoirs in by_name.items():
+        for name, groups in by_name.items():
             limit = self._limits[name]
-            bounds = list(
-                itertools.accumulate(reservoir.seen for reservoir in reservoirs)
+            in_sampled_span = groups.get(True, [])
+            other = groups.get(False, [])
+            in_sampled_span_seen = sum(reservoir.seen for reservoir in in_sampled_span)
+            other_seen = sum(reservoir.seen for reservoir in other)
+
+            # Split the slots in half so kept metrics have more trace connectedness.
+            # When one side doesn't fill its half, the other side takes the rest.
+            in_sampled_span_keep = min(
+                in_sampled_span_seen, max((limit + 1) // 2, limit - other_seen)
             )
-            slots = [0] * len(reservoirs)
-            for position in random.sample(range(bounds[-1]), min(limit, bounds[-1])):
-                slots[bisect.bisect_right(bounds, position)] += 1
+            other_keep = min(other_seen, limit - in_sampled_span_keep)
 
-            kept: "list[Metric]" = []
-            for reservoir, count in zip(reservoirs, slots):
-                thread_kept = reservoir.kept.copy()
-                kept.extend(random.sample(thread_kept, min(count, len(thread_kept))))
-            if not kept:
-                sampled_out += bounds[-1]
-                continue
-
-            items.extend(kept)
-            rate = len(kept) / bounds[-1]
-            for item in kept:
-                user_rate = item["attributes"].get("sentry.client_sample_rate")
-                if isinstance(user_rate, (int, float)) and not isinstance(
-                    user_rate, bool
-                ):
-                    item["attributes"]["sentry.client_sample_rate"] = rate * user_rate
+            for reservoirs, keep in (
+                (in_sampled_span, in_sampled_span_keep),
+                (other, other_keep),
+            ):
+                if not reservoirs:
                     continue
-
-                item["attributes"]["sentry.client_sample_rate"] = rate
-            sampled_out += bounds[-1] - len(kept)
+                sampled_out += self._harvest_group(reservoirs, keep, items)
 
         return sampled_out
+
+    @staticmethod
+    def _harvest_group(
+        reservoirs: "list[_Reservoir]", keep: int, items: "list[Metric]"
+    ) -> int:
+        bounds = list(itertools.accumulate(reservoir.seen for reservoir in reservoirs))
+        slots = [0] * len(reservoirs)
+        for position in random.sample(range(bounds[-1]), keep):
+            slots[bisect.bisect_right(bounds, position)] += 1
+
+        kept: "list[Metric]" = []
+        for reservoir, count in zip(reservoirs, slots):
+            thread_kept = reservoir.kept.copy()
+            kept.extend(random.sample(thread_kept, min(count, len(thread_kept))))
+        if not kept:
+            return bounds[-1]
+
+        items.extend(kept)
+        rate = len(kept) / bounds[-1]
+        for item in kept:
+            user_rate = item["attributes"].get("sentry.client_sample_rate")
+            if isinstance(user_rate, (int, float)) and not isinstance(user_rate, bool):
+                item["attributes"]["sentry.client_sample_rate"] = rate * user_rate
+                continue
+
+            item["attributes"]["sentry.client_sample_rate"] = rate
+
+        return bounds[-1] - len(kept)
 
     @staticmethod
     def _to_transport_format(item: "Metric") -> "Any":

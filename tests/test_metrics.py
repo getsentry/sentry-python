@@ -649,6 +649,48 @@ def test_metrics_window_sampling_new_window(sentry_init, capture_items):
         items.clear()
 
 
+@pytest.mark.parametrize(
+    "in_sampled_span,outside,expected",
+    [
+        # Each side keeps half of the slots
+        (10, 100, {True: (5, 5 / 10), False: (5, 5 / 100)}),
+        (90, 10, {True: (5, 5 / 90), False: (5, 5 / 10)}),
+        # When one side doesn't fill its half, the other side takes the rest
+        (4, 100, {True: (4, 4 / 4), False: (6, 6 / 100)}),
+        (90, 3, {True: (7, 7 / 90), False: (3, 3 / 3)}),
+        (50, 50, {True: (5, 5 / 50), False: (5, 5 / 50)}),
+        (50, 0, {True: (10, 10 / 50)}),
+    ],
+)
+def test_metrics_window_sampling_splits_by_span(
+    sentry_init, capture_items, in_sampled_span, outside, expected
+):
+    sentry_init(
+        traces_sample_rate=1.0,
+        _experiments={"metrics_target_per_second": {"test.counter": 2}},
+    )
+    items = capture_items("trace_metric")
+
+    for _ in range(outside):
+        sentry_sdk.metrics.count("test.counter", 1)
+    with sentry_sdk.start_span(name="test-span"):
+        for _ in range(in_sampled_span):
+            sentry_sdk.metrics.count("test.counter", 1)
+
+    get_client().flush()
+
+    metrics = [item.payload for item in items]
+    by_span: "dict[bool, list[dict]]" = {}
+    for metric in metrics:
+        by_span.setdefault("span_id" in metric, []).append(metric)
+
+    assert by_span.keys() == expected.keys()
+    for has_span, (count, rate) in expected.items():
+        assert len(by_span[has_span]) == count
+        for metric in by_span[has_span]:
+            assert metric["attributes"]["sentry.client_sample_rate"] == rate
+
+
 def test_metrics_window_sampling_drops_after_max_reached(
     sentry_init, capture_items, capture_record_lost_event_calls
 ):
