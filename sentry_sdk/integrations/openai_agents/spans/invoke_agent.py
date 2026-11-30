@@ -7,7 +7,7 @@ from sentry_sdk.ai.utils import (
     normalize_message_roles,
     set_data_normalized,
 )
-from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.consts import OP
 from sentry_sdk.traces import Span
 from sentry_sdk.utils import safe_serialize
 
@@ -66,7 +66,7 @@ def invoke_agent_span(
             normalized_messages = normalize_message_roles(messages)
             set_data_normalized(
                 span,
-                SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
                 normalized_messages,
                 unpack=False,
             )
@@ -83,7 +83,9 @@ def update_invoke_agent_span(
 ) -> None:
     client = sentry_sdk.get_client()
     if client.options["data_collection"]["gen_ai"]["outputs"]:
-        set_data_normalized(span, SPANDATA.GEN_AI_RESPONSE_TEXT, output, unpack=False)
+        set_data_normalized(
+            span, ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT, output, unpack=False
+        )
 
     # Add conversation ID from agent
     conv_id = getattr(agent, "_sentry_conversation_id", None)

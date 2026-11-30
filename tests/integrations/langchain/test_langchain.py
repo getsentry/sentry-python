@@ -6,8 +6,6 @@ from unittest.mock import Mock, patch
 import pytest
 from sentry_conventions.attributes import ATTRIBUTE_NAMES
 
-from sentry_sdk.consts import SPANDATA
-
 try:
     # Langchain >= 0.2
     from langchain_openai import ChatOpenAI, OpenAI
@@ -359,7 +357,7 @@ def test_langchain_text_completion(
         llm_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL] == "gpt-3.5-turbo"
     )
     assert (
-        llm_span["attributes"]["gen_ai.response.text"]
+        llm_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT]
         == "The capital of France is Paris."
     )
     assert llm_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS] == 25
@@ -692,12 +690,12 @@ def test_langchain_create_agent(
         )
 
     assert (
-        chat_spans[0]["attributes"][SPANDATA.GEN_AI_RESPONSE_TEXT]
+        chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT]
         == "Hello, how can I help you?"
     )
 
     assert json.loads(
-        chat_spans[0]["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES]
+        chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
     ) == [
         {
             "role": "user",
@@ -842,8 +840,12 @@ def test_langchain_create_agent_no_sensitive_data(
     assert ATTRIBUTE_NAMES.GEN_AI_SYSTEM_INSTRUCTIONS not in chat_spans[0].get(
         "attributes", {}
     )
-    assert SPANDATA.GEN_AI_REQUEST_MESSAGES not in chat_spans[0].get("attributes", {})
-    assert SPANDATA.GEN_AI_RESPONSE_TEXT not in chat_spans[0].get("attributes", {})
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in chat_spans[0].get(
+        "attributes", {}
+    )
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in chat_spans[0].get(
+        "attributes", {}
+    )
 
 
 @pytest.mark.skipif(
@@ -1054,10 +1056,14 @@ def test_tool_execution_span(
         in tool_exec_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_TOOL_CALL_ARGUMENTS]
     )
 
-    assert "5" in chat_spans[1]["attributes"][SPANDATA.GEN_AI_RESPONSE_TEXT]
+    assert "5" in chat_spans[1]["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT]
 
-    assert SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS in chat_spans[0].get("attributes", {})
-    tool_calls_data = chat_spans[0]["attributes"][SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS]
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS in chat_spans[0].get(
+        "attributes", {}
+    )
+    tool_calls_data = chat_spans[0]["attributes"][
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS
+    ]
     assert isinstance(tool_calls_data, str)
     assert "get_word_length" in tool_calls_data
 
@@ -1269,10 +1275,18 @@ def test_tool_execution_span_no_sensitive_data(
             == "gpt-4-0613"
         )
 
-    assert SPANDATA.GEN_AI_REQUEST_MESSAGES not in chat_spans[0].get("attributes", {})
-    assert SPANDATA.GEN_AI_RESPONSE_TEXT not in chat_spans[0].get("attributes", {})
-    assert SPANDATA.GEN_AI_REQUEST_MESSAGES not in chat_spans[1].get("attributes", {})
-    assert SPANDATA.GEN_AI_RESPONSE_TEXT not in chat_spans[1].get("attributes", {})
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in chat_spans[0].get(
+        "attributes", {}
+    )
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in chat_spans[0].get(
+        "attributes", {}
+    )
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in chat_spans[1].get(
+        "attributes", {}
+    )
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in chat_spans[1].get(
+        "attributes", {}
+    )
     assert ATTRIBUTE_NAMES.GEN_AI_TOOL_CALL_ARGUMENTS not in tool_exec_span.get(
         "attributes", {}
     )
@@ -1280,10 +1294,10 @@ def test_tool_execution_span_no_sensitive_data(
         "attributes", {}
     )
 
-    assert SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS not in chat_spans[0].get(
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS not in chat_spans[0].get(
         "attributes", {}
     )
-    assert SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS not in chat_spans[1].get(
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS not in chat_spans[1].get(
         "attributes", {}
     )
 
@@ -1493,7 +1507,7 @@ def test_langchain_openai_tools_agent(
             == "gpt-3.5-turbo"
         )
 
-    assert "5" in chat_spans[0]["attributes"][SPANDATA.GEN_AI_RESPONSE_TEXT]
+    assert "5" in chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT]
     assert (
         "word"
         in tool_exec_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_TOOL_CALL_ARGUMENTS]
@@ -1503,7 +1517,7 @@ def test_langchain_openai_tools_agent(
     )
 
     assert json.loads(
-        chat_spans[0]["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES]
+        chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
     ) == [
         {
             "role": "user",
@@ -1515,10 +1529,14 @@ def test_langchain_openai_tools_agent(
         chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_SYSTEM_INSTRUCTIONS]
     )
 
-    assert "5" in chat_spans[1]["attributes"][SPANDATA.GEN_AI_RESPONSE_TEXT]
+    assert "5" in chat_spans[1]["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT]
 
-    assert SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS in chat_spans[0].get("attributes", {})
-    tool_calls_data = chat_spans[0]["attributes"][SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS]
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS in chat_spans[0].get(
+        "attributes", {}
+    )
+    tool_calls_data = chat_spans[0]["attributes"][
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS
+    ]
 
     assert isinstance(tool_calls_data, (list, str))  # Could be serialized
     if isinstance(tool_calls_data, str):
@@ -1706,13 +1724,21 @@ def test_langchain_openai_tools_agent_no_sensitive_data(
     assert ATTRIBUTE_NAMES.GEN_AI_SYSTEM_INSTRUCTIONS not in chat_spans[0].get(
         "attributes", {}
     )
-    assert SPANDATA.GEN_AI_REQUEST_MESSAGES not in chat_spans[0].get("attributes", {})
-    assert SPANDATA.GEN_AI_RESPONSE_TEXT not in chat_spans[0].get("attributes", {})
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in chat_spans[0].get(
+        "attributes", {}
+    )
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in chat_spans[0].get(
+        "attributes", {}
+    )
     assert ATTRIBUTE_NAMES.GEN_AI_SYSTEM_INSTRUCTIONS not in chat_spans[1].get(
         "attributes", {}
     )
-    assert SPANDATA.GEN_AI_REQUEST_MESSAGES not in chat_spans[1].get("attributes", {})
-    assert SPANDATA.GEN_AI_RESPONSE_TEXT not in chat_spans[1].get("attributes", {})
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in chat_spans[1].get(
+        "attributes", {}
+    )
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in chat_spans[1].get(
+        "attributes", {}
+    )
     assert ATTRIBUTE_NAMES.GEN_AI_TOOL_CALL_ARGUMENTS not in tool_exec_span.get(
         "attributes", {}
     )
@@ -1720,10 +1746,10 @@ def test_langchain_openai_tools_agent_no_sensitive_data(
         "attributes", {}
     )
 
-    assert SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS not in chat_spans[0].get(
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS not in chat_spans[0].get(
         "attributes", {}
     )
-    assert SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS not in chat_spans[1].get(
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS not in chat_spans[1].get(
         "attributes", {}
     )
 
@@ -1984,13 +2010,21 @@ def test_langchain_openai_tools_agent_stream_no_sensitive_data(
     assert ATTRIBUTE_NAMES.GEN_AI_SYSTEM_INSTRUCTIONS not in chat_spans[0].get(
         "attributes", {}
     )
-    assert SPANDATA.GEN_AI_REQUEST_MESSAGES not in chat_spans[0].get("attributes", {})
-    assert SPANDATA.GEN_AI_RESPONSE_TEXT not in chat_spans[0].get("attributes", {})
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in chat_spans[0].get(
+        "attributes", {}
+    )
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in chat_spans[0].get(
+        "attributes", {}
+    )
     assert ATTRIBUTE_NAMES.GEN_AI_SYSTEM_INSTRUCTIONS not in chat_spans[1].get(
         "attributes", {}
     )
-    assert SPANDATA.GEN_AI_REQUEST_MESSAGES not in chat_spans[1].get("attributes", {})
-    assert SPANDATA.GEN_AI_RESPONSE_TEXT not in chat_spans[1].get("attributes", {})
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in chat_spans[1].get(
+        "attributes", {}
+    )
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in chat_spans[1].get(
+        "attributes", {}
+    )
     assert ATTRIBUTE_NAMES.GEN_AI_TOOL_CALL_ARGUMENTS not in tool_exec_span.get(
         "attributes", {}
     )
@@ -1998,10 +2032,10 @@ def test_langchain_openai_tools_agent_stream_no_sensitive_data(
         "attributes", {}
     )
 
-    assert SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS not in chat_spans[0].get(
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS not in chat_spans[0].get(
         "attributes", {}
     )
-    assert SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS not in chat_spans[1].get(
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS not in chat_spans[1].get(
         "attributes", {}
     )
 
@@ -2226,7 +2260,7 @@ def test_langchain_openai_tools_agent_stream(
             == "gpt-3.5-turbo"
         )
 
-    assert "5" in chat_spans[0]["attributes"][SPANDATA.GEN_AI_RESPONSE_TEXT]
+    assert "5" in chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT]
     assert (
         "word"
         in tool_exec_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_TOOL_CALL_ARGUMENTS]
@@ -2236,7 +2270,7 @@ def test_langchain_openai_tools_agent_stream(
     )
 
     assert json.loads(
-        chat_spans[0]["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES]
+        chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
     ) == [
         {
             "role": "user",
@@ -2248,10 +2282,14 @@ def test_langchain_openai_tools_agent_stream(
         chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_SYSTEM_INSTRUCTIONS]
     )
 
-    assert "5" in chat_spans[1]["attributes"][SPANDATA.GEN_AI_RESPONSE_TEXT]
+    assert "5" in chat_spans[1]["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT]
 
-    assert SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS in chat_spans[0].get("attributes", {})
-    tool_calls_data = chat_spans[0]["attributes"][SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS]
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS in chat_spans[0].get(
+        "attributes", {}
+    )
+    tool_calls_data = chat_spans[0]["attributes"][
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS
+    ]
 
     assert isinstance(tool_calls_data, (list, str))  # Could be serialized
     if isinstance(tool_calls_data, str):
@@ -2847,9 +2885,9 @@ def test_langchain_message_role_mapping(
     # Check if any span has message data with normalized roles
     for span in gen_ai_spans:
         span_data = span.get("attributes", {})
-        if SPANDATA.GEN_AI_REQUEST_MESSAGES in span_data:
+        if ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES in span_data:
             message_data_found = True
-            messages_data = span_data[SPANDATA.GEN_AI_REQUEST_MESSAGES]
+            messages_data = span_data[ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
 
             # Parse the message data (might be JSON string)
             if isinstance(messages_data, str):
@@ -3356,21 +3394,21 @@ class TestTransformLangchainMessageContent:
         pytest.param(
             {"gen_ai": {"inputs": True, "outputs": False}},
             {
-                SPANDATA.GEN_AI_REQUEST_MESSAGES: [
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES: [
                     {"role": "user", "content": "How many letters in the word eudca"}
                 ],
                 ATTRIBUTE_NAMES.GEN_AI_SYSTEM_INSTRUCTIONS: [
                     {"type": "text", "content": "You are a helpful assistant."}
                 ],
             },
-            [SPANDATA.GEN_AI_RESPONSE_TEXT],
+            [ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT],
             id="gen-ai-inputs-enabled-outputs-disabled",
         ),
         pytest.param(
             {"gen_ai": {"inputs": False, "outputs": True}},
-            {SPANDATA.GEN_AI_RESPONSE_TEXT: "the model response"},
+            {ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT: "the model response"},
             [
-                SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
                 ATTRIBUTE_NAMES.GEN_AI_SYSTEM_INSTRUCTIONS,
             ],
             id="gen-ai-outputs-enabled-inputs-disabled",
@@ -3467,7 +3505,7 @@ def test_langchain_chat_data_collection(
         pytest.param(
             {"gen_ai": {"inputs": True, "outputs": False}},
             {
-                SPANDATA.GEN_AI_REQUEST_MESSAGES: [
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES: [
                     {
                         "role": "user",
                         "content": {
@@ -3477,13 +3515,13 @@ def test_langchain_chat_data_collection(
                     }
                 ],
             },
-            [SPANDATA.GEN_AI_RESPONSE_TEXT],
+            [ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT],
             id="gen-ai-inputs-enabled-outputs-disabled",
         ),
         pytest.param(
             {"gen_ai": {"inputs": False, "outputs": True}},
-            {SPANDATA.GEN_AI_RESPONSE_TEXT: "The capital of France is Paris."},
-            [SPANDATA.GEN_AI_REQUEST_MESSAGES],
+            {ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT: "The capital of France is Paris."},
+            [ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES],
             id="gen-ai-outputs-enabled-inputs-disabled",
         ),
     ],
@@ -3577,17 +3615,17 @@ def test_langchain_text_completion_data_collection(
             [ATTRIBUTE_NAMES.GEN_AI_TOOL_DEFINITIONS],
             [
                 # REQUEST_AVAILABLE_TOOLS is the legacy value set when data collection is not enabled
-                SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS,
-                SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS,
+                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS,
             ],
             id="gen-ai-inputs-enabled-outputs-disabled-only-tool-definitions-collected",
         ),
         pytest.param(
             {"gen_ai": {"inputs": False, "outputs": True}},
-            [SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS],
+            [ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS],
             [
                 ATTRIBUTE_NAMES.GEN_AI_TOOL_DEFINITIONS,
-                SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS,
             ],
             id="gen-ai-outputs-enabled-inputs-disabled-only-response-tool-calls-collected",
         ),
@@ -3671,7 +3709,7 @@ def test_langchain_data_collection_tools(
     # Tool definitions are gated the same way on every span they are set on
     for key in (
         ATTRIBUTE_NAMES.GEN_AI_TOOL_DEFINITIONS,
-        SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS,
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS,
     ):
         collected = key in expected_present
         assert (key in chat_spans[1]) is collected
@@ -3735,9 +3773,11 @@ def test_langchain_data_collection_request_tool_call_params(
     ]
 
     if tool_calls_collected:
-        assert "get_word_length" in span_data[SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS]
+        assert (
+            "get_word_length" in span_data[ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS]
+        )
     else:
-        assert SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS not in span_data
+        assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS not in span_data
 
     assert span_data[ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL] == "gpt-3.5-turbo"
 
@@ -3844,14 +3884,18 @@ def test_langchain_tool_execution_data_collection(
     [
         pytest.param(
             {"gen_ai": {"inputs": True, "outputs": False}},
-            {SPANDATA.GEN_AI_REQUEST_MESSAGES: ["How many letters in the word eudca"]},
-            [SPANDATA.GEN_AI_RESPONSE_TEXT],
+            {
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES: [
+                    "How many letters in the word eudca"
+                ]
+            },
+            [ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT],
             id="gen-ai-inputs-enabled-outputs-disabled",
         ),
         pytest.param(
             {"gen_ai": {"inputs": False, "outputs": True}},
-            {SPANDATA.GEN_AI_RESPONSE_TEXT: "The word eudca has 5 letters."},
-            [SPANDATA.GEN_AI_REQUEST_MESSAGES],
+            {ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT: "The word eudca has 5 letters."},
+            [ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES],
             id="gen-ai-outputs-enabled-inputs-disabled",
         ),
     ],

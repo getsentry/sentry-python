@@ -15,7 +15,6 @@ from sentry_sdk.ai.utils import (
     normalize_message_roles,
     set_data_normalized,
 )
-from sentry_sdk.consts import SPANDATA
 from sentry_sdk.traces import Span
 from sentry_sdk.utils import (
     event_from_exception,
@@ -122,7 +121,7 @@ def _set_input_data(
     normalized_messages = normalize_message_roles(request_messages)
     set_data_normalized(
         span,
-        SPANDATA.GEN_AI_REQUEST_MESSAGES,
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
         normalized_messages,
         unpack=False,
     )
@@ -152,11 +151,11 @@ def _set_output_data(span: "Span", result: "Any") -> None:
 
     if len(output_messages["tool"]) > 0:
         span.set_attribute(
-            SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS,
+            ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS,
             safe_serialize(output_messages["tool"]),
         )
 
     if len(output_messages["response"]) > 0:
         set_data_normalized(
-            span, SPANDATA.GEN_AI_RESPONSE_TEXT, output_messages["response"]
+            span, ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT, output_messages["response"]
         )

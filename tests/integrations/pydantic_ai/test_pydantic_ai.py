@@ -23,7 +23,6 @@ from sentry_conventions.attributes import ATTRIBUTE_NAMES
 
 import sentry_sdk
 from sentry_sdk._types import BLOB_DATA_SUBSTITUTE
-from sentry_sdk.consts import SPANDATA
 from sentry_sdk.integrations.pydantic_ai import PydanticAIIntegration
 from sentry_sdk.integrations.pydantic_ai.spans.ai_client import _set_input_messages
 from sentry_sdk.integrations.pydantic_ai.spans.utils import _set_usage_data
@@ -130,7 +129,9 @@ async def test_agent_run_async(
     chat_span = chat_spans[0]
     assert "chat" in chat_span["name"]
     assert chat_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME] == "chat"
-    assert json.loads(chat_span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES]) == [
+    assert json.loads(
+        chat_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
+    ) == [
         {
             "role": "user",
             "content": [
@@ -305,7 +306,7 @@ async def test_agent_run_stream(
     assert len(chat_spans) == 1
 
     assert json.loads(
-        chat_spans[0]["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES]
+        chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
     ) == [
         {
             "role": "user",
@@ -324,7 +325,7 @@ async def test_agent_run_stream(
     assert ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS in chat_spans[0]["attributes"]
     # Streaming responses should still have output data
     assert (
-        "gen_ai.response.text" in chat_spans[0]["attributes"]
+        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT in chat_spans[0]["attributes"]
         or ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL in chat_spans[0]["attributes"]
     )
 
@@ -441,8 +442,10 @@ async def test_agent_with_tools(
 
     # Check chat spans have available_tools
     for chat_span in chat_spans:
-        assert "gen_ai.request.available_tools" in chat_span["attributes"]
-        available_tools_str = chat_span["attributes"]["gen_ai.request.available_tools"]
+        assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS in chat_span["attributes"]
+        available_tools_str = chat_span["attributes"][
+            ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS
+        ]
         # Available tools is serialized as a string
         assert "add_numbers" in available_tools_str
 
@@ -544,8 +547,10 @@ async def test_agent_with_tool_model_retry(
 
     # Check chat spans have available_tools
     for chat_span in chat_spans:
-        assert "gen_ai.request.available_tools" in chat_span["attributes"]
-        available_tools_str = chat_span["attributes"]["gen_ai.request.available_tools"]
+        assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS in chat_span["attributes"]
+        available_tools_str = chat_span["attributes"][
+            ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS
+        ]
 
         # Available tools is serialized as a string
         assert "add_numbers" in available_tools_str
@@ -611,8 +616,10 @@ async def test_agent_with_tool_validation_error(
     ]
 
     # Check chat spans have available_tools
-    assert "gen_ai.request.available_tools" in chat_spans[0]["attributes"]
-    available_tools_str = chat_spans[0]["attributes"]["gen_ai.request.available_tools"]
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS in chat_spans[0]["attributes"]
+    available_tools_str = chat_spans[0]["attributes"][
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS
+    ]
 
     # Available tools is serialized as a string
     assert "add_numbers" in available_tools_str
@@ -869,8 +876,8 @@ async def test_no_sensitive_data(
 
     # Verify that messages and response text are not captured
     for span in chat_spans:
-        assert "gen_ai.request.messages" not in span["attributes"]
-        assert "gen_ai.response.text" not in span["attributes"]
+        assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in span["attributes"]
+        assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in span["attributes"]
 
 
 @pytest.mark.asyncio
@@ -1004,8 +1011,10 @@ async def test_message_history(
 
     if chat_spans:
         chat_span = chat_spans[0]
-        if "gen_ai.request.messages" in chat_span["attributes"]:
-            messages_data = chat_span["attributes"]["gen_ai.request.messages"]
+        if ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES in chat_span["attributes"]:
+            messages_data = chat_span["attributes"][
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES
+            ]
             # Should have multiple messages including history
             assert len(messages_data) > 1
 
@@ -1235,8 +1244,8 @@ async def test_invoke_agent_with_list_user_prompt(
     sentry_sdk.flush()
     spans = [item.payload for item in items]
 
-    if "gen_ai.request.messages" in spans[0]["attributes"]:
-        messages_str = spans[0]["attributes"]["gen_ai.request.messages"]
+    if ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES in spans[0]["attributes"]:
+        messages_str = spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
         assert "First part" in messages_str
         assert "Second part" in messages_str
 
@@ -1508,8 +1517,10 @@ async def test_available_tools_without_description(
     ]
     if chat_spans:
         chat_span = chat_spans[0]
-        if "gen_ai.request.available_tools" in chat_span["attributes"]:
-            tools_str = chat_span["attributes"]["gen_ai.request.available_tools"]
+        if ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS in chat_span["attributes"]:
+            tools_str = chat_span["attributes"][
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS
+            ]
             assert "tool_without_desc" in tools_str
 
 
@@ -1616,8 +1627,8 @@ async def test_message_formatting_with_different_parts(
 
     # Check that messages are captured
     chat_span = chat_spans[0]
-    if "gen_ai.request.messages" in chat_span["attributes"]:
-        messages_data = chat_span["attributes"]["gen_ai.request.messages"]
+    if ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES in chat_span["attributes"]:
+        messages_data = chat_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
         assert messages_data is not None
 
 
@@ -1954,7 +1965,7 @@ async def test_output_data_transformations(
         for span in spans
         if span["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == "gen_ai.invoke_agent"
     )
-    assert invoke_agent_span["attributes"][SPANDATA.GEN_AI_RESPONSE_TEXT] == (
+    assert invoke_agent_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT] == (
         "The answer is 15."
     )
 
@@ -2580,7 +2591,7 @@ async def test_ai_client_span_gets_agent_from_scope(
 
 def _get_messages_from_span(span_data):
     """Helper to extract and parse messages from span data."""
-    messages_data = span_data["gen_ai.request.messages"]
+    messages_data = span_data[ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
     return (
         json.loads(messages_data) if isinstance(messages_data, str) else messages_data
     )
@@ -2725,8 +2736,10 @@ async def test_binary_content_in_agent_run(
     assert len(chat_spans) == 1
 
     chat_span = chat_spans[0]
-    if "gen_ai.request.messages" in chat_span["attributes"]:
-        messages_str = str(chat_span["attributes"]["gen_ai.request.messages"])
+    if ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES in chat_span["attributes"]:
+        messages_str = str(
+            chat_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
+        )
 
         assert any(keyword in messages_str for keyword in ["blob", "image", "base64"])
 
@@ -3132,7 +3145,9 @@ async def test_data_collection_gen_ai_request_messages_keep_tool_returns_when_ou
     tool_messages = [
         message
         for chat_span in chat_spans
-        for message in json.loads(chat_span.get(SPANDATA.GEN_AI_REQUEST_MESSAGES, "[]"))
+        for message in json.loads(
+            chat_span.get(ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES, "[]")
+        )
         if message["role"] == "tool"
     ]
 

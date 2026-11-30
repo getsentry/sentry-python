@@ -14,7 +14,7 @@ from sentry_sdk.ai.utils import (
     set_data_normalized,
     transform_content_part,
 )
-from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.consts import OP
 from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
 from sentry_sdk.traces import Span, _AgentFrameworkChatGenerationContext
 from sentry_sdk.tracing_utils import (
@@ -412,7 +412,7 @@ class SentryLangchainCallback(BaseCallbackHandler):
             if function_call is not None:
                 set_data_normalized(
                     span,
-                    SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS,
+                    ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS,
                     function_call,
                     unpack=False,
                 )
@@ -421,7 +421,7 @@ class SentryLangchainCallback(BaseCallbackHandler):
             if tool_calls is not None:
                 set_data_normalized(
                     span,
-                    SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS,
+                    ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS,
                     tool_calls,
                     unpack=False,
                 )
@@ -435,7 +435,7 @@ class SentryLangchainCallback(BaseCallbackHandler):
             ]
             set_data_normalized(
                 span,
-                SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
                 normalized_messages,
                 unpack=False,
             )
@@ -552,7 +552,7 @@ class SentryLangchainCallback(BaseCallbackHandler):
             if function_call is not None:
                 set_data_normalized(
                     span,
-                    SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS,
+                    ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS,
                     function_call,
                     unpack=False,
                 )
@@ -561,7 +561,7 @@ class SentryLangchainCallback(BaseCallbackHandler):
             if tool_calls is not None:
                 set_data_normalized(
                     span,
-                    SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS,
+                    ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS,
                     tool_calls,
                     unpack=False,
                 )
@@ -585,7 +585,7 @@ class SentryLangchainCallback(BaseCallbackHandler):
             normalized_messages = normalize_message_roles(normalized_messages)
             set_data_normalized(
                 span,
-                SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
                 normalized_messages,
                 unpack=False,
             )
@@ -612,7 +612,7 @@ class SentryLangchainCallback(BaseCallbackHandler):
             if sentry_sdk.get_client().options["data_collection"]["gen_ai"]["outputs"]:
                 set_data_normalized(
                     span,
-                    SPANDATA.GEN_AI_RESPONSE_TEXT,
+                    ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT,
                     [[x.text for x in list_] for list_ in response.generations],
                 )
 
@@ -665,7 +665,7 @@ class SentryLangchainCallback(BaseCallbackHandler):
                     if tool_calls is not None and tool_calls != []:
                         set_data_normalized(
                             span,
-                            SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS,
+                            ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS,
                             tool_calls,
                             unpack=False,
                         )
@@ -673,7 +673,7 @@ class SentryLangchainCallback(BaseCallbackHandler):
             if client.options["data_collection"]["gen_ai"]["outputs"]:
                 set_data_normalized(
                     span,
-                    SPANDATA.GEN_AI_RESPONSE_TEXT,
+                    ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT,
                     [[x.text for x in list_] for list_ in response.generations],
                 )
 
@@ -1175,7 +1175,7 @@ def _wrap_agent_executor_invoke(f: "Callable[..., Any]") -> "Callable[..., Any]"
                 normalized_messages = normalize_message_roles([input])
                 set_data_normalized(
                     span,
-                    SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                    ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
                     normalized_messages,
                     unpack=False,
                 )
@@ -1185,7 +1185,7 @@ def _wrap_agent_executor_invoke(f: "Callable[..., Any]") -> "Callable[..., Any]"
                 output is not None
                 and client.options["data_collection"]["gen_ai"]["outputs"]
             ):
-                set_data_normalized(span, SPANDATA.GEN_AI_RESPONSE_TEXT, output)
+                set_data_normalized(span, ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT, output)
 
             return result
 
@@ -1219,7 +1219,7 @@ def _wrap_agent_executor_stream(f: "Callable[..., Any]") -> "Callable[..., Any]"
             normalized_messages = normalize_message_roles([input])
             set_data_normalized(
                 span,
-                SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
                 normalized_messages,
                 unpack=False,
             )
@@ -1244,7 +1244,9 @@ def _wrap_agent_executor_stream(f: "Callable[..., Any]") -> "Callable[..., Any]"
                     output is not None
                     and client.options["data_collection"]["gen_ai"]["outputs"]
                 ):
-                    set_data_normalized(span, SPANDATA.GEN_AI_RESPONSE_TEXT, output)
+                    set_data_normalized(
+                        span, ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT, output
+                    )
 
                 span.__exit__(None, None, None)
             except Exception:
@@ -1268,7 +1270,9 @@ def _wrap_agent_executor_stream(f: "Callable[..., Any]") -> "Callable[..., Any]"
                     output is not None
                     and client.options["data_collection"]["gen_ai"]["outputs"]
                 ):
-                    set_data_normalized(span, SPANDATA.GEN_AI_RESPONSE_TEXT, output)
+                    set_data_normalized(
+                        span, ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT, output
+                    )
 
                 span.__exit__(None, None, None)
             except Exception:

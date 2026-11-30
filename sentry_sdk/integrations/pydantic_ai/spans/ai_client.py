@@ -8,7 +8,7 @@ from sentry_sdk.ai.utils import (
     normalize_message_roles,
     set_data_normalized,
 )
-from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.consts import OP
 from sentry_sdk.traces import Span, _AgentFrameworkChatGenerationContext
 from sentry_sdk.utils import safe_serialize
 
@@ -202,7 +202,7 @@ def _set_input_messages(span: "Span", messages: "list[ModelMessage]") -> None:
             normalized_messages = normalize_message_roles(formatted_messages)
             set_data_normalized(
                 span,
-                SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
                 normalized_messages,
                 unpack=False,
             )

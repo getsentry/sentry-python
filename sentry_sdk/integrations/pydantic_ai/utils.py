@@ -3,7 +3,6 @@ from typing import TYPE_CHECKING
 from sentry_conventions.attributes import ATTRIBUTE_NAMES
 
 import sentry_sdk
-from sentry_sdk.consts import SPANDATA
 from sentry_sdk.traces import Span
 from sentry_sdk.utils import (
     event_from_exception,
@@ -90,7 +89,7 @@ def _set_available_tools(span: "Span", agent: "Optional[Agent[Any, Any]]") -> No
 
         if tools:
             span.set_attribute(
-                SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS, safe_serialize(tools)
+                ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS, safe_serialize(tools)
             )
 
     except Exception:

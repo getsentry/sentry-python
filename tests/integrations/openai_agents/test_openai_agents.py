@@ -68,7 +68,7 @@ except ImportError:
 from typing import Any, cast
 
 import sentry_sdk
-from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.consts import OP
 from sentry_sdk.integrations.logging import LoggingIntegration
 from sentry_sdk.integrations.openai_agents import OpenAIAgentsIntegration
 from sentry_sdk.integrations.openai_agents.utils import _set_input_data, safe_serialize
@@ -518,8 +518,10 @@ async def test_agent_invocation_span_no_sensitive_data(
         ATTRIBUTE_NAMES.GEN_AI_SYSTEM_INSTRUCTIONS
         not in invoke_agent_span["attributes"]
     )
-    assert "gen_ai.request.messages" not in invoke_agent_span["attributes"]
-    assert "gen_ai.response.text" not in invoke_agent_span["attributes"]
+    assert (
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in invoke_agent_span["attributes"]
+    )
+    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in invoke_agent_span["attributes"]
 
     assert (
         invoke_agent_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME]
@@ -820,12 +822,14 @@ async def test_agent_invocation_span(
         ] == safe_serialize(expected_system_instructions)
 
     assert (
-        json.loads(ai_client_span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+        json.loads(
+            ai_client_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
+        )
         == expected_request_messages
     )
 
     assert (
-        invoke_agent_span["attributes"]["gen_ai.response.text"]
+        invoke_agent_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT]
         == "Hello, how can I help you?"
     )
 
@@ -1326,7 +1330,9 @@ def test_agent_invocation_span_sync(
         ] == safe_serialize(expected_system_instructions)
 
     assert (
-        json.loads(ai_client_span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+        json.loads(
+            ai_client_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
+        )
         == expected_request_messages
     )
 
@@ -1484,7 +1490,9 @@ async def test_tool_execution_span(
     assert (
         ai_client_span1["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MAX_TOKENS] == 100
     )
-    assert ai_client_span1["attributes"]["gen_ai.request.messages"] == safe_serialize(
+    assert ai_client_span1["attributes"][
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES
+    ] == safe_serialize(
         [
             {
                 "role": "user",
@@ -1536,7 +1544,7 @@ async def test_tool_execution_span(
         tool_call["namespace"] = None
 
     parsed_tool_calls = json.loads(
-        ai_client_span1["attributes"]["gen_ai.response.tool_calls"]
+        ai_client_span1["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS]
     )
     assert len(parsed_tool_calls) == 1
     assert tool_call.items() <= parsed_tool_calls[0].items()
@@ -1581,7 +1589,9 @@ async def test_tool_execution_span(
     assert (
         ai_client_span2["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MAX_TOKENS] == 100
     )
-    assert ai_client_span2["attributes"]["gen_ai.request.messages"] == safe_serialize(
+    assert ai_client_span2["attributes"][
+        ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES
+    ] == safe_serialize(
         [
             {
                 "role": "user",
@@ -1621,7 +1631,7 @@ async def test_tool_execution_span(
     )
     assert ai_client_span2["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_TOP_P] == 1.0
     assert (
-        ai_client_span2["attributes"]["gen_ai.response.text"]
+        ai_client_span2["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT]
         == "Task completed using the tool"
     )
     assert (
@@ -2490,13 +2500,16 @@ async def test_error_captures_input_data(
     assert ai_client_span["name"] == "chat gpt-4"
     assert ai_client_span["status"] == "error"
 
-    assert "gen_ai.request.messages" in ai_client_span["attributes"]
+    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES in ai_client_span["attributes"]
     request_messages = safe_serialize(
         [
             {"role": "user", "content": [{"type": "text", "text": "Test input"}]},
         ]
     )
-    assert ai_client_span["attributes"]["gen_ai.request.messages"] == request_messages
+    assert (
+        ai_client_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
+        == request_messages
+    )
 
 
 @pytest.mark.asyncio
@@ -2568,9 +2581,10 @@ def test_openai_agents_message_role_mapping(sentry_init, test_message, expected_
         _set_input_data(span, get_response_kwargs)
 
     # Verify that messages were processed and roles were mapped
-    from sentry_sdk.consts import SPANDATA
 
-    stored_messages = json.loads(span._attributes[SPANDATA.GEN_AI_REQUEST_MESSAGES])
+    stored_messages = json.loads(
+        span._attributes[ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
+    )
 
     # Verify roles were properly mapped
     assert stored_messages[0]["role"] == expected_role
@@ -3171,7 +3185,10 @@ async def test_streaming_span_update_captures_response_data(
         update_ai_client_span(span, mock_streaming_response)
 
         # Verify the span data was set correctly
-        assert span._attributes["gen_ai.response.text"] == "Hello from streaming!"
+        assert (
+            span._attributes[ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT]
+            == "Hello from streaming!"
+        )
         assert span._attributes[ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 10
         assert span._attributes[ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] == 20
         assert (

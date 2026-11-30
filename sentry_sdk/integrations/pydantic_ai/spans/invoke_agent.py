@@ -7,7 +7,7 @@ from sentry_sdk.ai.utils import (
     normalize_message_roles,
     set_data_normalized,
 )
-from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.consts import OP
 from sentry_sdk.traces import Span
 
 from ..consts import SPAN_ORIGIN
@@ -122,7 +122,7 @@ def invoke_agent_span(
         normalized_messages = normalize_message_roles(messages)
         set_data_normalized(
             span,
-            SPANDATA.GEN_AI_REQUEST_MESSAGES,
+            ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
             normalized_messages,
             unpack=False,
         )
@@ -147,4 +147,6 @@ def update_invoke_agent_span(
     ):
         return
 
-    set_data_normalized(span, SPANDATA.GEN_AI_RESPONSE_TEXT, str(output), unpack=False)
+    set_data_normalized(
+        span, ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT, str(output), unpack=False
+    )
