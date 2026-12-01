@@ -13,6 +13,7 @@ from typing import (
     Optional,
     TypedDict,
     Union,
+    cast,
 )
 
 from google.genai.types import Content, GenerateContentConfig, Part, PartDict
@@ -24,15 +25,8 @@ from sentry_sdk.ai.utils import (
     normalize_message_roles,
     set_data_normalized,
     transform_google_content_part,
-    truncate_and_annotate_messages,
 )
 from sentry_sdk.consts import OP, SPANDATA
-from sentry_sdk.scope import should_send_default_pii
-from sentry_sdk.traces import StreamedSpan
-from sentry_sdk.tracing_utils import (
-    has_span_streaming_enabled,
-    should_truncate_gen_ai_input,
-)
 from sentry_sdk.utils import (
     capture_internal_exceptions,
     event_from_exception,
@@ -43,6 +37,7 @@ from .consts import GEN_AI_SYSTEM, ORIGIN, TOOL_ATTRIBUTES_MAP
 
 if TYPE_CHECKING:
     from google.genai.types import (
+        ContentDict,
         ContentListUnion,
         ContentUnion,
         ContentUnionDict,
@@ -50,10 +45,11 @@ if TYPE_CHECKING:
         GenerateContentResponse,
         Model,
         Tool,
+        ToolUnion,
     )
 
     from sentry_sdk._types import TextPart
-    from sentry_sdk.tracing import Span
+    from sentry_sdk.traces import Span
 
 _is_PIL_available = False
 try:
@@ -157,7 +153,6 @@ def _capture_exception(exc: "Any") -> None:
     """Capture exception with Google GenAI mechanism."""
     event, hint = event_from_exception(
         exc,
-        client_options=sentry_sdk.get_client().options,
         mechanism={"type": "google_genai", "handled": False},
     )
     sentry_sdk.capture_event(event, hint=hint)
@@ -554,7 +549,7 @@ def extract_contents_text(contents: "ContentListUnion") -> "Optional[str]":
 
 
 def _format_tools_for_span(
-    tools: "Iterable[Tool | Callable[..., Any]]",
+    tools: "Iterable[ToolUnion]",
 ) -> "Optional[List[dict[str, Any]]]":
     """Format tools parameter for span data."""
     formatted_tools = []
@@ -603,11 +598,15 @@ def extract_tool_calls(
     tool_calls = []
 
     # Extract from candidates, sometimes tool calls are nested under the content.parts object
-    if getattr(response, "candidates", []):
-        for candidate in response.candidates:
+    candidates = getattr(response, "candidates", [])
+    if candidates and response is not None:
+        for candidate in candidates:
             if not hasattr(candidate, "content") or not getattr(
                 candidate.content, "parts", []
             ):
+                continue
+
+            if candidate.content is None or candidate.content.parts is None:
                 continue
 
             for part in candidate.content.parts:
@@ -626,33 +625,41 @@ def extract_tool_calls(
 
     # Extract from automatic_function_calling_history
     # This is the history of tool calls made by the model
-    if getattr(response, "automatic_function_calling_history", None):
-        for content in response.automatic_function_calling_history:
-            if not getattr(content, "parts", None):
-                continue
+    automatic_function_calling_history = getattr(
+        response, "automatic_function_calling_history", None
+    )
+    if automatic_function_calling_history is None:
+        return tool_calls if tool_calls else None
 
-            for part in getattr(content, "parts", []):
-                if getattr(part, "function_call", None):
-                    function_call = part.function_call
-                    tool_call = {
-                        "name": getattr(function_call, "name", None),
-                        "type": "function_call",
-                    }
+    for content in automatic_function_calling_history:
+        if not getattr(content, "parts", None):
+            continue
 
-                    # Extract arguments if available
-                    if hasattr(function_call, "args"):
-                        tool_call["arguments"] = safe_serialize(function_call.args)
+        for part in getattr(content, "parts", []):
+            if getattr(part, "function_call", None):
+                function_call = part.function_call
+                tool_call = {
+                    "name": getattr(function_call, "name", None),
+                    "type": "function_call",
+                }
 
-                    tool_calls.append(tool_call)
+                # Extract arguments if available
+                if hasattr(function_call, "args"):
+                    tool_call["arguments"] = safe_serialize(function_call.args)
+
+                tool_calls.append(tool_call)
 
     return tool_calls if tool_calls else None
 
 
 def _capture_tool_input(
-    args: "tuple[Any, ...]", kwargs: "dict[str, Any]", tool: "Tool"
+    args: "tuple[Any, ...]", kwargs: "dict[str, Any]", tool: "Tool | Callable[..., Any]"
 ) -> "dict[str, Any]":
     """Capture tool input from args and kwargs."""
     tool_input = kwargs.copy() if kwargs else {}
+
+    if not callable(tool):
+        return tool_input
 
     # If we have positional args, try to map them to the function signature
     if args:
@@ -669,32 +676,18 @@ def _capture_tool_input(
     return tool_input
 
 
-def _create_tool_span(
-    tool_name: str, tool_doc: "Optional[str]"
-) -> "Union[Span, StreamedSpan]":
+def _create_tool_span(tool_name: str, tool_doc: "Optional[str]") -> "Span":
     """Create a span for tool execution."""
-    span_streaming = has_span_streaming_enabled(sentry_sdk.get_client().options)
-    if span_streaming:
-        span = sentry_sdk.traces.start_span(
-            name=f"execute_tool {tool_name}",
-            attributes={
-                "sentry.op": OP.GEN_AI_EXECUTE_TOOL,
-                "sentry.origin": ORIGIN,
-                SPANDATA.GEN_AI_TOOL_NAME: tool_name,
-            },
-        )
-        if tool_doc:
-            span.set_attribute(SPANDATA.GEN_AI_TOOL_DESCRIPTION, tool_doc)
-        return span
-
     span = sentry_sdk.start_span(
-        op=OP.GEN_AI_EXECUTE_TOOL,
         name=f"execute_tool {tool_name}",
-        origin=ORIGIN,
+        attributes={
+            "sentry.op": OP.GEN_AI_EXECUTE_TOOL,
+            "sentry.origin": ORIGIN,
+            SPANDATA.GEN_AI_TOOL_NAME: tool_name,
+        },
     )
-    span.set_data(SPANDATA.GEN_AI_TOOL_NAME, tool_name)
     if tool_doc:
-        span.set_data(SPANDATA.GEN_AI_TOOL_DESCRIPTION, tool_doc)
+        span.set_attribute(SPANDATA.GEN_AI_TOOL_DESCRIPTION, tool_doc)
     return span
 
 
@@ -712,22 +705,21 @@ def wrapped_tool(tool: "Tool | Callable[..., Any]") -> "Tool | Callable[..., Any
         @wraps(tool)
         async def async_wrapped(*args: "Any", **kwargs: "Any") -> "Any":
             with _create_tool_span(tool_name, tool_doc) as span:
-                set_on_span = (
-                    span.set_attribute
-                    if isinstance(span, StreamedSpan)
-                    else span.set_data
-                )
                 # Capture tool input
                 tool_input = _capture_tool_input(args, kwargs, tool)
                 with capture_internal_exceptions():
-                    set_on_span(SPANDATA.GEN_AI_TOOL_INPUT, safe_serialize(tool_input))
+                    span.set_attribute(
+                        SPANDATA.GEN_AI_TOOL_CALL_ARGUMENTS, safe_serialize(tool_input)
+                    )
 
                 try:
                     result = await tool(*args, **kwargs)
 
                     # Capture tool output
                     with capture_internal_exceptions():
-                        set_on_span(SPANDATA.GEN_AI_TOOL_OUTPUT, safe_serialize(result))
+                        span.set_attribute(
+                            SPANDATA.GEN_AI_TOOL_CALL_RESULT, safe_serialize(result)
+                        )
 
                     return result
                 except Exception as exc:
@@ -740,22 +732,21 @@ def wrapped_tool(tool: "Tool | Callable[..., Any]") -> "Tool | Callable[..., Any
         @wraps(tool)
         def sync_wrapped(*args: "Any", **kwargs: "Any") -> "Any":
             with _create_tool_span(tool_name, tool_doc) as span:
-                set_on_span = (
-                    span.set_attribute
-                    if isinstance(span, StreamedSpan)
-                    else span.set_data
-                )
                 # Capture tool input
                 tool_input = _capture_tool_input(args, kwargs, tool)
                 with capture_internal_exceptions():
-                    set_on_span(SPANDATA.GEN_AI_TOOL_INPUT, safe_serialize(tool_input))
+                    span.set_attribute(
+                        SPANDATA.GEN_AI_TOOL_CALL_ARGUMENTS, safe_serialize(tool_input)
+                    )
 
                 try:
                     result = tool(*args, **kwargs)
 
                     # Capture tool output
                     with capture_internal_exceptions():
-                        set_on_span(SPANDATA.GEN_AI_TOOL_OUTPUT, safe_serialize(result))
+                        span.set_attribute(
+                            SPANDATA.GEN_AI_TOOL_CALL_RESULT, safe_serialize(result)
+                        )
 
                     return result
                 except Exception as exc:
@@ -766,29 +757,35 @@ def wrapped_tool(tool: "Tool | Callable[..., Any]") -> "Tool | Callable[..., Any
 
 
 def wrapped_config_with_tools(
-    config: "GenerateContentConfig",
-) -> "GenerateContentConfig":
+    config: "GenerateContentConfig | None",
+) -> "GenerateContentConfig | None":
     """Wrap tools in config to emit execute_tool spans. Tools are sometimes passed directly as
     callable functions as a part of the config object."""
+    if not config:
+        return config
 
-    if not config or not getattr(config, "tools", None):
+    tools = getattr(config, "tools", None)
+    if tools is None:
         return config
 
     result = copy.copy(config)
-    result.tools = [wrapped_tool(tool) for tool in config.tools]
+    result.tools = [wrapped_tool(tool) for tool in tools]
 
     return result
 
 
 def _extract_response_text(
     response: "GenerateContentResponse",
-) -> "Optional[List[str]]":
+) -> "Optional[List[str | None]]":
     """Extract text from response candidates."""
 
     if not response or not getattr(response, "candidates", []):
         return None
 
-    texts = []
+    texts: "list[str | None]" = []
+    if response.candidates is None:
+        return texts if texts else None
+
     for candidate in response.candidates:
         if not hasattr(candidate, "content") or not hasattr(candidate.content, "parts"):
             continue
@@ -810,7 +807,11 @@ def extract_finish_reasons(
     if not response or not getattr(response, "candidates", []):
         return None
 
-    finish_reasons = []
+    finish_reasons: "list[str]" = []
+
+    if response.candidates is None:
+        return finish_reasons if finish_reasons else None
+
     for candidate in response.candidates:
         if getattr(candidate, "finish_reason", None):
             # Convert enum value to string if necessary
@@ -842,16 +843,29 @@ def _transform_system_instruction_one_level(
                     text_parts.append({"type": "text", "content": part.text})
         return text_parts
 
-    if isinstance(system_instructions, dict) and system_instructions.get("text"):
-        return [{"type": "text", "content": system_instructions["text"]}]
+    if isinstance(system_instructions, dict) and "text" in system_instructions:
+        text = cast("PartDict", system_instructions)["text"]
+        if text is None:
+            return []
+
+        return [{"type": "text", "content": text}]
 
     elif can_be_content and isinstance(system_instructions, dict):
-        parts = system_instructions.get("parts", [])
+        parts = cast("ContentDict", system_instructions).get("parts", [])
+        if parts is None:
+            return text_parts
+
         for part in parts:
             if isinstance(part, Part) and isinstance(part.text, str):
                 text_parts.append({"type": "text", "content": part.text})
-            elif isinstance(part, dict) and isinstance(part.get("text"), str):
-                text_parts.append({"type": "text", "content": part["text"]})
+                continue
+
+            if not isinstance(part, dict):
+                continue
+
+            text = part.get("text")
+            if isinstance(text, str):
+                text_parts.append({"type": "text", "content": text})
         return text_parts
 
     return text_parts
@@ -880,26 +894,41 @@ def _transform_system_instructions(
 
 
 def set_span_data_for_request(
-    span: "Union[Span, StreamedSpan]",
+    span: "Span",
     integration: "Any",
     model: str,
     contents: "ContentListUnion",
     kwargs: "dict[str, Any]",
 ) -> None:
     """Set span data for the request."""
-    set_on_span = (
-        span.set_attribute if isinstance(span, StreamedSpan) else span.set_data
-    )
-    set_on_span(SPANDATA.GEN_AI_SYSTEM, GEN_AI_SYSTEM)
-    set_on_span(SPANDATA.GEN_AI_REQUEST_MODEL, model)
+    client = sentry_sdk.get_client()
+    span.set_attribute(SPANDATA.GEN_AI_PROVIDER_NAME, GEN_AI_SYSTEM)
+    span.set_attribute(SPANDATA.GEN_AI_REQUEST_MODEL, model)
 
     if kwargs.get("stream", False):
-        set_on_span(SPANDATA.GEN_AI_RESPONSE_STREAMING, True)
+        span.set_attribute(SPANDATA.GEN_AI_RESPONSE_STREAMING, True)
 
     config: "Optional[GenerateContentConfig]" = kwargs.get("config")
 
-    # Set input messages/prompts if PII is allowed
-    if should_send_default_pii() and integration.include_prompts:
+    # Set tools if available
+    if config is not None and hasattr(config, "tools"):
+        tools = config.tools
+        if tools:
+            formatted_tools = _format_tools_for_span(tools)
+            if formatted_tools:
+                if client.options["data_collection"]["gen_ai"]["inputs"]:
+                    set_data_normalized(
+                        span,
+                        SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS,
+                        formatted_tools,
+                        unpack=False,
+                    )
+
+    record_inputs = False
+    if client.options["data_collection"]["gen_ai"]["inputs"]:
+        record_inputs = True
+
+    if record_inputs:
         messages = []
 
         # Add system instruction if present
@@ -910,7 +939,7 @@ def set_span_data_for_request(
             system_instructions = config.get("system_instruction")
 
         if system_instructions is not None:
-            set_on_span(
+            span.set_attribute(
                 SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS,
                 json.dumps(_transform_system_instructions(system_instructions)),
             )
@@ -921,20 +950,12 @@ def set_span_data_for_request(
 
         if messages:
             normalized_messages = normalize_message_roles(messages)
-            client = sentry_sdk.get_client()
-            scope = sentry_sdk.get_current_scope()
-            messages_data = (
-                truncate_and_annotate_messages(normalized_messages, span, scope)
-                if should_truncate_gen_ai_input(client.options)
-                else normalized_messages
+            set_data_normalized(
+                span,
+                SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                normalized_messages,
+                unpack=False,
             )
-            if messages_data is not None:
-                set_data_normalized(
-                    span,
-                    SPANDATA.GEN_AI_REQUEST_MESSAGES,
-                    messages_data,
-                    unpack=False,
-                )
 
     # Extract parameters directly from config (not nested under generation_config)
     for param, span_key in [
@@ -949,44 +970,18 @@ def set_span_data_for_request(
         if hasattr(config, param):
             value = getattr(config, param)
             if value is not None:
-                set_on_span(span_key, value)
-
-    # Set tools if available
-    if config is not None and hasattr(config, "tools"):
-        tools = config.tools
-        if tools:
-            formatted_tools = _format_tools_for_span(tools)
-            if formatted_tools:
-                set_data_normalized(
-                    span,
-                    SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS,
-                    formatted_tools,
-                    unpack=False,
-                )
+                span.set_attribute(span_key, value)
 
 
 def set_span_data_for_response(
-    span: "Union[Span, StreamedSpan]",
+    span: "Span",
     integration: "Any",
     response: "GenerateContentResponse",
 ) -> None:
-    """Set span data for the response."""
     if not response:
         return
 
-    set_on_span = (
-        span.set_attribute if isinstance(span, StreamedSpan) else span.set_data
-    )
-    if should_send_default_pii() and integration.include_prompts:
-        response_texts = _extract_response_text(response)
-        if response_texts:
-            # Format as JSON string array as per documentation
-            set_on_span(SPANDATA.GEN_AI_RESPONSE_TEXT, safe_serialize(response_texts))
-
-    tool_calls = extract_tool_calls(response)
-    if tool_calls:
-        # Tool calls should be JSON serialized
-        set_on_span(SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS, safe_serialize(tool_calls))
+    client = sentry_sdk.get_client()
 
     finish_reasons = extract_finish_reasons(response)
     if finish_reasons:
@@ -994,34 +989,56 @@ def set_span_data_for_response(
             span, SPANDATA.GEN_AI_RESPONSE_FINISH_REASONS, finish_reasons
         )
 
-    if getattr(response, "response_id", None):
-        set_on_span(SPANDATA.GEN_AI_RESPONSE_ID, response.response_id)
+    response_id = getattr(response, "response_id", None)
+    if response_id is not None:
+        span.set_attribute(SPANDATA.GEN_AI_RESPONSE_ID, response_id)
 
-    if getattr(response, "model_version", None):
-        set_on_span(SPANDATA.GEN_AI_RESPONSE_MODEL, response.model_version)
+    model_version = getattr(response, "model_version", None)
+    if model_version is not None:
+        span.set_attribute(SPANDATA.GEN_AI_RESPONSE_MODEL, model_version)
 
     usage_data = extract_usage_data(response)
 
     if usage_data["input_tokens"]:
-        set_on_span(SPANDATA.GEN_AI_USAGE_INPUT_TOKENS, usage_data["input_tokens"])
+        span.set_attribute(
+            SPANDATA.GEN_AI_USAGE_INPUT_TOKENS, usage_data["input_tokens"]
+        )
 
     if usage_data["input_tokens_cached"]:
-        set_on_span(
-            SPANDATA.GEN_AI_USAGE_INPUT_TOKENS_CACHED,
+        span.set_attribute(
+            SPANDATA.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS,
             usage_data["input_tokens_cached"],
         )
 
     if usage_data["output_tokens"]:
-        set_on_span(SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS, usage_data["output_tokens"])
+        span.set_attribute(
+            SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS, usage_data["output_tokens"]
+        )
 
     if usage_data["output_tokens_reasoning"]:
-        set_on_span(
-            SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS_REASONING,
+        span.set_attribute(
+            SPANDATA.GEN_AI_USAGE_REASONING_OUTPUT_TOKENS,
             usage_data["output_tokens_reasoning"],
         )
 
     if usage_data["total_tokens"]:
-        set_on_span(SPANDATA.GEN_AI_USAGE_TOTAL_TOKENS, usage_data["total_tokens"])
+        span.set_attribute(
+            SPANDATA.GEN_AI_USAGE_TOTAL_TOKENS, usage_data["total_tokens"]
+        )
+
+    tool_calls = extract_tool_calls(response)
+    if tool_calls:
+        if client.options["data_collection"]["gen_ai"]["outputs"]:
+            span.set_attribute(
+                SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS, safe_serialize(tool_calls)
+            )
+
+    if client.options["data_collection"]["gen_ai"]["outputs"]:
+        response_texts = _extract_response_text(response)
+        if response_texts:
+            span.set_attribute(
+                SPANDATA.GEN_AI_RESPONSE_TEXT, safe_serialize(response_texts)
+            )
 
 
 def prepare_generate_content_args(
@@ -1032,7 +1049,7 @@ def prepare_generate_content_args(
     contents = args[1] if len(args) > 1 else kwargs.get("contents")
     model_name = get_model_name(model)
 
-    config = kwargs.get("config")
+    config: "GenerateContentConfig | None" = kwargs.get("config")
     wrapped_config = wrapped_config_with_tools(config)
     if wrapped_config is not config:
         kwargs["config"] = wrapped_config
@@ -1056,14 +1073,15 @@ def prepare_embed_content_args(
 
 
 def set_span_data_for_embed_request(
-    span: "Union[Span, StreamedSpan]",
+    span: "Span",
     integration: "Any",
     contents: "Any",
     kwargs: "dict[str, Any]",
 ) -> None:
     """Set span data for embedding request."""
-    # Include input contents if PII is allowed
-    if should_send_default_pii() and integration.include_prompts:
+    client = sentry_sdk.get_client()
+
+    if client.options["data_collection"]["gen_ai"]["inputs"]:
         if contents:
             # For embeddings, contents is typically a list of strings/texts
             input_texts = []
@@ -1091,7 +1109,7 @@ def set_span_data_for_embed_request(
 
 
 def set_span_data_for_embed_response(
-    span: "Union[Span, StreamedSpan]",
+    span: "Span",
     integration: "Any",
     response: "EmbedContentResponse",
 ) -> None:
@@ -1112,7 +1130,4 @@ def set_span_data_for_embed_response(
 
         # Set token count if we found any
         if total_tokens > 0:
-            if isinstance(span, StreamedSpan):
-                span.set_attribute(SPANDATA.GEN_AI_USAGE_INPUT_TOKENS, total_tokens)
-            else:
-                span.set_data(SPANDATA.GEN_AI_USAGE_INPUT_TOKENS, total_tokens)
+            span.set_attribute(SPANDATA.GEN_AI_USAGE_INPUT_TOKENS, total_tokens)

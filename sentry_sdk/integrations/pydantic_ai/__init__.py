@@ -1,11 +1,17 @@
 import functools
+import sys
 
-from sentry_sdk.integrations import DidNotEnable, Integration
-from sentry_sdk.utils import capture_internal_exceptions, parse_version
+import sentry_sdk
+from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
+from sentry_sdk.utils import capture_internal_exceptions, parse_version, reraise
+
+from .spans import execute_tool_span, update_execute_tool_span
+from .utils import _capture_exception
 
 try:
-    import pydantic_ai  # type: ignore # noqa: F401
+    import pydantic_ai  # noqa: F401
     from pydantic_ai import Agent
+    from pydantic_ai.exceptions import ToolRetryError
 except ImportError:
     raise DidNotEnable("pydantic-ai not installed")
 
@@ -13,19 +19,30 @@ except ImportError:
 from importlib.metadata import PackageNotFoundError, version
 from typing import TYPE_CHECKING
 
-from .patches import (
-    _patch_agent_run,
-    _patch_graph_nodes,
-    _patch_tool_execution,
-)
-from .spans.ai_client import ai_client_span, update_ai_client_span
+from .spans.ai_client import ai_client_context, update_ai_client_span
+from .spans.invoke_agent import invoke_agent_span, update_invoke_agent_span
 
 if TYPE_CHECKING:
     from typing import Any
 
-    from pydantic_ai import ModelRequestContext, RunContext
-    from pydantic_ai.capabilities import Hooks  # type: ignore
-    from pydantic_ai.messages import ModelResponse  # type: ignore
+    from pydantic import ValidationError
+    from pydantic_ai import (
+        ModelRequestContext,
+        ModelRetry,
+        RunContext,
+        ToolCallPart,
+        ToolDefinition,
+    )
+    from pydantic_ai.agent import AgentRunResult
+    from pydantic_ai.capabilities import (
+        Hooks,
+        RawToolArgs,
+        ValidatedToolArgs,
+        WrapModelRequestHandler,
+        WrapRunHandler,
+        WrapToolExecuteHandler,
+    )
+    from pydantic_ai.messages import ModelResponse
 
 
 def register_hooks(hooks: "Hooks") -> None:
@@ -33,66 +50,94 @@ def register_hooks(hooks: "Hooks") -> None:
     Creates hooks for chat model calls and register the hooks by adding the hooks to the `capabilities` argument passed to `Agent.__init__()`.
     """
 
-    @hooks.on.before_model_request  # type: ignore
-    async def on_request(
-        ctx: "RunContext[None]", request_context: "ModelRequestContext"
-    ) -> "ModelRequestContext":
-        run_context_metadata = ctx.metadata
-        if not isinstance(run_context_metadata, dict):
-            return request_context
-
-        span = ai_client_span(
+    @hooks.on.model_request
+    async def on_model_request(
+        ctx: "RunContext[None]",
+        *,
+        request_context: "ModelRequestContext",
+        handler: "WrapModelRequestHandler",
+    ) -> "ModelResponse":
+        with ai_client_context(
             messages=request_context.messages,
-            agent=None,
+            agent=ctx.agent,
             model=request_context.model,
             model_settings=request_context.model_settings,
-        )
+        ) as context:
+            response = await handler(request_context)
 
-        run_context_metadata["_sentry_span"] = span
-        span.__enter__()
-
-        return request_context
-
-    @hooks.on.after_model_request  # type: ignore
-    async def on_response(
-        ctx: "RunContext[None]",
-        *,
-        request_context: "ModelRequestContext",
-        response: "ModelResponse",
-    ) -> "ModelResponse":
-        run_context_metadata = ctx.metadata
-        if not isinstance(run_context_metadata, dict):
+            update_ai_client_span(context.span, response)
             return response
 
-        span = run_context_metadata.pop("_sentry_span", None)
-        if span is None:
-            return response
-
-        update_ai_client_span(span, response)
-        span.__exit__(None, None, None)
-
-        return response
-
-    @hooks.on.model_request_error  # type: ignore
-    async def on_error(
-        ctx: "RunContext[None]",
+    @hooks.on.tool_validate_error
+    async def sentry_on_tool_validate_error(
+        ctx: "RunContext[Any]",
         *,
-        request_context: "ModelRequestContext",
-        error: "Exception",
-    ) -> "ModelResponse":
-        run_context_metadata = ctx.metadata
-
-        if not isinstance(run_context_metadata, dict):
-            raise error
-
-        span = run_context_metadata.pop("_sentry_span", None)
-        if span is None:
-            raise error
-
+        call: "ToolCallPart",
+        tool_def: "ToolDefinition",
+        args: "RawToolArgs",
+        error: "ValidationError | ModelRetry",
+    ) -> "ValidatedToolArgs":
         with capture_internal_exceptions():
-            span.__exit__(type(error), error, error.__traceback__)
+            integration = sentry_sdk.get_client().get_integration(
+                PydanticAIIntegration,
+            )
+            if integration is not None and integration.handled_tool_call_exceptions:
+                _capture_exception(error, handled=True)
 
         raise error
+
+    @hooks.on.tool_execute
+    async def sentry_wrap_tool_execute(
+        ctx: "RunContext[Any]",
+        *,
+        call: "ToolCallPart",
+        tool_def: "ToolDefinition",
+        args: "ValidatedToolArgs",
+        handler: "WrapToolExecuteHandler",
+    ) -> "Any":
+        with execute_tool_span(
+            tool_name=call.tool_name,
+            tool_args=args,
+            agent=ctx.agent,
+            tool_definition=tool_def,
+        ) as span:
+            try:
+                result = await handler(args)
+                update_execute_tool_span(span, result)
+                return result
+            except ToolRetryError as exc:
+                exc_info = sys.exc_info()
+                with capture_internal_exceptions():
+                    integration = sentry_sdk.get_client().get_integration(
+                        PydanticAIIntegration,
+                    )
+                    if (
+                        integration is not None
+                        and integration.handled_tool_call_exceptions
+                    ):
+                        _capture_exception(exc, handled=True)
+                reraise(*exc_info)
+
+    @hooks.on.run
+    async def sentry_wrap_run(
+        ctx: "RunContext[Any]",
+        *,
+        handler: "WrapRunHandler",
+    ) -> "AgentRunResult[Any]":
+        with sentry_sdk.isolation_scope(), invoke_agent_span(
+            user_prompt=ctx.prompt,
+            agent=ctx.agent,
+            model_settings=ctx.model_settings,
+        ) as span:
+            try:
+                result = await handler()
+                update_invoke_agent_span(span, result)
+                return result
+            except Exception as exc:
+                exc_info = sys.exc_info()
+                with capture_internal_exceptions():
+                    _capture_exception(exc, handled=False)
+                reraise(*exc_info)
 
     original_init = Agent.__init__
 
@@ -102,13 +147,9 @@ def register_hooks(hooks: "Hooks") -> None:
         caps.append(hooks)
         kwargs["capabilities"] = caps
 
-        metadata = kwargs.get("metadata")
-        if metadata is None:
-            kwargs["metadata"] = {}  # Used as shared reference between hooks
-
         return original_init(self, *args, **kwargs)
 
-    Agent.__init__ = patched_init
+    Agent.__init__ = patched_init  # type: ignore[method-assign]
 
 
 class PydanticAIIntegration(Integration):
@@ -129,21 +170,15 @@ class PydanticAIIntegration(Integration):
 
     identifier = "pydantic_ai"
     origin = f"auto.ai.{identifier}"
-    using_request_hooks = False
 
-    def __init__(
-        self, include_prompts: bool = True, handled_tool_call_exceptions: bool = True
-    ) -> None:
+    def __init__(self, handled_tool_call_exceptions: bool = True) -> None:
         """
         Initialize the Pydantic AI integration.
 
         Args:
-            include_prompts: Whether to include prompts and messages in span data.
-                Requires send_default_pii=True. Defaults to True.
             handled_tool_exceptions: Capture tool call exceptions that Pydantic AI
                 internally prevents from bubbling up.
         """
-        self.include_prompts = include_prompts
         self.handled_tool_call_exceptions = handled_tool_call_exceptions
 
     @staticmethod
@@ -156,32 +191,20 @@ class PydanticAIIntegration(Integration):
         - Model requests (AI client calls)
         - Tool executions
         """
-        _patch_agent_run()
-        _patch_tool_execution()
-
-        PydanticAIIntegration.using_request_hooks = False
         try:
             PYDANTIC_AI_VERSION = version("pydantic-ai-slim")
         except PackageNotFoundError:
             return
 
         PYDANTIC_AI_VERSION = parse_version(PYDANTIC_AI_VERSION)
+        _check_minimum_version(PydanticAIIntegration, PYDANTIC_AI_VERSION)
         if PYDANTIC_AI_VERSION is None:
             return
 
-        # ModelRequestContext.model added in https://github.com/pydantic/pydantic-ai/commit/f1260dfe09907f17688eee1646daf898fc428d4c
-        if PYDANTIC_AI_VERSION < (
-            1,
-            73,
-        ):
-            _patch_graph_nodes()
-            return
-
         try:
-            from pydantic_ai.capabilities import Hooks
+            from pydantic_ai.capabilities import Hooks  # noqa: PLC0415
         except ImportError:
             return
 
-        PydanticAIIntegration.using_request_hooks = True
         hooks = Hooks()
         register_hooks(hooks)

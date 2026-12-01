@@ -1,3 +1,5 @@
+import pytest
+
 import sentry_sdk
 
 
@@ -7,19 +9,30 @@ def test_top_level_api(sentry_init, capture_items):
     items = capture_items("trace_metric")
 
     sentry_sdk.set_attribute("set", "value")
+    sentry_sdk.set_attributes(
+        {
+            "set1": "value1",
+            "set2": "value2",
+            "discarded": 47,
+        }
+    )
     sentry_sdk.set_attribute("removed", "value")
     sentry_sdk.remove_attribute("removed")
+    sentry_sdk.remove_attribute("discarded")
     # Attempting to remove a nonexistent attribute should not raise
     sentry_sdk.remove_attribute("nonexistent")
 
     sentry_sdk.metrics.count("test", 1)
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
 
     metrics = [item.payload for item in items]
     (metric,) = metrics
 
     assert metric["attributes"]["set"] == "value"
+    assert metric["attributes"]["set1"] == "value1"
+    assert metric["attributes"]["set2"] == "value2"
     assert "removed" not in metric["attributes"]
+    assert "discarded" not in metric["attributes"]
 
 
 def test_scope_precedence(sentry_init, capture_items):
@@ -45,7 +58,7 @@ def test_scope_precedence(sentry_init, capture_items):
     current_scope.set_attribute("overwritten.attribute", "current")
 
     sentry_sdk.metrics.count("test", 1)
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
 
     metrics = [item.payload for item in items]
     (metric,) = metrics
@@ -88,7 +101,7 @@ def test_telemetry_precedence(sentry_init, capture_items):
         },
     )
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
 
     metrics = [item.payload for item in items]
     (metric,) = metrics
@@ -111,7 +124,7 @@ def test_attribute_out_of_scope(sentry_init, capture_items):
 
     sentry_sdk.metrics.count("test", 1)
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
 
     metrics = [item.payload for item in items]
     (metric,) = metrics
@@ -130,7 +143,7 @@ def test_remove_attribute(sentry_init, capture_items):
 
         sentry_sdk.metrics.count("test", 1)
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
 
     metrics = [item.payload for item in items]
     (metric,) = metrics
@@ -166,7 +179,7 @@ def test_scope_attributes_preserialized(sentry_init, capture_items):
 
         sentry_sdk.metrics.count("test", 1)
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
 
     metrics = [item.payload for item in items]
     (metric,) = metrics
@@ -179,10 +192,7 @@ def test_scope_attributes_preserialized(sentry_init, capture_items):
 def test_user_attributes(sentry_init, capture_items):
     sentry_init(
         traces_sample_rate=1.0,
-        send_default_pii=True,
-        _experiments={
-            "trace_lifecycle": "stream",
-        },
+        data_collection={"user_info": True},
     )
 
     items = capture_items("trace_metric", "span")
@@ -196,10 +206,10 @@ def test_user_attributes(sentry_init, capture_items):
         }
     )
 
-    with sentry_sdk.traces.start_span(name="login"):
+    with sentry_sdk.start_span(name="login"):
         sentry_sdk.metrics.count("test", 1)
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
 
     metric, span = [item.payload for item in items]
 
@@ -212,3 +222,31 @@ def test_user_attributes(sentry_init, capture_items):
     assert span["attributes"]["user.name"] == "username"
     assert span["attributes"]["user.email"] == "username@example.com"
     assert span["attributes"]["user.ip_address"] == "127.0.0.1"
+
+
+@pytest.mark.parametrize(
+    "bad_value, expected",
+    [
+        (float("inf"), "inf"),
+        (float("-inf"), "-inf"),
+        (float("nan"), "nan"),
+    ],
+)
+def test_unserializable_attributes(sentry_init, capture_items, bad_value, expected):
+    sentry_init(
+        traces_sample_rate=1.0,
+    )
+
+    items = capture_items("span")
+
+    with sentry_sdk.traces.start_span(name="login", attributes={"bad_attr": bad_value}):
+        pass
+
+    sentry_sdk.flush()
+
+    assert items
+
+    (span,) = [item.payload for item in items]
+
+    assert "bad_attr" in span["attributes"]
+    assert span["attributes"]["bad_attr"] == expected

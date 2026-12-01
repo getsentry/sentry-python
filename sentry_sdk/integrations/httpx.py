@@ -1,12 +1,13 @@
+from contextlib import nullcontext
 from typing import TYPE_CHECKING
 
 import sentry_sdk
 from sentry_sdk.consts import OP, SPANDATA
-from sentry_sdk.integrations import DidNotEnable, Integration
-from sentry_sdk.scope import should_send_default_pii
+from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
 from sentry_sdk.tracing_utils import (
+    add_http_breadcrumb,
     add_http_request_source,
-    has_span_streaming_enabled,
+    get_url_attributes,
     propagate_trace_headers,
 )
 from sentry_sdk.utils import (
@@ -14,18 +15,18 @@ from sentry_sdk.utils import (
     capture_internal_exceptions,
     ensure_integration_enabled,
     parse_url,
+    parse_version,
 )
 
 if TYPE_CHECKING:
     from typing import Any
 
-    from sentry_sdk._types import Attributes
-
 
 try:
     from httpx import AsyncClient, Client, Request, Response
+    from httpx import __version__ as HTTPX_VERSION
 except ImportError:
-    raise DidNotEnable("httpx is not installed")
+    raise DidNotEnable("httpx is not installed or incompatible")
 
 __all__ = ["HttpxIntegration"]
 
@@ -40,6 +41,9 @@ class HttpxIntegration(Integration):
         httpx has its own transport layer and can be customized when needed,
         so patch Client.send and AsyncClient.send to support both synchronous and async interfaces.
         """
+        version = parse_version(HTTPX_VERSION)
+        _check_minimum_version(HttpxIntegration, version)
+
         _install_httpx_client()
         _install_httpx_async_client()
 
@@ -50,18 +54,17 @@ def _install_httpx_client() -> None:
     @ensure_integration_enabled(HttpxIntegration, real_send)
     def send(self: "Client", request: "Request", **kwargs: "Any") -> "Response":
         client = sentry_sdk.get_client()
-        is_span_streaming_enabled = has_span_streaming_enabled(client.options)
 
         parsed_url = None
         with capture_internal_exceptions():
             parsed_url = parse_url(str(request.url), sanitize=False)
 
-        if is_span_streaming_enabled:
-            if sentry_sdk.traces.get_current_span() is None:
-                propagate_trace_headers(client, request)
-                return real_send(self, request, **kwargs)
+        url_attributes = get_url_attributes(client, parsed_url)
 
-            with sentry_sdk.traces.start_span(
+        if sentry_sdk.get_current_span() is None:
+            span_ctx = nullcontext()
+        else:
+            span_ctx = sentry_sdk.start_span(
                 name="%s %s"
                 % (
                     request.method,
@@ -72,61 +75,43 @@ def _install_httpx_client() -> None:
                     "sentry.origin": HttpxIntegration.origin,
                     "http.request.method": request.method,
                 },
-            ) as streamed_span:
-                attributes: "Attributes" = {}
+            )
 
-                if parsed_url is not None and should_send_default_pii():
-                    url_full = parsed_url.url
-                    if parsed_url.query:
-                        url_full += "?" + parsed_url.query
-                    if parsed_url.fragment:
-                        url_full += "#" + parsed_url.fragment
+        with span_ctx as span:
+            propagate_trace_headers(client, request)
 
-                    attributes["url.full"] = url_full
-                    if parsed_url.query:
-                        attributes["url.query"] = parsed_url.query
-                    if parsed_url.fragment:
-                        attributes["url.fragment"] = parsed_url.fragment
+            try:
+                rv = real_send(self, request, **kwargs)
 
-                propagate_trace_headers(client, request)
+                if span is not None:
+                    span.status = "error" if rv.status_code >= 400 else "ok"
+                    span.set_attribute("http.response.status_code", rv.status_code)
+            finally:
+                if span is not None:
+                    span.set_attributes(url_attributes)
 
-                try:
-                    rv = real_send(self, request, **kwargs)
-
-                    streamed_span.status = "error" if rv.status_code >= 400 else "ok"
-                    attributes["http.response.status_code"] = rv.status_code
-                finally:
-                    streamed_span.set_attributes(attributes)
-
+            if span is not None:
                 # Needs to happen within the context manager as we want to attach the
                 # final data before the span finishes and is sent for ingesting.
                 with capture_internal_exceptions():
-                    add_http_request_source(streamed_span)
-        else:
-            with sentry_sdk.start_span(
-                op=OP.HTTP_CLIENT,
-                name="%s %s"
-                % (
-                    request.method,
-                    parsed_url.url if parsed_url else SENSITIVE_DATA_SUBSTITUTE,
-                ),
-                origin=HttpxIntegration.origin,
-            ) as span:
-                span.set_data(SPANDATA.HTTP_METHOD, request.method)
-                if parsed_url is not None:
-                    span.set_data("url", parsed_url.url)
-                    span.set_data(SPANDATA.HTTP_QUERY, parsed_url.query)
-                    span.set_data(SPANDATA.HTTP_FRAGMENT, parsed_url.fragment)
+                    add_http_request_source(span)
 
-                propagate_trace_headers(client, request)
+        breadcrumb_data = {
+            SPANDATA.HTTP_METHOD: request.method,
+            SPANDATA.HTTP_STATUS_CODE: rv.status_code,
+            "reason": rv.reason_phrase,
+        }
 
-                rv = real_send(self, request, **kwargs)
+        if parsed_url and url_attributes:
+            breadcrumb_data.update(
+                {
+                    "url": url_attributes.get("url.full", ""),
+                    SPANDATA.HTTP_QUERY: url_attributes.get("url.query", ""),
+                    SPANDATA.HTTP_FRAGMENT: url_attributes.get("url.fragment", ""),
+                }
+            )
 
-                span.set_http_status(rv.status_code)
-                span.set_data("reason", rv.reason_phrase)
-
-            with capture_internal_exceptions():
-                add_http_request_source(span)
+        add_http_breadcrumb(rv.status_code, breadcrumb_data)
 
         return rv
 
@@ -143,17 +128,14 @@ def _install_httpx_async_client() -> None:
         if client.get_integration(HttpxIntegration) is None:
             return await real_send(self, request, **kwargs)
 
-        is_span_streaming_enabled = has_span_streaming_enabled(client.options)
         parsed_url = None
         with capture_internal_exceptions():
             parsed_url = parse_url(str(request.url), sanitize=False)
 
-        if is_span_streaming_enabled:
-            if sentry_sdk.traces.get_current_span() is None:
-                propagate_trace_headers(client, request)
-                return await real_send(self, request, **kwargs)
-
-            with sentry_sdk.traces.start_span(
+        if sentry_sdk.get_current_span() is None:
+            span_ctx = nullcontext()
+        else:
+            span_ctx = sentry_sdk.start_span(
                 name="%s %s"
                 % (
                     request.method,
@@ -164,61 +146,44 @@ def _install_httpx_async_client() -> None:
                     "sentry.origin": HttpxIntegration.origin,
                     "http.request.method": request.method,
                 },
-            ) as streamed_span:
-                attributes: "Attributes" = {}
+            )
 
-                if parsed_url is not None and should_send_default_pii():
-                    url_full = parsed_url.url
-                    if parsed_url.query:
-                        url_full += "?" + parsed_url.query
-                    if parsed_url.fragment:
-                        url_full += "#" + parsed_url.fragment
+        url_attributes = get_url_attributes(client, parsed_url)
 
-                    attributes["url.full"] = url_full
-                    if parsed_url.query:
-                        attributes["url.query"] = parsed_url.query
-                    if parsed_url.fragment:
-                        attributes["url.fragment"] = parsed_url.fragment
+        with span_ctx as span:
+            propagate_trace_headers(client, request)
 
-                propagate_trace_headers(client, request)
+            try:
+                rv = await real_send(self, request, **kwargs)
 
-                try:
-                    rv = await real_send(self, request, **kwargs)
+                if span is not None:
+                    span.status = "error" if rv.status_code >= 400 else "ok"
+                    span.set_attribute("http.response.status_code", rv.status_code)
+            finally:
+                if span is not None:
+                    span.set_attributes(url_attributes)
 
-                    streamed_span.status = "error" if rv.status_code >= 400 else "ok"
-                    attributes["http.response.status_code"] = rv.status_code
-                finally:
-                    streamed_span.set_attributes(attributes)
-
+            if span is not None:
                 # Needs to happen within the context manager as we want to attach the
                 # final data before the span finishes and is sent for ingesting.
                 with capture_internal_exceptions():
-                    add_http_request_source(streamed_span)
-        else:
-            with sentry_sdk.start_span(
-                op=OP.HTTP_CLIENT,
-                name="%s %s"
-                % (
-                    request.method,
-                    parsed_url.url if parsed_url else SENSITIVE_DATA_SUBSTITUTE,
-                ),
-                origin=HttpxIntegration.origin,
-            ) as span:
-                span.set_data(SPANDATA.HTTP_METHOD, request.method)
-                if parsed_url is not None:
-                    span.set_data("url", parsed_url.url)
-                    span.set_data(SPANDATA.HTTP_QUERY, parsed_url.query)
-                    span.set_data(SPANDATA.HTTP_FRAGMENT, parsed_url.fragment)
+                    add_http_request_source(span)
 
-                propagate_trace_headers(client, request)
+        breadcrumb_data = {
+            SPANDATA.HTTP_METHOD: request.method,
+            SPANDATA.HTTP_STATUS_CODE: rv.status_code,
+            "reason": rv.reason_phrase,
+        }
+        if parsed_url and url_attributes:
+            breadcrumb_data.update(
+                {
+                    "url": url_attributes.get("url.full", ""),
+                    SPANDATA.HTTP_QUERY: url_attributes.get("url.query", ""),
+                    SPANDATA.HTTP_FRAGMENT: url_attributes.get("url.fragment", ""),
+                }
+            )
 
-                rv = await real_send(self, request, **kwargs)
-
-                span.set_http_status(rv.status_code)
-                span.set_data("reason", rv.reason_phrase)
-
-            with capture_internal_exceptions():
-                add_http_request_source(span)
+        add_http_breadcrumb(rv.status_code, breadcrumb_data)
 
         return rv
 

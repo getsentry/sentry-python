@@ -11,19 +11,17 @@ TEST_SUITE_CONFIG = {
             "*": ["pytest-aiohttp"],
             ">=3.8": ["pytest-asyncio"],
         },
-        "python": ">=3.7",
     },
     "aiomysql": {
         "package": "aiomysql",
         "deps": {
             "*": ["pytest-asyncio", "cryptography"],
         },
-        "python": ">=3.7",
     },
     "anthropic": {
         "package": "anthropic",
         "deps": {
-            "*": ["pytest-asyncio"],
+            "*": ["pytest-asyncio", "httpx"],
             "<0.50": ["httpx<0.28.0"],
             # tokenizers dropped Python 3.8 support, but didn't update package metadata.
             # https://github.com/huggingface/tokenizers/commit/f4c9fd7f402fc794df8f1b547a95ee5305f9fe62
@@ -45,7 +43,7 @@ TEST_SUITE_CONFIG = {
             "*": ["async-timeout", "pytest-asyncio", "fakeredis"],
             "<=0.23": ["pydantic<2"],
             # https://github.com/cunla/fakeredis-py/issues/490
-            "py3.6,py3.7,py3.8": ["fakeredis<2.36.0"],
+            "py3.7,py3.8": ["fakeredis<2.36.0"],
         },
         "num_versions": 2,
     },
@@ -54,11 +52,10 @@ TEST_SUITE_CONFIG = {
         "deps": {
             "*": ["pytest-asyncio"],
         },
-        "python": ">=3.7",
     },
     "beam": {
         "package": "apache-beam",
-        "python": ">=3.7",
+        "include": "!=2.78.0rc4",  # incomplete upload: no Linux wheels for py3.13+
         "num_versions": 2,
         "deps": {
             "*": ["dill"],
@@ -80,8 +77,7 @@ TEST_SUITE_CONFIG = {
     "celery": {
         "package": "celery",
         "deps": {
-            "*": ["newrelic<10.17.0", "redis", "pytest-forked"],
-            "py3.6": ["newrelic<8"],
+            "*": ["newrelic<10.17.0", "redis", "pytest-forked", "pytest<9.2.0"],
             "py3.7": ["importlib-metadata<5.0"],
         },
     },
@@ -98,7 +94,7 @@ TEST_SUITE_CONFIG = {
     },
     "cohere": {
         "package": "cohere",
-        "python": ">=3.9",
+        "python": ">=3.9,<3.15",
     },
     "django": {
         "package": "django",
@@ -108,6 +104,7 @@ TEST_SUITE_CONFIG = {
                 "djangorestframework",
                 "pytest-django",
                 "pytest-forked",
+                "pytest<9.2.0",
                 "Werkzeug",
                 "channels[daphne]",
                 "executing",
@@ -122,7 +119,6 @@ TEST_SUITE_CONFIG = {
             "<3.1": ["pytest-django<4.0", "six"],
             "py3.14,py3.14t": ["coverage==7.11.0"],
         },
-        "include": "<6.1b1",
     },
     "dramatiq": {
         "package": "dramatiq",
@@ -151,24 +147,22 @@ TEST_SUITE_CONFIG = {
             # FastAPI versions we use older httpx which still supports the
             # deprecated argument.
             "<0.110.1": ["httpx<0.28.0"],
-            "<0.80": ["anyio<4"],
-            "py3.6": ["aiocontextvars"],
+            # Old Starlette (< 0.21, used by FastAPI < 0.95) uses
+            # anyio.start_blocking_portal (removed in anyio 4) and its
+            # TestClient _MockOriginalResponse lacks close() (called by
+            # urllib3 >= 2).
+            "<0.95.0": ["anyio<4", "urllib3<2"],
         },
     },
     "flask": {
         "package": "flask",
         "deps": {
             "*": ["flask-login", "werkzeug", "blinker"],
-            # https://github.com/pallets/flask/issues/4455
-            "<2.0": [
-                "werkzeug<2.1.0",
-                "markupsafe<2.0.0",
-                "itsdangerous>=0.24,<2.0",
-                "jinja2<3.1.1",
-            ],
-            "py3.6,py3.7": [
-                "setuptools<82"
-            ],  # Handled by importlib.metadata on Python 3.8+
+            "<2.3": ["werkzeug<2.3"],
+            "py3.7": ["setuptools<82"],  # Handled by importlib.metadata on Python 3.8+
+        },
+        "python": {
+            "<2.3": "<3.11",
         },
     },
     "gql": {
@@ -189,7 +183,6 @@ TEST_SUITE_CONFIG = {
         "package": "graphene",
         "deps": {
             "*": ["blinker", "fastapi[test]", "flask", "httpx"],
-            "py3.6": ["aiocontextvars", "setuptools<82"],
             "py3.7": ["setuptools<82"],  # Handled by importlib.metadata on Python 3.8+
         },
     },
@@ -202,15 +195,20 @@ TEST_SUITE_CONFIG = {
                 "types-protobuf",
                 "pytest-asyncio",
                 "pytest-forked",
+                "pytest<9.2.0",
             ],
         },
-        "python": ">=3.7",
     },
-    "httpx": {
+    "httpx0": {
         "package": "httpx",
+        "integration_name": "httpx",
         "deps": {
-            "*": ["anyio>=3,<5"],
+            # Old pytest-asyncio versions are not compatible with pytest>=9.2.0
+            "*": ["anyio>=3,<5", "pytest-asyncio", "pytest<9.2.0"],
             "<0.24": ["anyio<4"],
+            # pytest-cov>=7 requires pytest>=7, so installing the latest pytest-cov
+            # would override the pytest<7 pin these versions resolve to
+            "<0.21": ["pytest-cov<7"],
             ">=0.16,<0.17": ["pytest-httpx==0.10.0"],
             ">=0.17,<0.19": ["pytest-httpx==0.12.0"],
             ">=0.19,<0.21": ["pytest-httpx==0.14.0"],
@@ -229,28 +227,32 @@ TEST_SUITE_CONFIG = {
     "httpx2": {
         "package": "httpx2",
         "deps": {
-            "*": ["anyio>=3,<5", "httpx2-pytest==1.0.1"],
+            "*": ["anyio>=3,<5", "httpx2-pytest==1.0.1", "pytest-asyncio"],
         },
         "python": ">=3.10",
     },
     "huey": {
         "package": "huey",
         "num_versions": 2,
+        "python": {
+            ">=3.3.0": ">3.7",
+        },
     },
     "huggingface_hub": {
         "package": "huggingface_hub",
         "deps": {
-            "*": ["responses", "pytest-httpx"],
+            "*": ["httpx2-pytest"],
         },
     },
     "langchain-base": {
         "package": "langchain",
         "integration_name": "langchain",
         "deps": {
-            "*": ["pytest-asyncio", "openai", "tiktoken", "langchain-openai"],
+            "*": ["pytest-asyncio", "openai", "tiktoken", "langchain-openai", "httpx"],
             "<=0.1": ["httpx<0.28.0"],
             ">=0.3": ["langchain-community"],
             ">=1.0": ["langchain-classic"],
+            ">=1.1.2": ["google-genai", "langchain-google-genai>=4"],
         },
         "python": {
             "<1.0": "<3.14",  # https://github.com/langchain-ai/langchain/issues/33449#issuecomment-3408876631
@@ -260,10 +262,11 @@ TEST_SUITE_CONFIG = {
         "package": "langchain",
         "integration_name": "langchain",
         "deps": {
-            "*": ["pytest-asyncio", "openai", "langchain-openai"],
+            "*": ["pytest-asyncio", "openai", "langchain-openai", "httpx"],
             "<=0.1": ["httpx<0.28.0"],
             ">=0.3": ["langchain-community"],
             ">=1.0": ["langchain-classic"],
+            ">=1.1.2": ["google-genai", "langchain-google-genai>=4"],
         },
         "python": {
             "<1.0": "<3.14",  # https://github.com/langchain-ai/langchain/issues/33449#issuecomment-3408876631
@@ -271,6 +274,7 @@ TEST_SUITE_CONFIG = {
     },
     "langgraph": {
         "package": "langgraph",
+        "python": "<3.15",
     },
     "launchdarkly": {
         "package": "launchdarkly-server-sdk",
@@ -279,8 +283,18 @@ TEST_SUITE_CONFIG = {
     "litellm": {
         "package": "litellm",
         "deps": {
-            "*": ["anthropic", "google-genai", "pytest-asyncio"],
+            "*": ["anthropic", "google-genai", "pytest-asyncio", "httpx"],
+            # filelock 3.30.0-4.0.2 registers a Python audit hook on import. On
+            # CPython < 3.12, sys.settrace() is guarded by a process-wide flag
+            # that stays set while audit hooks run, so with coverage enabled a
+            # new thread can die in Thread._bootstrap with "Cannot install a
+            # trace function while another trace function is being installed"
+            # (python/cpython#98257). LiteLLM finishes spans in thread pool
+            # callbacks, so the span is lost. filelock 4.0.3 skips the hook on
+            # affected interpreters.
+            "py3.10,py3.11": ["filelock>=4.0.3"],
         },
+        "include": "<=1.96",  # https://github.com/BerriAI/litellm/issues/36384
     },
     "litestar": {
         "package": "litestar",
@@ -302,21 +316,27 @@ TEST_SUITE_CONFIG = {
     "mcp": {
         "package": "mcp",
         "deps": {
-            "*": ["pytest-asyncio"],
+            "*": ["pytest-asyncio", "httpx"],
         },
-        "include": "<2.0.0a1",  # Alphas are currently being released, will come back to these before the release that's expected at the end of July 2026
+    },
+    "mistral": {
+        "package": "mistralai",
+        "deps": {
+            "*": ["pytest-asyncio", "httpx"],
+        },
     },
     "fastmcp": {
         "package": "fastmcp",
         "deps": {
-            "*": ["pytest-asyncio"],
+            "*": ["pytest-asyncio", "httpx"],
         },
+        "include": ">=4",
     },
     "openai-base": {
         "package": "openai",
         "integration_name": "openai",
         "deps": {
-            "*": ["pytest-asyncio", "tiktoken"],
+            "*": ["pytest-asyncio", "tiktoken", "httpx"],
             "<1.55": ["httpx<0.28"],
         },
         "python": {
@@ -328,7 +348,7 @@ TEST_SUITE_CONFIG = {
         "package": "openai",
         "integration_name": "openai",
         "deps": {
-            "*": ["pytest-asyncio"],
+            "*": ["pytest-asyncio", "httpx"],
             "<1.55": ["httpx<0.28"],
         },
         "python": {
@@ -339,7 +359,9 @@ TEST_SUITE_CONFIG = {
     "openai_agents": {
         "package": "openai-agents",
         "deps": {
-            "*": ["pytest-asyncio"],
+            "*": ["pytest-asyncio", "httpx"],
+            # https://github.com/openai/openai-python/commit/f16fbbd2bd25dc1ff150b5f78dbd15ff6bab6d91 makes `cache_write_tokens` required.
+            "<=0.18.0": ["openai<2.45"],
         },
         "python": ">=3.10",
     },
@@ -374,9 +396,6 @@ TEST_SUITE_CONFIG = {
         "deps": {
             "*": ["mockupdb"],
         },
-        "python": {
-            "<3.6": "<3.7",
-        },
     },
     "pyramid": {
         "package": "pyramid",
@@ -389,8 +408,14 @@ TEST_SUITE_CONFIG = {
     "quart": {
         "package": "quart",
         "deps": {
-            "*": ["quart-auth", "pytest-asyncio", "pytest-forked", "Werkzeug"],
-            ">=0.19": ["quart-flask-patch"],
+            "*": [
+                "quart-auth",
+                "pytest-asyncio",
+                "pytest-forked",
+                "pytest<9.2.0",
+                "Werkzeug",
+            ],
+            ">=0.19,<0.23": ["quart-flask-patch"],
             "<0.19": [
                 "blinker<1.6",
                 "jinja2<3.1.0",
@@ -398,6 +423,7 @@ TEST_SUITE_CONFIG = {
                 "hypercorn<0.15.0",
             ],
             "py3.8": ["taskgroup==0.0.0a4"],
+            "py3.7": ["importlib_metadata"],
         },
         "num_versions": 2,
     },
@@ -415,15 +441,16 @@ TEST_SUITE_CONFIG = {
     },
     "redis": {
         "package": "redis",
+        "include": "!=8.2.0b1",
         "deps": {
-            "*": ["fakeredis!=1.7.4", "pytest<8.0.0"],
+            "*": ["fakeredis!=1.7.4", "pytest<8.0.0", "pytest-asyncio"],
             ">=4.0,<5.0": ["fakeredis<2.31.0"],
-            "py3.6,py3.7,py3.8": ["fakeredis<2.26.0"],
-            "py3.7,py3.8,py3.9,py3.10,py3.11,py3.12,py3.13": ["pytest-asyncio"],
+            "py3.7,py3.8": ["fakeredis<2.26.0"],
         },
     },
     "redis_py_cluster_legacy": {
         "package": "redis-py-cluster",
+        "include": ">=2.1",
         "num_versions": 2,
     },
     "requests": {
@@ -441,9 +468,10 @@ TEST_SUITE_CONFIG = {
             # The default "addr" value was removed in https://github.com/cunla/fakeredis-py/commit/0441288fb22c8c191fc716b561e0001cf512abe5.
             # from fakeredis.
             ">=1.1.14": ["fakeredis<2.36.0"],
+            ">=2.0": ["rq-scheduler"],
             "<0.9": ["fakeredis<1.0", "redis<3.2.2"],
             ">=0.9,<0.14": ["fakeredis>=1.0,<1.7.4"],
-            "py3.6,py3.7": ["fakeredis!=2.26.0"],
+            "py3.7": ["fakeredis!=2.26.0"],
         },
         "python": {
             "<0.13": "<3.7",
@@ -452,9 +480,8 @@ TEST_SUITE_CONFIG = {
     "sanic": {
         "package": "sanic",
         "deps": {
-            "*": ["websockets<11.0", "aiohttp"],
-            ">=22": ["sanic-testing"],
-            "py3.6": ["aiocontextvars==0.2.1"],
+            "*": ["websockets<11.0", "aiohttp", "sanic-testing"],
+            "<22.9": ["sanic-testing<22.9", "httpx<0.24"],
             # tracerite imports pkg_resources before https://github.com/sanic-org/tracerite/commit/2f68543fab726d12d5c5d71fab584eb42140f410
             "py3.8": ["tracerite<1.1.2", "setuptools<82"],
         },
@@ -466,9 +493,6 @@ TEST_SUITE_CONFIG = {
     },
     "sqlalchemy": {
         "package": "sqlalchemy",
-        "python": {
-            "<1.4": "<3.10",
-        },
     },
     "starlette": {
         "package": "starlette",
@@ -477,14 +501,13 @@ TEST_SUITE_CONFIG = {
                 "pytest-asyncio",
                 "python-multipart",
                 "requests",
-                "anyio<4.0.0",
                 "jinja2",
                 "httpx",
             ],
             # See the comment on FastAPI's httpx bound for more info
             "<0.37.2": ["httpx<0.28.0"],
-            "<0.15": ["jinja2<3.1"],
-            "py3.6": ["aiocontextvars"],
+            # Starlette <0.21 uses anyio.start_blocking_portal which was removed in anyio 4.
+            "<0.21": ["anyio<4"],
         },
     },
     "starlite": {
@@ -509,6 +532,7 @@ TEST_SUITE_CONFIG = {
             "*": ["typing_extensions"],
         },
         "num_versions": 2,
+        "python": "<3.15",
     },
     "strawberry": {
         "package": "strawberry-graphql[fastapi,flask]",
@@ -525,20 +549,26 @@ TEST_SUITE_CONFIG = {
             "<=6.4.1": [
                 "pytest<8.2"
             ],  # https://github.com/tornadoweb/tornado/pull/3382
-            "py3.6": ["aiocontextvars"],
         },
         "num_versions": 2,
     },
-    "trytond": {
+    "trytond_wsgi": {
         "package": "trytond",
         "deps": {
             "*": ["werkzeug"],
-            "<=5.0": ["werkzeug<1.0"],
+            "<5.5": ["werkzeug<2.0"],
         },
     },
     "typer": {
         "package": "typer",
         "num_versions": 2,
+    },
+    "typesafe": {
+        "package": "typesafe-sdk",
+        "integration_name": "typesafe",
+        "deps": {
+            "*": ["pytest-asyncio"],
+        },
     },
     "unleash": {
         "package": "UnleashClient",

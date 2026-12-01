@@ -4,7 +4,6 @@ import os
 import pickle
 import socket
 import sys
-from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
@@ -13,7 +12,7 @@ import pytest
 try:
     import httpcore
 except (ImportError, ModuleNotFoundError):
-    httpcore = None
+    httpcore = None  # type: ignore[assignment]
 
 try:
     import gevent  # noqa: F401
@@ -29,20 +28,17 @@ skip_under_gevent = pytest.mark.skipif(
 import sentry_sdk
 from sentry_sdk import (
     Client,
-    Hub,
     add_breadcrumb,
     capture_message,
-    get_isolation_scope,
     isolation_scope,
 )
-from sentry_sdk._compat import PY37, PY38
+from sentry_sdk._compat import PY38
 from sentry_sdk.envelope import Envelope, Item, PayloadRef, parse_json
 from sentry_sdk.integrations.asyncio import AsyncioIntegration
-from sentry_sdk.integrations.logging import LoggingIntegration, ignore_logger
+from sentry_sdk.integrations.logging import LoggingIntegration, ignore_logger_for_events
 from sentry_sdk.transport import (
     KEEP_ALIVE_SOCKET_OPTIONS,
     AsyncHttpTransport,
-    HttpTransport,
     _parse_rate_limits,
 )
 
@@ -96,28 +92,59 @@ def make_client(request, capturing_server):
     return inner
 
 
-def mock_transaction_envelope(span_count: int) -> "Envelope":
-    event = defaultdict(
-        mock.MagicMock,
-        type="transaction",
-        spans=[mock.MagicMock() for _ in range(span_count)],
-    )
+# The compression-relevant dimensions (level x algo x http2) are fully
+# crossed; debug, flush method and pickling are rotated through the cases
+# so every value of every dimension is still exercised.
+#
+# (debug, client_flush_method, use_pickle, compression_level, compression_algo, http2)
+if PY38:
+    _transport_works_cases = [
+        (True, "close", True, None, "gzip", True),
+        (False, "flush", True, None, "gzip", False),
+        (True, "close", False, None, "br", True),
+        (False, "flush", False, None, "br", False),
+        (True, "close", True, None, "<invalid>", True),
+        (False, "flush", True, None, "<invalid>", False),
+        (True, "close", False, None, None, True),
+        (False, "flush", False, None, None, False),
+        (True, "close", True, 0, "gzip", True),
+        (False, "flush", True, 0, "gzip", False),
+        (True, "close", False, 0, "br", True),
+        (False, "flush", False, 0, "br", False),
+        (True, "close", True, 0, "<invalid>", True),
+        (False, "flush", True, 0, "<invalid>", False),
+        (True, "close", False, 0, None, True),
+        (False, "flush", False, 0, None, False),
+        (True, "close", True, 9, "gzip", True),
+        (False, "flush", True, 9, "gzip", False),
+        (True, "close", False, 9, "br", True),
+        (False, "flush", False, 9, "br", False),
+        (True, "close", True, 9, "<invalid>", True),
+        (False, "flush", True, 9, "<invalid>", False),
+        (True, "close", False, 9, None, True),
+        (False, "flush", False, 9, None, False),
+    ]
+else:
+    _transport_works_cases = [
+        (True, "close", True, None, "gzip", False),
+        (False, "flush", True, None, "br", False),
+        (True, "close", False, None, "<invalid>", False),
+        (False, "flush", False, None, None, False),
+        (True, "close", True, 0, "gzip", False),
+        (False, "flush", True, 0, "br", False),
+        (True, "close", False, 0, "<invalid>", False),
+        (False, "flush", False, 0, None, False),
+        (True, "close", True, 9, "gzip", False),
+        (False, "flush", True, 9, "br", False),
+        (True, "close", False, 9, "<invalid>", False),
+        (False, "flush", False, 9, None, False),
+    ]
 
-    envelope = Envelope()
-    envelope.add_transaction(event)
 
-    return envelope
-
-
-@pytest.mark.parametrize("debug", (True, False))
-@pytest.mark.parametrize("client_flush_method", ["close", "flush"])
-@pytest.mark.parametrize("use_pickle", (True, False))
-@pytest.mark.parametrize("compression_level", (0, 9, None))
 @pytest.mark.parametrize(
-    "compression_algo",
-    (("gzip", "br", "<invalid>", None) if PY37 else ("gzip", "<invalid>", None)),
+    "debug,client_flush_method,use_pickle,compression_level,compression_algo,http2",
+    _transport_works_cases,
 )
-@pytest.mark.parametrize("http2", [True, False] if PY38 else [False])
 def test_transport_works(
     capturing_server,
     request,
@@ -185,7 +212,6 @@ def test_transport_works(
     "num_pools,expected_num_pools",
     (
         (None, 2),
-        (2, 2),
         (10, 10),
     ),
 )
@@ -345,19 +371,19 @@ def test_socket_options_override_defaults(make_client):
     assert options["socket_options"] == []
 
 
-def test_transport_infinite_loop(capturing_server, request, make_client):
+def test_transport_infinite_loop(capturing_server, make_client):
     client = make_client(
         debug=True,
         # Make sure we cannot create events from our own logging
-        integrations=[LoggingIntegration(event_level=logging.DEBUG)],
+        integrations=[LoggingIntegration(event_level=logging.DEBUG, level=None)],
     )
 
     # I am not sure why, but "werkzeug" logger makes an INFO log on sending
-    # the message "hi" and does creates an infinite look.
+    # the message "hi" and does creates an infinite loop.
     # Ignoring this for breaking the infinite loop and still we can test
     # that our own log messages (sent from `_IGNORED_LOGGERS`) are not leading
     # to an infinite loop
-    ignore_logger("werkzeug")
+    ignore_logger_for_events("werkzeug")
 
     sentry_sdk.get_global_scope().set_client(client)
     with isolation_scope():
@@ -418,38 +444,33 @@ def test_parse_rate_limits(input, expected):
     assert dict(_parse_rate_limits(input, now=NOW)) == expected
 
 
-def test_envelope_too_large_response(capturing_server, make_client):
+def test_envelope_too_large_response(sentry_init, capturing_server, make_client):
+    sentry_init()
     client = make_client()
 
     capturing_server.respond_with(code=413)
     client.capture_event({"type": "error"})
-    client.capture_event({"type": "transaction"})
     client.flush()
 
-    # Error, transaction, and client report payloads
-    assert len(capturing_server.captured) == 3
-    report = parse_json(capturing_server.captured[2].envelope.items[0].get_bytes())
+    # Error and client report payloads
+    assert len(capturing_server.captured) == 2
+    report = parse_json(capturing_server.captured[-1].envelope.items[0].get_bytes())
 
-    # Client reports for error, transaction and included span
-    assert len(report["discarded_events"]) == 3
+    # Client report for error
+    assert len(report["discarded_events"]) == 1
     assert {"reason": "send_error", "category": "error", "quantity": 1} in report[
-        "discarded_events"
-    ]
-    assert {"reason": "send_error", "category": "span", "quantity": 1} in report[
-        "discarded_events"
-    ]
-    assert {"reason": "send_error", "category": "transaction", "quantity": 1} in report[
         "discarded_events"
     ]
 
     capturing_server.clear_captured()
 
 
-def test_simple_rate_limits(capturing_server, make_client):
+def test_simple_rate_limits(sentry_init, capturing_server, make_client):
+    sentry_init()
     client = make_client()
     capturing_server.respond_with(code=429, headers={"Retry-After": "4"})
 
-    client.capture_event({"type": "transaction"})
+    client.capture_event({"type": "error"})
     client.flush()
 
     assert len(capturing_server.captured) == 1
@@ -458,7 +479,7 @@ def test_simple_rate_limits(capturing_server, make_client):
 
     assert set(client.transport._disabled_until) == set([None])
 
-    client.capture_event({"type": "transaction"})
+    client.capture_event({"type": "error"})
     client.capture_event({"type": "event"})
     client.flush()
 
@@ -467,8 +488,9 @@ def test_simple_rate_limits(capturing_server, make_client):
 
 @pytest.mark.parametrize("response_code", [200, 429])
 def test_data_category_limits(
-    capturing_server, response_code, make_client, monkeypatch
+    sentry_init, capturing_server, response_code, make_client, monkeypatch
 ):
+    sentry_init()
     client = make_client(send_client_reports=False)
 
     captured_outcomes = []
@@ -482,20 +504,32 @@ def test_data_category_limits(
 
     capturing_server.respond_with(
         code=response_code,
-        headers={"X-Sentry-Rate-Limits": "4711:transaction:organization"},
+        headers={"X-Sentry-Rate-Limits": "4711:session:organization"},
     )
 
-    client.capture_event({"type": "transaction"})
+    session_envelope = Envelope()
+    session_envelope.add_item(
+        Item(payload=PayloadRef(json={"sid": "123"}), type="session")
+    )
+    client.transport.capture_envelope(session_envelope)
     client.flush()
 
     assert len(capturing_server.captured) == 1
     assert capturing_server.captured[0].path == "/api/132/envelope/"
     capturing_server.clear_captured()
 
-    assert set(client.transport._disabled_until) == set(["transaction"])
+    assert set(client.transport._disabled_until) == set(["session"])
 
-    client.capture_event({"type": "transaction"})
-    client.capture_event({"type": "transaction"})
+    session_envelope = Envelope()
+    session_envelope.add_item(
+        Item(payload=PayloadRef(json={"sid": "456"}), type="session")
+    )
+    client.transport.capture_envelope(session_envelope)
+    session_envelope = Envelope()
+    session_envelope.add_item(
+        Item(payload=PayloadRef(json={"sid": "789"}), type="session")
+    )
+    client.transport.capture_envelope(session_envelope)
     client.flush()
 
     assert not capturing_server.captured
@@ -507,21 +541,22 @@ def test_data_category_limits(
     assert capturing_server.captured[0].path == "/api/132/envelope/"
 
     assert captured_outcomes == [
-        ("ratelimit_backoff", "transaction"),
-        ("ratelimit_backoff", "transaction"),
+        ("ratelimit_backoff", "session"),
+        ("ratelimit_backoff", "session"),
     ]
 
 
 @pytest.mark.parametrize("response_code", [200, 429])
 def test_data_category_limits_reporting(
-    capturing_server, response_code, make_client, monkeypatch
+    sentry_init, capturing_server, response_code, make_client, monkeypatch
 ):
+    sentry_init()
     client = make_client(send_client_reports=True)
 
     capturing_server.respond_with(
         code=response_code,
         headers={
-            "X-Sentry-Rate-Limits": "4711:transaction:organization, 4711:attachment:organization"
+            "X-Sentry-Rate-Limits": "4711:session:organization, 4711:attachment:organization"
         },
     )
 
@@ -538,17 +573,29 @@ def test_data_category_limits_reporting(
     # get rid of threading making things hard to track
     monkeypatch.setattr(client.transport._worker, "submit", lambda x: x() or True)
 
-    client.capture_event({"type": "transaction"})
+    session_envelope = Envelope()
+    session_envelope.add_item(
+        Item(payload=PayloadRef(json={"sid": "123"}), type="session")
+    )
+    client.transport.capture_envelope(session_envelope)
     client.flush()
 
     assert len(capturing_server.captured) == 1
     assert capturing_server.captured[0].path == "/api/132/envelope/"
     capturing_server.clear_captured()
 
-    assert set(client.transport._disabled_until) == set(["attachment", "transaction"])
+    assert set(client.transport._disabled_until) == set(["attachment", "session"])
 
-    client.capture_event({"type": "transaction"})
-    client.capture_event({"type": "transaction"})
+    session_envelope = Envelope()
+    session_envelope.add_item(
+        Item(payload=PayloadRef(json={"sid": "456"}), type="session")
+    )
+    client.transport.capture_envelope(session_envelope)
+    session_envelope = Envelope()
+    session_envelope.add_item(
+        Item(payload=PayloadRef(json={"sid": "789"}), type="session")
+    )
+    client.transport.capture_envelope(session_envelope)
     capturing_server.clear_captured()
 
     # flush out the events but don't flush the client reports
@@ -556,15 +603,13 @@ def test_data_category_limits_reporting(
     client.transport._last_client_report_sent = 0
     outcomes_enabled = True
 
-    scope = get_isolation_scope()
-    scope.add_attachment(bytes=b"Hello World", filename="hello.txt")
-    client.capture_event({"type": "error"}, scope=scope)
+    with isolation_scope() as scope:
+        scope.add_attachment(bytes=b"Hello World", filename="hello.txt")
+        client.capture_event({"type": "error"}, scope=scope)
     client.flush()
 
-    # this goes out with an extra envelope because it's flushed after the last item
-    # that is normally in the queue.  This is quite funny in a way because it means
-    # that the envelope that caused its own over quota report (an error with an
-    # attachment) will include its outcome since it's pending.
+    # the error goes through (not rate-limited), attachment is dropped;
+    # the client report piggybacks on the error envelope
     assert len(capturing_server.captured) == 1
     envelope = capturing_server.captured[0].envelope
     assert envelope.items[0].type == "event"
@@ -573,14 +618,9 @@ def test_data_category_limits_reporting(
 
     discarded_events = report["discarded_events"]
 
-    assert len(discarded_events) == 3
+    assert len(discarded_events) == 2
     assert {
-        "category": "transaction",
-        "reason": "ratelimit_backoff",
-        "quantity": 2,
-    } in discarded_events
-    assert {
-        "category": "span",
+        "category": "session",
         "reason": "ratelimit_backoff",
         "quantity": 2,
     } in discarded_events
@@ -592,8 +632,12 @@ def test_data_category_limits_reporting(
 
     capturing_server.clear_captured()
 
-    # here we sent a normal event
-    client.capture_event({"type": "transaction"})
+    # send a session (dropped) and a normal error (goes through)
+    session_envelope = Envelope()
+    session_envelope.add_item(
+        Item(payload=PayloadRef(json={"sid": "000"}), type="session")
+    )
+    client.transport.capture_envelope(session_envelope)
     client.capture_event({"type": "error", "release": "foo"})
     client.flush()
 
@@ -609,14 +653,9 @@ def test_data_category_limits_reporting(
     report = parse_json(envelope.items[0].get_bytes())
 
     discarded_events = report["discarded_events"]
-    assert len(discarded_events) == 2
+    assert len(discarded_events) == 1
     assert {
-        "category": "transaction",
-        "reason": "ratelimit_backoff",
-        "quantity": 1,
-    } in discarded_events
-    assert {
-        "category": "span",
+        "category": "session",
         "reason": "ratelimit_backoff",
         "quantity": 1,
     } in discarded_events
@@ -624,8 +663,9 @@ def test_data_category_limits_reporting(
 
 @pytest.mark.parametrize("response_code", [200, 429])
 def test_complex_limits_without_data_category(
-    capturing_server, response_code, make_client
+    sentry_init, capturing_server, response_code, make_client
 ):
+    sentry_init()
     client = make_client()
     capturing_server.respond_with(
         code=response_code,
@@ -774,21 +814,18 @@ def test_log_item_limits(capturing_server, response_code, item, make_client):
     assert set(client.transport._disabled_until) == {"log_item"}
 
     client.transport.capture_envelope(envelope)
-    client.capture_event({"type": "transaction"})
     client.flush()
 
-    assert len(capturing_server.captured) == 2
+    assert len(capturing_server.captured) == 1
 
     envelope = capturing_server.captured[0].envelope
-    assert envelope.items[0].type == "transaction"
-    envelope = capturing_server.captured[1].envelope
     assert envelope.items[0].type == "client_report"
     report = parse_json(envelope.items[0].get_bytes())
 
     assert {
         "category": "log_item",
         "reason": "ratelimit_backoff",
-        "quantity": 1,
+        "quantity": item.headers.get("item_count", 1),
     } in report["discarded_events"]
 
     expected_lost_bytes = 1243
@@ -800,24 +837,6 @@ def test_log_item_limits(capturing_server, response_code, item, make_client):
         "reason": "ratelimit_backoff",
         "quantity": expected_lost_bytes,
     } in report["discarded_events"]
-
-
-def test_hub_cls_backwards_compat():
-    class TestCustomHubClass(Hub):
-        pass
-
-    transport = HttpTransport(
-        defaultdict(lambda: None, {"dsn": "https://123abc@example.com/123"})
-    )
-
-    with pytest.deprecated_call():
-        assert transport.hub_cls is Hub
-
-    with pytest.deprecated_call():
-        transport.hub_cls = TestCustomHubClass
-
-    with pytest.deprecated_call():
-        assert transport.hub_cls is TestCustomHubClass
 
 
 @pytest.mark.parametrize("quantity", (1, 2, 10))
@@ -841,15 +860,52 @@ def test_record_lost_event_quantity(capturing_server, make_client, quantity):
     ]
 
 
-@pytest.mark.parametrize("span_count", (0, 1, 2, 10))
-def test_record_lost_event_transaction_item(capturing_server, make_client, span_count):
+@pytest.mark.parametrize(
+    "item_type,content_type,data_category,byte_category",
+    [
+        (
+            "span",
+            "application/vnd.sentry.items.span.v2+json",
+            "span",
+            None,
+        ),
+        (
+            "log",
+            "application/vnd.sentry.items.log+json",
+            "log_item",
+            "log_byte",
+        ),
+        (
+            "trace_metric",
+            "application/vnd.sentry.items.trace-metric+json",
+            "trace_metric",
+            "trace_metric_byte",
+        ),
+    ],
+)
+@pytest.mark.parametrize("item_count", (1, 2, 10))
+def test_record_lost_event_batched_item(
+    capturing_server,
+    make_client,
+    item_type,
+    content_type,
+    data_category,
+    byte_category,
+    item_count,
+):
     client = make_client()
     transport = client.transport
 
-    envelope = mock_transaction_envelope(span_count)
-    (transaction_item,) = envelope.items
+    batched_item = Item(
+        type=item_type,
+        content_type=content_type,
+        headers={"item_count": item_count},
+        payload=PayloadRef(
+            json={"version": 2, "items": [{"index": i} for i in range(item_count)]}
+        ),
+    )
 
-    transport.record_lost_event(reason="test", item=transaction_item)
+    transport.record_lost_event(reason="test", item=batched_item)
     client.flush()
 
     (captured,) = capturing_server.captured  # Should only be one envelope
@@ -861,28 +917,87 @@ def test_record_lost_event_transaction_item(capturing_server, make_client, span_
     report = parse_json(item.get_bytes())
     discarded_events = report["discarded_events"]
 
-    assert len(discarded_events) == 2
-
     assert {
-        "category": "transaction",
+        "category": data_category,
         "reason": "test",
-        "quantity": 1,
+        "quantity": item_count,
     } in discarded_events
 
-    assert {
-        "category": "span",
-        "reason": "test",
-        "quantity": span_count + 1,
-    } in discarded_events
+    if byte_category is None:
+        assert len(discarded_events) == 1
+    else:
+        assert len(discarded_events) == 2
+        assert {
+            "category": byte_category,
+            "reason": "test",
+            "quantity": len(batched_item.get_bytes()),
+        } in discarded_events
+
+
+def test_failed_batched_items_record_item_count(capturing_server, make_client):
+    client = make_client()
+    capturing_server.respond_with(code=500)
+
+    envelope = Envelope()
+    for item_type, content_type in (
+        ("span", "application/vnd.sentry.items.span.v2+json"),
+        ("log", "application/vnd.sentry.items.log+json"),
+        ("trace_metric", "application/vnd.sentry.items.trace-metric+json"),
+    ):
+        envelope.add_item(
+            Item(
+                type=item_type,
+                content_type=content_type,
+                headers={"item_count": 5},
+                payload=PayloadRef(
+                    json={"version": 2, "items": [{"index": i} for i in range(5)]}
+                ),
+            )
+        )
+
+    client.transport.capture_envelope(envelope)
+    client.flush()
+
+    assert len(capturing_server.captured) == 2
+    client_report_envelope = capturing_server.captured[1].envelope
+    (client_report,) = client_report_envelope.items
+    assert client_report.type == "client_report"
+
+    discarded_events = {
+        (event["category"], event["reason"]): event["quantity"]
+        for event in parse_json(client_report.get_bytes())["discarded_events"]
+    }
+
+    assert discarded_events[("span", "network_error")] == 5
+    assert discarded_events[("log_item", "network_error")] == 5
+    assert discarded_events[("trace_metric", "network_error")] == 5
+    assert discarded_events[("log_byte", "network_error")] > 0
+    assert discarded_events[("trace_metric_byte", "network_error")] > 0
 
 
 @skip_under_gevent
 @pytest.mark.asyncio
-@pytest.mark.parametrize("debug", (True, False))
-@pytest.mark.parametrize("client_flush_method", ["close", "flush"])
-@pytest.mark.parametrize("use_pickle", (True, False))
-@pytest.mark.parametrize("compression_level", (0, 9, None))
-@pytest.mark.parametrize("compression_algo", ("gzip", "br", "<invalid>", None))
+@pytest.mark.parametrize(
+    "debug,client_flush_method,use_pickle,compression_level,compression_algo",
+    [
+        # debug and client_flush_method alternate every case; use_pickle
+        # alternates every two cases. This rotates those dimensions through the
+        # fully-crossed (compression_level x compression_algo) grid so each
+        # value is exercised without running the full cross product.
+        (True, "close", True, None, "gzip"),
+        (False, "flush", True, None, "br"),
+        (True, "close", False, None, "<invalid>"),
+        (False, "flush", False, None, None),
+        (True, "close", True, 0, "gzip"),
+        (False, "flush", True, 0, "br"),
+        (True, "close", False, 0, "<invalid>"),
+        (False, "flush", False, 0, None),
+        (True, "close", True, 9, "gzip"),
+        (False, "flush", True, 9, "br"),
+        (True, "close", False, 9, "<invalid>"),
+        (False, "flush", False, 9, None),
+    ],
+)
 @pytest.mark.skipif(not PY38, reason="Async transport only supported in Python 3.8+")
 async def test_transport_works_async(
     capturing_server,

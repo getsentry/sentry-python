@@ -4,13 +4,11 @@ import io
 import json
 import os
 import socket
-import warnings
+import threading
 from collections import namedtuple
-from contextlib import contextmanager
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
-from unittest import mock
 from urllib.parse import parse_qs, urlparse
 
 try:
@@ -33,35 +31,23 @@ except ImportError:
 try:
     from werkzeug.wrappers import Request, Response
 except ImportError:
-    Request = None
-    Response = None
+    Request = None  # type: ignore[assignment, misc]
+    Response = None  # type: ignore[assignment, misc]
 
 try:
     from starlette.testclient import TestClient
     # Catch RuntimeError to prevent the following exception in aws_lambda tests.
     # RuntimeError: The starlette.testclient module requires the httpx package to be installed.
 except (ImportError, RuntimeError):
-    TestClient = None
-
-try:
-    import gevent
-except ImportError:
-    gevent = None
-
-try:
-    import eventlet
-except ImportError:
-    eventlet = None
+    TestClient = None  # type: ignore[assignment, misc]
 
 import sentry_sdk
 import sentry_sdk.utils
 from sentry_sdk.envelope import Envelope, parse_json
-from sentry_sdk.integrations import (  # noqa: F401
-    _DEFAULT_INTEGRATIONS,
+from sentry_sdk.integrations import (
     _installed_integrations,
     _processed_integrations,
 )
-from sentry_sdk.profiler import teardown_profiler
 from sentry_sdk.profiler.continuous_profiler import teardown_continuous_profiler
 from sentry_sdk.transport import Transport
 from sentry_sdk.utils import package_version, reraise
@@ -69,28 +55,28 @@ from sentry_sdk.utils import package_version, reraise
 try:
     import openai
 except ImportError:
-    openai = None
+    openai = None  # type: ignore[assignment]
 
 
 try:
     import anthropic
 except ImportError:
-    anthropic = None
+    anthropic = None  # type: ignore[assignment]
 
 
 try:
     import google
 except ImportError:
-    google = None
+    google = None  # type: ignore[assignment]
 
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Dict
 
 from tests import _warning_recorder, _warning_recorder_mgr
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-    from typing import Any, Callable, MutableMapping, Optional
+    from typing import Callable, MutableMapping
 
 try:
     from httpx import (
@@ -105,37 +91,48 @@ try:
         Response as HttpxResponse,
     )
 except ImportError:
-    ASGITransport = None
-    HttpxRequest = None
-    HttpxResponse = None
-    AsyncByteStream = None
-    AsyncClient = None
+    ASGITransport = None  # type: ignore[assignment, misc]
+    HttpxRequest = None  # type: ignore[assignment, misc]
+    HttpxResponse = None  # type: ignore[assignment, misc]
+    AsyncByteStream = None  # type: ignore[assignment, misc]
+    AsyncClient = None  # type: ignore[assignment, misc]
 
 
 try:
     from anyio import EndOfStream, create_memory_object_stream, create_task_group
     from mcp.shared.message import SessionMessage
-    from mcp.types import (
-        JSONRPCMessage,
-        JSONRPCNotification,
-        JSONRPCRequest,
-    )
 
     _MCP_VERSION = package_version("mcp")
     _IS_MCP_V2 = _MCP_VERSION is not None and _MCP_VERSION >= (2, 0, 0)
-except ImportError:
-    create_memory_object_stream = None
-    create_task_group = None
-    EndOfStream = None
 
-    JSONRPCMessage = None
-    JSONRPCNotification = None
-    JSONRPCRequest = None
-    SessionMessage = None
+    if _IS_MCP_V2:
+        from mcp_types import (
+            JSONRPCMessage,
+            JSONRPCNotification,
+            JSONRPCRequest,
+        )
+    else:
+        from mcp.types import (
+            JSONRPCMessage,
+            JSONRPCNotification,
+            JSONRPCRequest,
+        )
+except ImportError:
+    create_memory_object_stream = None  # type: ignore[assignment, misc]
+    create_task_group = None  # type: ignore[assignment]
+    EndOfStream = None  # type: ignore[assignment, misc]
+
+    JSONRPCMessage = None  # type: ignore[assignment, misc]
+    JSONRPCNotification = None  # type: ignore[assignment, misc]
+    JSONRPCRequest = None  # type: ignore[assignment, misc]
+    SessionMessage = None  # type: ignore[assignment, misc]
     _IS_MCP_V2 = False
 
 
 SENTRY_EVENT_SCHEMA = "./checkouts/data-schemas/relay/event.schema.json"
+
+# The suite may itself run under a coding agent. The hint tests turn hints back on.
+os.environ["SENTRY_AGENT_HINTS"] = "0"
 
 if not os.path.isfile(SENTRY_EVENT_SCHEMA):
     SENTRY_EVENT_SCHEMA = None
@@ -263,13 +260,8 @@ def reset_integrations():
     with a clean slate to ensure monkeypatching works well,
     but this also means some other stuff will be monkeypatched twice.
     """
-    global _DEFAULT_INTEGRATIONS, _processed_integrations
-    try:
-        _DEFAULT_INTEGRATIONS.remove(
-            "sentry_sdk.integrations.opentelemetry.integration.OpenTelemetryIntegration"
-        )
-    except ValueError:
-        pass
+    global _processed_integrations
+
     _processed_integrations.clear()
     _installed_integrations.clear()
 
@@ -285,11 +277,73 @@ def uninstall_integration():
     return inner
 
 
+def _install_flush_completion_handshake(client: "sentry_sdk.Client") -> None:
+    """Make batcher.flush() wait for the flusher thread to drain.
+
+    Otherwise, test assertions can run before envelopes are captured.
+    The span batcher flushes pending items asynchronously with the main thread.
+    Flushes triggered by segments finishing are asynchronous, and can collect buckets
+    that would have otherwise been flushed synchronously by `sentry_sdk.flush()`.
+    """
+    batcher = client.span_batcher
+    if batcher is None:
+        return
+
+    orig_flush_raw = batcher._flush
+    orig_flush = batcher.flush
+    lock = threading.Lock()
+    drained_count = 0
+    wake = threading.Event()
+
+    def _flush(*args: "Any", **kwargs: "Any") -> "Any":
+        nonlocal drained_count
+        try:
+            return orig_flush_raw(*args, **kwargs)
+        finally:
+            with lock:
+                drained_count += 1
+            wake.set()
+
+    def flush() -> None:
+        nonlocal drained_count
+        # Re-entrancy guard: if `flush()` is invoked from within a drain (e.g. a
+        # custom transport), waiting on the flusher thread would deadlock, because
+        # the flusher is blocked inside our own handler.
+        if getattr(getattr(batcher, "_active", None), "flag", False):
+            orig_flush()
+            return
+
+        # If the background flusher thread was never started (no spans have
+        # been added), there is no thread to drain and the counter will never
+        # advance. Fall back to the original synchronous flush.
+        if batcher._flusher is None or not batcher._flusher.is_alive():
+            orig_flush()
+            return
+
+        with lock:
+            target = drained_count
+
+        batcher._flush_event.set()
+        while True:
+            with lock:
+                if drained_count > target:
+                    break
+            wake.wait()
+            wake.clear()
+        orig_flush()
+
+    object.__setattr__(batcher, "_flush", _flush)
+    object.__setattr__(batcher, "flush", flush)
+
+
 @pytest.fixture
 def sentry_init(request):
+    client = None
+
     def inner(*a, **kw):
         kw.setdefault("transport", TestTransport())
         client = sentry_sdk.Client(*a, **kw)
+        _install_flush_completion_handshake(client)
         sentry_sdk.get_global_scope().set_client(client)
 
     if request.node.get_closest_marker("forked"):
@@ -304,6 +358,8 @@ def sentry_init(request):
             yield inner
         finally:
             sentry_sdk.get_global_scope().set_client(old_client)
+            if client is not None:
+                client.close()
 
 
 class TestTransport(Transport):
@@ -337,7 +393,7 @@ def capture_events(monkeypatch):
 
         def append_event(envelope):
             for item in envelope:
-                if item.headers.get("type") in ("event", "transaction"):
+                if item.headers.get("type") == "event":
                     events.append(item.payload.json)
             return old_capture_envelope(envelope)
 
@@ -369,7 +425,7 @@ def capture_envelopes(monkeypatch):
 @dataclass
 class UnwrappedItem:
     type: str
-    payload: dict
+    payload: "dict[str, Any]"
 
 
 @pytest.fixture
@@ -425,37 +481,6 @@ def capture_record_lost_event_calls(monkeypatch):
             test_client.transport, "record_lost_event", record_lost_event
         )
         return calls
-
-    return inner
-
-
-@pytest.fixture
-def capture_events_forksafe(monkeypatch, capture_events, request):
-    def inner():
-        capture_events()
-
-        events_r, events_w = os.pipe()
-        events_r = os.fdopen(events_r, "rb", 0)
-        events_w = os.fdopen(events_w, "wb", 0)
-
-        test_client = sentry_sdk.get_client()
-
-        old_capture_envelope = test_client.transport.capture_envelope
-
-        def append(envelope):
-            event = envelope.get_event() or envelope.get_transaction_event()
-            if event is not None:
-                events_w.write(json.dumps(event).encode("utf-8"))
-                events_w.write(b"\n")
-            return old_capture_envelope(envelope)
-
-        def flush(timeout=None, callback=None):
-            events_w.write(b"flush\n")
-
-        monkeypatch.setattr(test_client.transport, "capture_envelope", append)
-        monkeypatch.setattr(test_client, "flush", flush)
-
-        return EventStreamReader(events_r, events_w)
 
     return inner
 
@@ -518,48 +543,9 @@ class EventStreamReader:
         assert self.read_file.readline() == b"flush\n"
 
 
-# scope=session ensures that fixture is run earlier
-@pytest.fixture(
-    scope="session",
-    params=[None, "eventlet", "gevent"],
-    ids=("threads", "eventlet", "greenlet"),
-)
-def maybe_monkeypatched_threading(request):
-    if request.param == "eventlet":
-        if eventlet is None:
-            pytest.skip("no eventlet installed")
-
-        try:
-            eventlet.monkey_patch()
-        except AttributeError as e:
-            if "'thread.RLock' object has no attribute" in str(e):
-                # https://bitbucket.org/pypy/pypy/issues/2962/gevent-cannot-patch-rlock-under-pypy-27-7
-                pytest.skip("https://github.com/eventlet/eventlet/issues/546")
-            else:
-                raise
-    elif request.param == "gevent":
-        if gevent is None:
-            pytest.skip("no gevent installed")
-        try:
-            gevent.monkey.patch_all()
-        except Exception as e:
-            if "_RLock__owner" in str(e):
-                pytest.skip("https://github.com/gevent/gevent/issues/1380")
-            else:
-                raise
-    else:
-        assert request.param is None
-
-    return request.param
-
-
 @pytest.fixture
 def render_span_tree():
-    def inner(spans, root_span=None):
-        streamed_spans = False
-        if root_span is None:
-            streamed_spans = True
-
+    def inner(spans):
         by_parent = {}
         for span in spans:
             if "parent_span_id" not in span:
@@ -569,15 +555,10 @@ def render_span_tree():
             by_parent.setdefault(span["parent_span_id"], []).append(span)
 
         def render_span(span):
-            if streamed_spans:
-                yield "- sentry.op={}: name={}".format(
-                    json.dumps(span["attributes"].get("sentry.op")),
-                    json.dumps(span["name"]),
-                )
-            else:
-                yield "- op={}: description={}".format(
-                    json.dumps(span.get("op")), json.dumps(span.get("description"))
-                )
+            yield "- sentry.op={}: name={}".format(
+                json.dumps(span["attributes"].get("sentry.op")),
+                json.dumps(span["name"]),
+            )
 
             for subspan in by_parent.get(span["span_id"]) or ():
                 for line in render_span(subspan):
@@ -768,25 +749,12 @@ def object_described_by_matcher():
 @pytest.fixture
 def teardown_profiling():
     # Make sure that a previous test didn't leave the profiler running
-    teardown_profiler()
     teardown_continuous_profiler()
 
     yield
 
-    # Make sure that to shut down the profiler after the test
-    teardown_profiler()
+    # Make sure to shut down the profiler after the test
     teardown_continuous_profiler()
-
-
-@pytest.fixture()
-def suppress_deprecation_warnings():
-    """
-    Use this fixture to suppress deprecation warnings in a test.
-    Useful for testing deprecated SDK features.
-    """
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", DeprecationWarning)
-        yield
 
 
 def _make_session_message(jsonrpc_msg):
@@ -857,7 +825,7 @@ def stdio(
         read_stream_writer, read_stream = create_memory_object_stream(0)  # type: ignore
         write_stream, write_stream_reader = create_memory_object_stream(0)  # type: ignore
 
-        result = {}
+        result: "dict[str, Any]" = {}
 
         async def run_server():
             await server.run(
@@ -952,35 +920,6 @@ def json_rpc():
 
 
 @pytest.fixture()
-def select_mcp_transactions():
-    def inner(events):
-        return [
-            event
-            for event in events
-            if event["type"] == "transaction"
-            and event["contexts"]["trace"]["op"] == "mcp.server"
-        ]
-
-    return inner
-
-
-@pytest.fixture()
-def select_transactions_with_mcp_spans():
-    def inner(events, method_name):
-        return [
-            transaction
-            for transaction in events
-            if transaction["type"] == "transaction"
-            and any(
-                span["data"].get("mcp.method.name") == method_name
-                for span in transaction.get("spans", [])
-            )
-        ]
-
-    return inner
-
-
-@pytest.fixture()
 def json_rpc_sse():
     class StreamingASGITransport(ASGITransport):
         """
@@ -1059,7 +998,7 @@ def json_rpc_sse():
             stream = StreamingBodyStream(body_receiver)
             response = HttpxResponse(status_code=200, headers=[], stream=stream)  # type: ignore
 
-            asyncio.create_task(run_app())
+            asyncio.create_task(run_app())  # type: ignore[unused-awaitable]
             return response
 
     def parse_sse_data_package(sse_chunk):
@@ -1212,6 +1151,7 @@ def get_model_response():
             200,
             request=model_request,
             content=response_content,
+            headers={"Content-Type": "application/json"},
         )
 
         return response
@@ -1243,116 +1183,61 @@ def get_rate_limit_model_response():
 
 @pytest.fixture
 def streaming_chat_completions_model_response():
-    return [
-        openai.types.chat.ChatCompletionChunk(
-            id="chatcmpl-test",
-            object="chat.completion.chunk",
-            created=10000000,
-            model="gpt-3.5-turbo",
-            choices=[
-                openai.types.chat.chat_completion_chunk.Choice(
-                    index=0,
-                    delta=openai.types.chat.chat_completion_chunk.ChoiceDelta(
-                        role="assistant"
+    def inner(
+        usage: "openai.types.CompletionUsage",
+        message_contents: "Iterator[str]",
+    ):
+        return [
+            openai.types.chat.ChatCompletionChunk(
+                id="chatcmpl-test",
+                object="chat.completion.chunk",
+                created=10000000,
+                model="gpt-3.5-turbo",
+                choices=[
+                    openai.types.chat.chat_completion_chunk.Choice(
+                        index=0,
+                        delta=openai.types.chat.chat_completion_chunk.ChoiceDelta(
+                            role="assistant"
+                        ),
+                        finish_reason=None,
                     ),
-                    finish_reason=None,
-                ),
-            ],
-        ),
-        openai.types.chat.ChatCompletionChunk(
-            id="chatcmpl-test",
-            object="chat.completion.chunk",
-            created=10000000,
-            model="gpt-3.5-turbo",
-            choices=[
-                openai.types.chat.chat_completion_chunk.Choice(
-                    index=0,
-                    delta=openai.types.chat.chat_completion_chunk.ChoiceDelta(
-                        content="Tes"
-                    ),
-                    finish_reason=None,
-                ),
-            ],
-        ),
-        openai.types.chat.ChatCompletionChunk(
-            id="chatcmpl-test",
-            object="chat.completion.chunk",
-            created=10000000,
-            model="gpt-3.5-turbo",
-            choices=[
-                openai.types.chat.chat_completion_chunk.Choice(
-                    index=0,
-                    delta=openai.types.chat.chat_completion_chunk.ChoiceDelta(
-                        content="t r"
-                    ),
-                    finish_reason=None,
-                ),
-            ],
-        ),
-        openai.types.chat.ChatCompletionChunk(
-            id="chatcmpl-test",
-            object="chat.completion.chunk",
-            created=10000000,
-            model="gpt-3.5-turbo",
-            choices=[
-                openai.types.chat.chat_completion_chunk.Choice(
-                    index=0,
-                    delta=openai.types.chat.chat_completion_chunk.ChoiceDelta(
-                        content="esp"
-                    ),
-                    finish_reason=None,
-                ),
-            ],
-        ),
-        openai.types.chat.ChatCompletionChunk(
-            id="chatcmpl-test",
-            object="chat.completion.chunk",
-            created=10000000,
-            model="gpt-3.5-turbo",
-            choices=[
-                openai.types.chat.chat_completion_chunk.Choice(
-                    index=0,
-                    delta=openai.types.chat.chat_completion_chunk.ChoiceDelta(
-                        content="ons"
-                    ),
-                    finish_reason=None,
-                ),
-            ],
-        ),
-        openai.types.chat.ChatCompletionChunk(
-            id="chatcmpl-test",
-            object="chat.completion.chunk",
-            created=10000000,
-            model="gpt-3.5-turbo",
-            choices=[
-                openai.types.chat.chat_completion_chunk.Choice(
-                    index=0,
-                    delta=openai.types.chat.chat_completion_chunk.ChoiceDelta(
-                        content="e"
-                    ),
-                    finish_reason=None,
-                ),
-            ],
-        ),
-        openai.types.chat.ChatCompletionChunk(
-            id="chatcmpl-test",
-            object="chat.completion.chunk",
-            created=10000000,
-            model="gpt-3.5-turbo",
-            choices=[
-                openai.types.chat.chat_completion_chunk.Choice(
-                    index=0,
-                    delta=openai.types.chat.chat_completion_chunk.ChoiceDelta(),
-                    finish_reason="stop",
-                ),
-            ],
-            usage=openai.types.CompletionUsage(
-                prompt_tokens=10,
-                completion_tokens=20,
-                total_tokens=30,
+                ],
             ),
-        ),
-    ]
+            *[
+                openai.types.chat.ChatCompletionChunk(
+                    id="chatcmpl-test",
+                    object="chat.completion.chunk",
+                    created=10000000,
+                    model="gpt-3.5-turbo",
+                    choices=[
+                        openai.types.chat.chat_completion_chunk.Choice(
+                            index=0,
+                            delta=openai.types.chat.chat_completion_chunk.ChoiceDelta(
+                                content=message_content
+                            ),
+                            finish_reason=None,
+                        ),
+                    ],
+                )
+                for message_content in message_contents
+            ],
+            openai.types.chat.ChatCompletionChunk(
+                id="chatcmpl-test",
+                object="chat.completion.chunk",
+                created=10000000,
+                model="gpt-3.5-turbo",
+                choices=[
+                    openai.types.chat.chat_completion_chunk.Choice(
+                        index=0,
+                        delta=openai.types.chat.chat_completion_chunk.ChoiceDelta(),
+                        finish_reason="stop",
+                    ),
+                ],
+                usage=usage,
+            ),
+        ]
+
+    return inner
 
 
 @pytest.fixture
@@ -1405,42 +1290,38 @@ def openai_embedding_model_response():
 
 @pytest.fixture
 def nonstreaming_responses_model_response():
-    return openai.types.responses.Response(
-        id="resp_123",
-        output=[
-            openai.types.responses.ResponseOutputMessage(
-                id="msg_123",
-                type="message",
-                status="completed",
-                content=[
-                    openai.types.responses.ResponseOutputText(
-                        text="Hello, how can I help you?",
-                        type="output_text",
-                        annotations=[],
-                    )
-                ],
-                role="assistant",
-            )
-        ],
-        parallel_tool_calls=False,
-        tool_choice="none",
-        tools=[],
-        created_at=10000000,
-        model="gpt-4",
-        object="response",
-        usage=openai.types.responses.ResponseUsage(
-            input_tokens=10,
-            input_tokens_details=openai.types.responses.response_usage.InputTokensDetails(
-                cached_tokens=0,
-                cache_write_tokens=0,
-            ),
-            output_tokens=20,
-            output_tokens_details=openai.types.responses.response_usage.OutputTokensDetails(
-                reasoning_tokens=5,
-            ),
-            total_tokens=30,
-        ),
-    )
+    def inner(
+        message_contents: "Iterator[str]",
+        usage: "openai.types.responses.ResponseUsage",
+    ):
+        return openai.types.responses.Response(
+            id="resp_123",
+            output=[
+                openai.types.responses.ResponseOutputMessage(
+                    id="msg_123",
+                    type="message",
+                    status="completed",
+                    content=[
+                        openai.types.responses.ResponseOutputText(
+                            text=message_content,
+                            type="output_text",
+                            annotations=[],
+                        )
+                    ],
+                    role="assistant",
+                )
+                for message_content in message_contents
+            ],
+            parallel_tool_calls=False,
+            tool_choice="none",
+            tools=[],
+            created_at=10000000,
+            model="gpt-4",
+            object="response",
+            usage=usage,
+        )
+
+    return inner
 
 
 @pytest.fixture
@@ -1492,7 +1373,7 @@ def nonstreaming_google_genai_model_response():
 
 
 @pytest.fixture
-def responses_tool_call_model_responses():
+def nonstreaming_responses_tool_call_model_responses():
     def inner(
         tool_name: str,
         arguments: str,
@@ -1550,8 +1431,130 @@ def responses_tool_call_model_responses():
     return inner
 
 
+@pytest.fixture
+def streaming_responses_tool_call_model_responses():
+    def inner(
+        tool_name: str,
+        arguments: str,
+        response_model: str,
+        response_text: str,
+        response_ids: "Iterator[str]",
+        usages: "Iterator[openai.types.responses.ResponseUsage]",
+    ):
+        first_id = next(response_ids)
+        second_id = next(response_ids)
+        first_usage = next(usages)
+        second_usage = next(usages)
+
+        yield [
+            openai.types.responses.ResponseCreatedEvent(
+                response=openai.types.responses.Response(
+                    id=first_id,
+                    output=[
+                        openai.types.responses.ResponseFunctionToolCall(
+                            id="call_123",
+                            call_id="call_123",
+                            name=tool_name,
+                            type="function_call",
+                            arguments=arguments,
+                        )
+                    ],
+                    parallel_tool_calls=False,
+                    tool_choice="none",
+                    tools=[],
+                    created_at=10000000,
+                    model=response_model,
+                    object="response",
+                    usage=first_usage,
+                ),
+                sequence_number=0,
+                type="response.created",
+            ),
+            openai.types.responses.ResponseCompletedEvent(
+                response=openai.types.responses.Response(
+                    id=first_id,
+                    output=[
+                        openai.types.responses.ResponseFunctionToolCall(
+                            id="call_123",
+                            call_id="call_123",
+                            name=tool_name,
+                            type="function_call",
+                            arguments=arguments,
+                        )
+                    ],
+                    parallel_tool_calls=False,
+                    tool_choice="none",
+                    tools=[],
+                    created_at=10000000,
+                    model=response_model,
+                    object="response",
+                    usage=first_usage,
+                ),
+                sequence_number=5,
+                type="response.completed",
+            ),
+        ]
+
+        yield [
+            openai.types.responses.ResponseCreatedEvent(
+                response=openai.types.responses.Response(
+                    id=second_id,
+                    output=[
+                        openai.types.responses.ResponseOutputMessage(
+                            id="msg_final",
+                            type="message",
+                            status="in_progress",
+                            content=[],
+                            role="assistant",
+                        )
+                    ],
+                    parallel_tool_calls=False,
+                    tool_choice="none",
+                    tools=[],
+                    created_at=10000000,
+                    model=response_model,
+                    object="response",
+                    usage=second_usage,
+                ),
+                sequence_number=0,
+                type="response.created",
+            ),
+            openai.types.responses.ResponseCompletedEvent(
+                response=openai.types.responses.Response(
+                    id=second_id,
+                    output=[
+                        openai.types.responses.ResponseOutputMessage(
+                            id="msg_final",
+                            type="message",
+                            status="completed",
+                            content=[
+                                openai.types.responses.ResponseOutputText(
+                                    text=response_text,
+                                    type="output_text",
+                                    annotations=[],
+                                )
+                            ],
+                            role="assistant",
+                        )
+                    ],
+                    parallel_tool_calls=False,
+                    tool_choice="none",
+                    tools=[],
+                    created_at=10000000,
+                    model=response_model,
+                    object="response",
+                    usage=second_usage,
+                ),
+                sequence_number=7,
+                type="response.completed",
+            ),
+        ]
+
+    return inner
+
+
 class MockServerRequestHandler(BaseHTTPRequestHandler):
-    def do_GET(self):  # noqa: N802
+    def do_GET(self):
         # Process an HTTP GET request and return a response.
         # If the path ends with /status/<number>, return status code <number>.
         # Otherwise return a 200 response.
@@ -1601,25 +1604,7 @@ def werkzeug_set_cookie(client, servername, key, value):
         client.set_cookie(key, value)
 
 
-@contextmanager
-def patch_start_tracing_child(
-    fake_transaction_is_none: bool = False,
-) -> "Iterator[Optional[mock.MagicMock]]":
-    if not fake_transaction_is_none:
-        fake_transaction = mock.MagicMock()
-        fake_start_child = mock.MagicMock()
-        fake_transaction.start_child = fake_start_child
-    else:
-        fake_transaction = None
-        fake_start_child = None
-
-    with mock.patch(
-        "sentry_sdk.tracing_utils.get_current_span", return_value=fake_transaction
-    ):
-        yield fake_start_child
-
-
-class ApproxDict(dict):
+class ApproxDict(Dict[Any, Any]):
     def __eq__(self, other):
         # For an ApproxDict to equal another dict, the other dict just needs to contain
         # all the keys from the ApproxDict with the same values.

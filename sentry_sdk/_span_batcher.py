@@ -9,7 +9,11 @@ from typing import TYPE_CHECKING
 
 from sentry_sdk._batcher import Batcher
 from sentry_sdk.envelope import Envelope, Item, PayloadRef
-from sentry_sdk.utils import format_timestamp, serialize_attribute
+from sentry_sdk.utils import (
+    capture_internal_exceptions,
+    format_timestamp,
+    serialize_attribute,
+)
 
 if TYPE_CHECKING:
     from typing import Any, Callable, Optional
@@ -91,14 +95,19 @@ class SpanBatcher(Batcher["SpanJSON"]):
             self._flush_event.wait(timeout=self.FLUSH_WAIT_TIME + jitter)
             self._flush_event.clear()
 
-            self._flush(only_pending=True)
+            # A failure in one flush must not kill the flusher thread, or the
+            # span buffer would keep filling with nothing draining it and every
+            # later span would be dropped for the rest of the process lifetime.
+            # Swallow and log the error instead so the loop keeps running.
+            with capture_internal_exceptions():
+                self._flush(only_pending=True)
 
-            if (
-                time.monotonic() - self._last_full_flush
-                >= self.FLUSH_WAIT_TIME + jitter
-            ):
-                self._flush()
-                self._last_full_flush = time.monotonic()
+                if (
+                    time.monotonic() - self._last_full_flush
+                    >= self.FLUSH_WAIT_TIME + jitter
+                ):
+                    self._flush()
+                    self._last_full_flush = time.monotonic()
 
     def add(self, span: "SpanJSON") -> None:
         # Bail out if the current thread is already executing batcher code.
@@ -129,7 +138,8 @@ class SpanBatcher(Batcher["SpanJSON"]):
                 self._running_size[span["trace_id"]] += self._estimate_size(span)
 
                 if (
-                    size + 1 >= self.MAX_BEFORE_FLUSH
+                    span["is_segment"] is True
+                    or size + 1 >= self.MAX_BEFORE_FLUSH
                     or self._running_size[span["trace_id"]]
                     >= self.MAX_BYTES_BEFORE_FLUSH
                 ):
@@ -149,7 +159,12 @@ class SpanBatcher(Batcher["SpanJSON"]):
         # 210 is the rough size of the payload without attributes, and then we
         # estimate the attributes separately.
         estimate = 210
-        for value in (item.get("attributes") or {}).values():
+        attribute_values = list((item.get("attributes") or {}).values())
+        for link in item.get("links") or ():
+            estimate += 100
+            attribute_values.extend((link.get("attributes") or {}).values())
+
+        for value in attribute_values:
             estimate += 50
 
             if isinstance(value, str):
@@ -169,6 +184,22 @@ class SpanBatcher(Batcher["SpanJSON"]):
             }
         else:
             del res["attributes"]
+
+        if item.get("links"):
+            res["links"] = []
+            for link in item["links"]:
+                if "attributes" in link:
+                    res["links"].append(  # type: ignore[attr-defined]
+                        {
+                            **link,
+                            "attributes": {
+                                k: serialize_attribute(v)
+                                for (k, v) in link["attributes"].items()
+                            },
+                        }
+                    )
+                else:
+                    res["links"].append(link)  # type: ignore[attr-defined]
 
         return res
 

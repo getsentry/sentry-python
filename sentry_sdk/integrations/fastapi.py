@@ -1,15 +1,18 @@
 import sys
 from copy import deepcopy
-from functools import wraps
 from typing import TYPE_CHECKING
 
 import sentry_sdk
 from sentry_sdk.consts import SPANDATA
-from sentry_sdk.integrations import DidNotEnable
-from sentry_sdk.traces import StreamedSpan, get_current_span
-from sentry_sdk.tracing import SOURCE_FOR_STYLE, TransactionSource
-from sentry_sdk.tracing_utils import has_span_streaming_enabled
-from sentry_sdk.utils import transaction_from_function
+from sentry_sdk.integrations import DidNotEnable, _check_minimum_version
+from sentry_sdk.traces import (
+    SegmentNameSource,
+    Span,
+    get_current_span,
+)
+from sentry_sdk.utils import (
+    parse_version,
+)
 
 if TYPE_CHECKING:
     from typing import Any, Awaitable, Callable, Dict
@@ -21,14 +24,16 @@ try:
         StarletteIntegration,
         StarletteRequestExtractor,
         _get_cached_request_body_attribute,
+        _wrap_sync_handler,
     )
 except DidNotEnable:
-    raise DidNotEnable("Starlette is not installed")
+    raise DidNotEnable("Starlette is not installed or incompatible")
 
 try:
     import fastapi  # type: ignore
+    from fastapi import __version__ as FASTAPI_VERSION
 except ImportError:
-    raise DidNotEnable("FastAPI is not installed")
+    raise DidNotEnable("FastAPI is not installed or incompatible")
 
 
 _DEFAULT_TRANSACTION_NAME = "generic FastAPI request"
@@ -46,46 +51,10 @@ class FastApiIntegration(StarletteIntegration):
 
     @staticmethod
     def setup_once() -> None:
+        version = parse_version(FASTAPI_VERSION)
+        _check_minimum_version(FastApiIntegration, version)
+
         patch_get_request_handler()
-
-
-def _set_transaction_name_and_source(
-    scope: "sentry_sdk.Scope", transaction_style: str, request: "Any"
-) -> None:
-    name = ""
-
-    if transaction_style == "endpoint":
-        endpoint = request.scope.get("endpoint")
-        if endpoint:
-            name = transaction_from_function(endpoint) or ""
-
-    elif transaction_style == "url":
-        route = request.scope.get("route")
-
-        if route:
-            # FastAPI >= 0.137 stores the prefix-resolved path on an
-            # effective_route_context in scope["fastapi"], while
-            # scope["route"].path holds the unprefixed original.
-            # Prefer the effective context path when available.
-            effective_route_context = request.scope.get("fastapi", {}).get(
-                "effective_route_context"
-            )
-            context_path = getattr(effective_route_context, "path", None)
-
-            if context_path:
-                name = context_path
-            else:
-                path = getattr(route, "path", None)
-                if path is not None:
-                    name = path
-
-    if not name:
-        name = _DEFAULT_TRANSACTION_NAME
-        source = TransactionSource.ROUTE
-    else:
-        source = SOURCE_FOR_STYLE[transaction_style]
-
-    scope.set_transaction_name(name, source=source)
 
 
 async def _wrap_async_handler(
@@ -103,12 +72,36 @@ async def _wrap_async_handler(
 
     request = args[0]
 
-    _set_transaction_name_and_source(
-        sentry_sdk.get_current_scope(), integration.transaction_style, request
+    route = request.scope.get("route")
+
+    route_path = None
+    if route:
+        # FastAPI >= 0.137 stores the prefix-resolved path on an
+        # effective_route_context in scope["fastapi"], while
+        # scope["route"].path holds the unprefixed original.
+        # Prefer the effective context path when available.
+        effective_route_context = request.scope.get("fastapi", {}).get(
+            "effective_route_context"
+        )
+        context_path = getattr(effective_route_context, "path", None)
+
+        if context_path:
+            route_path = context_path
+        else:
+            path = getattr(route, "path", None)
+            if path is not None:
+                route_path = path
+
+    server_span = sentry_sdk.get_current_scope()._server_segment_span
+    if server_span is not None and route_path is not None:
+        server_span.set_attribute(SPANDATA.HTTP_ROUTE, route_path)
+
+    sentry_sdk.get_current_scope().set_transaction_name(
+        route_path if route_path is not None else _DEFAULT_TRANSACTION_NAME,
+        source=SegmentNameSource.ROUTE,
     )
     sentry_scope = sentry_sdk.get_isolation_scope()
     extractor = StarletteRequestExtractor(request)
-    info = await extractor.extract_request_info()
 
     def _make_request_event_processor(
         req: "Any", integration: "Any"
@@ -116,11 +109,19 @@ async def _wrap_async_handler(
         def event_processor(event: "Event", hint: "Dict[str, Any]") -> "Event":
             # Extract information from request
             request_info = event.get("request", {})
+
+            info = extractor.extract_request_info()
             if info:
                 if "cookies" in info:
                     request_info["cookies"] = info["cookies"]
                 if "data" in info:
-                    request_info["data"] = info["data"]
+                    attach_request_data = (
+                        "incoming_request"
+                        in client.options["data_collection"]["http_bodies"]
+                    )
+
+                    if attach_request_data:
+                        request_info["data"] = info["data"]
             event["request"] = deepcopy(request_info)
 
             return event
@@ -137,15 +138,20 @@ async def _wrap_async_handler(
     finally:
         current_span = get_current_span()
 
-        if type(current_span) is StreamedSpan:
-            request_body = _get_cached_request_body_attribute(
-                client=client, request=request
+        if type(current_span) is Span:
+            attach_request_data = (
+                "incoming_request" in client.options["data_collection"]["http_bodies"]
             )
-            if request_body:
-                current_span._segment.set_attribute(
-                    SPANDATA.HTTP_REQUEST_BODY_DATA,
-                    request_body,
+
+            if attach_request_data:
+                request_body = _get_cached_request_body_attribute(
+                    client=client, request=request
                 )
+                if request_body:
+                    current_span._segment.set_attribute(
+                        SPANDATA.HTTP_REQUEST_BODY_DATA,
+                        request_body,
+                    )
 
 
 def patch_get_request_handler() -> None:
@@ -157,38 +163,8 @@ def patch_get_request_handler() -> None:
             dependant
             and dependant.call is not None
             and not iscoroutinefunction(dependant.call)
-            # FastAPI >= 0.137 calls get_request_handler() on every request
-            # (router-tree traversal) rather than once at registration. Guard
-            # against accumulating _sentry_call wrappers on the shared
-            # dependant object, which would cause a RecursionError after ~987
-            # requests as the call chain grows past Python's recursion limit.
-            and not getattr(dependant.call, "_sentry_is_patched", False)
         ):
-            old_call = dependant.call
-
-            @wraps(old_call)
-            def _sentry_call(*args: "Any", **kwargs: "Any") -> "Any":
-                current_scope = sentry_sdk.get_current_scope()
-
-                client = sentry_sdk.get_client()
-                if has_span_streaming_enabled(client.options):
-                    current_span = current_scope.streamed_span
-
-                    if type(current_span) is StreamedSpan:
-                        segment = current_span._segment
-                        segment._update_active_thread()
-
-                elif current_scope.transaction is not None:
-                    current_scope.transaction.update_active_thread()
-
-                sentry_scope = sentry_sdk.get_isolation_scope()
-                if sentry_scope.profile is not None:
-                    sentry_scope.profile.update_active_thread_id()
-
-                return old_call(*args, **kwargs)
-
-            _sentry_call._sentry_is_patched = True  # type: ignore[attr-defined]
-            dependant.call = _sentry_call
+            dependant.call = _wrap_sync_handler(dependant.call)
 
         old_app = old_get_request_handler(*args, **kwargs)
 

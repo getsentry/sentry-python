@@ -1,4 +1,3 @@
-import sys
 from unittest import mock
 
 import pytest
@@ -13,10 +12,12 @@ PORT = create_mock_http_server()
 
 
 def test_crumb_capture(sentry_init, capture_events):
-    sentry_init(integrations=[StdlibIntegration()], send_default_pii=True)
+    sentry_init(
+        integrations=[StdlibIntegration()],
+    )
     events = capture_events()
 
-    url = f"http://localhost:{PORT}/hello-world"  # noqa:E231
+    url = f"http://localhost:{PORT}/hello-world"
     response = requests.get(url)
     capture_message("Testing!")
 
@@ -24,22 +25,16 @@ def test_crumb_capture(sentry_init, capture_events):
     (crumb,) = event["breadcrumbs"]["values"]
     assert crumb["type"] == "http"
     assert crumb["category"] == "httplib"
+
     assert crumb["data"] == ApproxDict(
         {
-            "url": url,
-            SPANDATA.HTTP_METHOD: "GET",
-            SPANDATA.HTTP_FRAGMENT: "",
-            SPANDATA.HTTP_QUERY: "",
+            SPANDATA.URL_FULL: url,
+            SPANDATA.HTTP_REQUEST_METHOD: "GET",
             SPANDATA.HTTP_STATUS_CODE: response.status_code,
-            "reason": response.reason,
         }
     )
 
 
-@pytest.mark.skipif(
-    sys.version_info < (3, 7),
-    reason="The response status is not set on the span early enough in 3.6",
-)
 @pytest.mark.parametrize(
     "status_code,level",
     [
@@ -51,11 +46,13 @@ def test_crumb_capture(sentry_init, capture_events):
     ],
 )
 def test_crumb_capture_client_error(sentry_init, capture_events, status_code, level):
-    sentry_init(integrations=[StdlibIntegration()], send_default_pii=True)
+    sentry_init(
+        integrations=[StdlibIntegration()],
+    )
 
     events = capture_events()
 
-    url = f"http://localhost:{PORT}/status/{status_code}"  # noqa:E231
+    url = f"http://localhost:{PORT}/status/{status_code}"
     response = requests.get(url)
 
     assert response.status_code == status_code
@@ -74,23 +71,22 @@ def test_crumb_capture_client_error(sentry_init, capture_events, status_code, le
 
     assert crumb["data"] == ApproxDict(
         {
-            "url": url,
-            SPANDATA.HTTP_METHOD: "GET",
-            SPANDATA.HTTP_FRAGMENT: "",
-            SPANDATA.HTTP_QUERY: "",
+            SPANDATA.URL_FULL: url,
+            SPANDATA.HTTP_REQUEST_METHOD: "GET",
             SPANDATA.HTTP_STATUS_CODE: response.status_code,
-            "reason": response.reason,
         }
     )
 
 
 @pytest.mark.tests_internal_exceptions
 def test_omit_url_data_if_parsing_fails(sentry_init, capture_events):
-    sentry_init(integrations=[StdlibIntegration()])
+    sentry_init(
+        integrations=[StdlibIntegration()],
+    )
 
     events = capture_events()
 
-    url = f"http://localhost:{PORT}/ok"  # noqa:E231
+    url = f"http://localhost:{PORT}/ok"
 
     with mock.patch(
         "sentry_sdk.integrations.stdlib.parse_url",
@@ -103,12 +99,11 @@ def test_omit_url_data_if_parsing_fails(sentry_init, capture_events):
     (event,) = events
     assert event["breadcrumbs"]["values"][0]["data"] == ApproxDict(
         {
-            SPANDATA.HTTP_METHOD: "GET",
+            SPANDATA.HTTP_REQUEST_METHOD: "GET",
             SPANDATA.HTTP_STATUS_CODE: response.status_code,
-            "reason": response.reason,
             # no url related data
         }
     )
-    assert "url" not in event["breadcrumbs"]["values"][0]["data"]
-    assert SPANDATA.HTTP_FRAGMENT not in event["breadcrumbs"]["values"][0]["data"]
-    assert SPANDATA.HTTP_QUERY not in event["breadcrumbs"]["values"][0]["data"]
+    assert SPANDATA.URL_FULL not in event["breadcrumbs"]["values"][0]["data"]
+    assert SPANDATA.URL_FRAGMENT not in event["breadcrumbs"]["values"][0]["data"]
+    assert SPANDATA.URL_QUERY not in event["breadcrumbs"]["values"][0]["data"]
