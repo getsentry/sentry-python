@@ -18,8 +18,11 @@ def _capture_metric(
 ) -> None:
     scope = sentry_sdk.get_current_scope()
     batcher = scope.get_client().metrics_batcher
-    if isinstance(batcher, LockFreeMetricsBatcher) and not batcher.admit(name):
-        return
+    admission = None
+    if isinstance(batcher, LockFreeMetricsBatcher):
+        keep, admission = batcher.admit(name)
+        if not keep:
+            return
 
     attrs: "Attributes" = {}
 
@@ -38,7 +41,7 @@ def _capture_metric(
         "attributes": attrs,
     }
 
-    scope._capture_metric(metric)
+    scope._capture_metric(metric, admission)
 
 
 def count(
