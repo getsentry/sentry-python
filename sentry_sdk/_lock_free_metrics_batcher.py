@@ -79,9 +79,6 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
     ) -> None:
         super().__init__(capture_func, record_lost_func)
 
-        # The limit is split between the two windows, so that a name never goes
-        # over it in total. Metrics in sampled spans get the extra slot of an odd
-        # limit.
         limits = {
             name: int(rate * self.FLUSH_WAIT_TIME)
             for name, rate in window_sampling.items()
