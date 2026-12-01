@@ -120,7 +120,7 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
         self._trace_connected_window = _Window(
             self._trace_connected_limits, self._trace_connected_default_limit
         )
-        self._retired: "deque[_Window]" = deque()
+        self._retired: "deque[_Window]" = deque(maxlen=20)
         # Holds the claim of the one thread that gets to start the flusher.
         self._flusher_claim: "dict[str, object]" = {}
 
@@ -131,7 +131,7 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
         self._trace_connected_window = _Window(
             self._trace_connected_limits, self._trace_connected_default_limit
         )
-        self._retired = deque()
+        self._retired = deque(maxlen=20)
         self._flusher_claim = {}
 
     def _ensure_thread(self) -> bool:
