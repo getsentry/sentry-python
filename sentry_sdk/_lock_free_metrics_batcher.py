@@ -46,9 +46,10 @@ class _Window:
     Only the thread with the given identifier should change its local state.
     """
 
-    __slots__ = ("start", "threads", "retire_claims", "number_kept")
+    __slots__ = ("limits", "start", "threads", "retire_claims", "number_kept")
 
-    def __init__(self) -> None:
+    def __init__(self, limits: "dict[str, int]") -> None:
+        self.limits = limits
         self.start = time.monotonic()
         self.threads: "defaultdict[int, _ThreadState]" = defaultdict(_ThreadState)
         self.retire_claims: "list[object]" = []
@@ -57,6 +58,7 @@ class _Window:
 
 class _Admitted(threading.local):
     window: "Optional[_Window]" = None
+    with_sampled_span = False
 
 
 class LockFreeMetricsBatcher(Batcher["Metric"]):
@@ -77,13 +79,21 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
     ) -> None:
         super().__init__(capture_func, record_lost_func)
 
-        self._limits = {
+        # The limit is split between the two windows, so that a name never goes
+        # over it in total. Metrics in sampled spans get the extra slot of an odd
+        # limit.
+        limits = {
             name: int(rate * self.FLUSH_WAIT_TIME)
             for name, rate in window_sampling.items()
         }
+        self._limits = {name: limit // 2 for name, limit in limits.items()}
+        self._trace_connected_limits = {
+            name: (limit + 1) // 2 for name, limit in limits.items()
+        }
 
         self._queue: "deque[Metric]" = deque()
-        self._window = _Window()
+        self._window = _Window(self._limits)
+        self._trace_connected_window = _Window(self._trace_connected_limits)
         self._admitted = _Admitted()
         self._retired: "deque[_Window]" = deque()
         # Holds the claim of the one thread that gets to start the flusher.
@@ -92,7 +102,8 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
     def _reset_thread_state(self) -> None:
         super()._reset_thread_state()
         self._queue = deque()
-        self._window = _Window()
+        self._window = _Window(self._limits)
+        self._trace_connected_window = _Window(self._trace_connected_limits)
         self._admitted = _Admitted()
         self._retired = deque()
         self._flusher_claim = {}
@@ -138,8 +149,7 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
             if not self._ensure_thread():
                 return None
 
-            limit = self._limits.get(item["name"])
-            if limit is None:
+            if item["name"] not in self._limits:
                 if len(self._queue) >= self.MAX_UNSAMPLED_BEFORE_DROP:
                     self._record_lost(item)
                     return None
@@ -158,6 +168,7 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
             if window is None:
                 return
 
+            limit = window.limits[item["name"]]
             reservoir = window.threads[threading.get_ident()].reservoirs[item["name"]]
             if (
                 len(reservoir.kept) < limit
@@ -170,20 +181,21 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
                 reservoir.index = None
 
             if time.monotonic() - window.start >= self.FLUSH_WAIT_TIME:
-                self._retire_window(window)
+                self._retire_window(window, self._admitted.with_sampled_span)
         finally:
             self._active.flag = False
 
-    def admit(self, name: str) -> bool:
+    def admit(self, name: str, with_sampled_span: bool = False) -> bool:
         """
         Count a captured metric and decide whether window sampling keeps it.
         """
-        limit = self._limits.get(name)
-        if limit is None:
+        if name not in self._limits:
             return True
 
-        window = self._window
+        window = self._trace_connected_window if with_sampled_span else self._window
         self._admitted.window = window
+        self._admitted.with_sampled_span = with_sampled_span
+        limit = window.limits[name]
         reservoir = window.threads[threading.get_ident()].reservoirs[name]
         reservoir.seen += 1
         if (
@@ -199,20 +211,24 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
         reservoir.index = index
         return True
 
-    def _retire_window(self, window: "_Window") -> None:
+    def _retire_window(self, window: "_Window", with_sampled_span: bool) -> None:
         claim = object()
         window.retire_claims.append(claim)
         if window.retire_claims[0] is not claim:
             return
 
-        self._window = _Window()
+        if with_sampled_span:
+            self._trace_connected_window = _Window(self._trace_connected_limits)
+        else:
+            self._window = _Window(self._limits)
         self._retired.append(window)
 
     def flush(self) -> None:
-        self._retire_window(self._window)
+        self._retire_window(self._window, with_sampled_span=False)
+        self._retire_window(self._trace_connected_window, with_sampled_span=True)
         super().flush()
 
-    def _flush(self) -> "Optional[Envelope]":
+    def _flush(self) -> None:
         queue = self._queue
         items: "list[Metric]" = []
         # Only take what's queued now. Producers can keep enqueuing (no locks).
@@ -222,12 +238,18 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
             except IndexError:
                 break
 
+        self._send(items)
+
         sampled_out = 0
 
         now = time.monotonic()
         window = self._window
         if now - window.start >= self.FLUSH_WAIT_TIME:
-            self._retire_window(window)
+            self._retire_window(window, with_sampled_span=False)
+
+        window = self._trace_connected_window
+        if now - window.start >= self.FLUSH_WAIT_TIME:
+            self._retire_window(window, with_sampled_span=True)
 
         for window in self._retired.copy():
             if (
@@ -239,7 +261,10 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
                 window = self._retired.popleft()
             except IndexError:
                 break
-            sampled_out += self._harvest(window, items)
+
+            window_items: "list[Metric]" = []
+            sampled_out += self._harvest(window, window_items)
+            self._send(window_items)
 
         if sampled_out:
             self._record_lost_func(
@@ -248,15 +273,15 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
                 quantity=sampled_out,
             )
 
+    def _send(self, items: "list[Metric]") -> None:
         if not items:
-            return None
+            return
 
         envelope = Envelope(
             headers={"sent_at": format_timestamp(datetime.now(timezone.utc))}
         )
         envelope.add_item(self._to_envelope_item(items))
         self._capture_func(envelope)
-        return envelope
 
     def _harvest(self, window: "_Window", items: "list[Metric]") -> int:
         by_name: "dict[str, list[_Reservoir]]" = {}
@@ -267,7 +292,7 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
 
         sampled_out = 0
         for name, reservoirs in by_name.items():
-            limit = self._limits[name]
+            limit = window.limits[name]
             bounds = list(
                 itertools.accumulate(reservoir.seen for reservoir in reservoirs)
             )
