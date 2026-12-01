@@ -2,7 +2,7 @@
 <html lang="en" data-accent-color="violet" data-content_root="../../">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0"><title>sentry_sdk.client - sentry-python 3.1.0b1 documentation</title><link rel="index" title="Index" href="../../genindex.html" /><link rel="search" title="Search" href="../../search.html" /><script>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"><title>sentry_sdk.client - sentry-python 3.1.0b2 documentation</title><link rel="index" title="Index" href="../../genindex.html" /><link rel="search" title="Search" href="../../search.html" /><script>
     function setColorMode(t){let e=document.documentElement;e.setAttribute("data-color-mode",t);let a=window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches,s=t;"auto"===t&&(s=a?"dark":"light"),"light"===s?(e.classList.remove("dark"),e.classList.add("light")):(e.classList.remove("light"),e.classList.add("dark"))}
     setColorMode(localStorage._theme||"auto");
   </script><link rel="stylesheet" type="text/css" href="../../_static/pygments.css?v=e1a1ceaf" />
@@ -241,7 +241,7 @@ data-aria-dark="Switch to auto color mode">
 </span><span data-line="131">    <span class="n">rv</span><span class="p">[</span><span class="s2">"data_collection"</span><span class="p">]</span> <span class="o">=</span> <span class="n">_resolve_data_collection</span><span class="p">(</span><span class="n">rv</span><span class="p">)</span>
 </span><span data-line="132">
 </span><span data-line="133">    <span class="n">window_sampling</span> <span class="o">=</span> <span class="n">rv</span><span class="p">[</span><span class="s2">"_experiments"</span><span class="p">]</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"metrics_target_per_second"</span><span class="p">)</span>
-</span><span data-line="134">    <span class="k">if</span> <span class="n">window_sampling</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+</span><span data-line="134">    <span class="k">if</span> <span class="n">window_sampling</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">window_sampling</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">True</span><span class="p">:</span>
 </span><span data-line="135">        <span class="n">valid_rates</span> <span class="o">=</span> <span class="p">{}</span>
 </span><span data-line="136">        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">window_sampling</span><span class="p">,</span> <span class="nb">dict</span><span class="p">):</span>
 </span><span data-line="137">            <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">rate</span> <span class="ow">in</span> <span class="n">window_sampling</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
@@ -258,10 +258,10 @@ data-aria-dark="Switch to auto color mode">
 </span><span data-line="148">                    <span class="p">)</span>
 </span><span data-line="149">                    <span class="k">continue</span>
 </span><span data-line="150">
-</span><span data-line="151">                <span class="n">clamped</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="nb">max</span><span class="p">(</span><span class="n">rate</span><span class="p">,</span> <span class="mf">0.2</span><span class="p">),</span> <span class="mi">1000</span><span class="p">)</span>
+</span><span data-line="151">                <span class="n">clamped</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="nb">max</span><span class="p">(</span><span class="n">rate</span><span class="p">,</span> <span class="mf">0.4</span><span class="p">),</span> <span class="mi">1000</span><span class="p">)</span>
 </span><span data-line="152">                <span class="k">if</span> <span class="n">clamped</span> <span class="o">!=</span> <span class="n">rate</span><span class="p">:</span>
 </span><span data-line="153">                    <span class="n">logger</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span>
-</span><span data-line="154">                        <span class="s2">"[Metrics] metrics_target_per_second for </span><span class="si">%s</span><span class="s2"> must be between 0.2 and 1000. Got </span><span class="si">%s</span><span class="s2">, using </span><span class="si">%s</span><span class="s2">."</span><span class="p">,</span>
+</span><span data-line="154">                        <span class="s2">"[Metrics] metrics_target_per_second for </span><span class="si">%s</span><span class="s2"> must be between 0.4 and 1000. Got </span><span class="si">%s</span><span class="s2">, using </span><span class="si">%s</span><span class="s2">."</span><span class="p">,</span>
 </span><span data-line="155">                        <span class="n">name</span><span class="p">,</span>
 </span><span data-line="156">                        <span class="n">rate</span><span class="p">,</span>
 </span><span data-line="157">                        <span class="n">clamped</span><span class="p">,</span>
@@ -269,7 +269,7 @@ data-aria-dark="Switch to auto color mode">
 </span><span data-line="159">                <span class="n">valid_rates</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="n">clamped</span>
 </span><span data-line="160">        <span class="k">else</span><span class="p">:</span>
 </span><span data-line="161">            <span class="n">logger</span><span class="o">.</span><span class="n">warning</span><span class="p">(</span>
-</span><span data-line="162">                <span class="s2">"[Metrics] metrics_target_per_second must map metric names to metrics per second. Got </span><span class="si">%s</span><span class="s2">, not sampling."</span><span class="p">,</span>
+</span><span data-line="162">                <span class="s2">"[Metrics] metrics_target_per_second must be True or map metric names to metrics per second. Got </span><span class="si">%s</span><span class="s2">, not sampling."</span><span class="p">,</span>
 </span><span data-line="163">                <span class="n">window_sampling</span><span class="p">,</span>
 </span><span data-line="164">            <span class="p">)</span>
 </span><span data-line="165">        <span class="n">rv</span><span class="p">[</span><span class="s2">"_experiments"</span><span class="p">]</span> <span class="o">=</span> <span class="p">{</span>
@@ -1311,7 +1311,7 @@ data-aria-dark="Switch to auto color mode">
     </div>
   </div>
 </footer>
-      <script src="../../_static/documentation_options.js?v=d42ade26"></script>
+      <script src="../../_static/documentation_options.js?v=e3d2544c"></script>
       <script src="../../_static/doctools.js?v=fd6eb6e6"></script>
       <script src="../../_static/sphinx_highlight.js?v=6ffebe34"></script>
       <script src="../../_static/shibuya.js?v=50760d75"></script></body>
