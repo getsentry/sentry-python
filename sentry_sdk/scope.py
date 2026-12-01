@@ -63,7 +63,6 @@ if TYPE_CHECKING:
     )
 
     import sentry_sdk
-    from sentry_sdk._lock_free_metrics_batcher import _Admission
     from sentry_sdk._types import (
         Attributes,
         AttributeValue,
@@ -1148,9 +1147,7 @@ class Scope:
 
         client._capture_log(log, scope=merged_scope)
 
-    def _capture_metric(
-        self, metric: "Optional[Metric]", admission: "Optional[_Admission]" = None
-    ) -> None:
+    def _capture_metric(self, metric: "Optional[Metric]") -> None:
         if metric is None:
             return
 
@@ -1164,7 +1161,7 @@ class Scope:
                 f"[Sentry Metrics] [{metric.get('type')}] {metric.get('name')}: {metric.get('value')}"
             )
 
-        client._capture_metric(metric, scope=merged_scope, admission=admission)
+        client._capture_metric(metric, scope=merged_scope)
 
     def _capture_span(self, span: "Optional[Span]") -> None:
         if span is None:
