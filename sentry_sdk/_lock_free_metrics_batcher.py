@@ -88,7 +88,7 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
 
         self._queue: "deque[Metric]" = deque()
         self._window = _Window()
-        self._retired: "deque[_Window]" = deque()
+        self._retired: "deque[_Window]" = deque(maxlen=20)
         # Holds the claim of the one thread that gets to start the flusher.
         self._flusher_claim: "dict[str, object]" = {}
 
@@ -96,7 +96,7 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
         super()._reset_thread_state()
         self._queue = deque()
         self._window = _Window()
-        self._retired = deque()
+        self._retired = deque(maxlen=20)
         self._flusher_claim = {}
 
     def _ensure_thread(self) -> bool:
