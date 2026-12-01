@@ -54,6 +54,7 @@ from sentry_sdk.utils import (
 if TYPE_CHECKING:
     from typing import Any, Callable, Optional, Sequence, Type, TypeVar, Union
 
+    from sentry_sdk._lock_free_metrics_batcher import _Admission
     from sentry_sdk._log_batcher import LogBatcher
     from sentry_sdk._metrics_batcher import MetricsBatcher
     from sentry_sdk._types import (
@@ -231,7 +232,12 @@ class BaseClient:
     def _capture_log(self, log: "Log", scope: "Scope") -> None:
         pass
 
-    def _capture_metric(self, metric: "Metric", scope: "Scope") -> None:
+    def _capture_metric(
+        self,
+        metric: "Metric",
+        scope: "Scope",
+        admission: "Optional[_Admission]" = None,
+    ) -> None:
         pass
 
     def _capture_span(self, span: "Span", scope: "Scope") -> None:
@@ -849,6 +855,7 @@ class _Client(BaseClient):
         telemetry: "Optional[Union[Log, Metric, Span]]",
         ty: str,
         scope: "Scope",
+        admission: "Optional[_Admission]" = None,
     ) -> None:
         """
         Capture attributes-based telemetry (logs, metrics, streamed spans).
@@ -936,14 +943,24 @@ class _Client(BaseClient):
             serialized["_segment_span"] = telemetry._segment  # type: ignore
             batcher = self.span_batcher
 
-        if batcher is not None:
+        if batcher is None:
+            return
+
+        if admission is None:
             batcher.add(serialized)  # type: ignore
+        else:
+            batcher.add(serialized, admission)  # type: ignore
 
     def _capture_log(self, log: "Optional[Log]", scope: "Scope") -> None:
         self._capture_telemetry(log, "log", scope)
 
-    def _capture_metric(self, metric: "Optional[Metric]", scope: "Scope") -> None:
-        self._capture_telemetry(metric, "metric", scope)
+    def _capture_metric(
+        self,
+        metric: "Optional[Metric]",
+        scope: "Scope",
+        admission: "Optional[_Admission]" = None,
+    ) -> None:
+        self._capture_telemetry(metric, "metric", scope, admission)
 
     def _capture_span(self, span: "Optional[Span]", scope: "Scope") -> None:
         self._capture_telemetry(span, "span", scope)
