@@ -74,7 +74,9 @@ if TYPE_CHECKING:
             "transport_num_pools": Optional[int],
             "transport_http2": Optional[bool],
             "transport_async": Optional[bool],
-            "metrics_target_per_second": Optional[Dict[str, float]],
+            "metrics_target_per_second": Optional[
+                Union[Literal[True], Dict[str, float]]
+            ],
         },
         total=False,
     )
