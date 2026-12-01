@@ -22,11 +22,13 @@ if TYPE_CHECKING:
 
 
 class _Reservoir:
-    __slots__ = ("kept", "seen")
+    __slots__ = ("kept", "seen", "index")
 
     def __init__(self) -> None:
         self.kept: "list[Metric]" = []
         self.seen = 0
+        # The slot admit picked for the metric currently on its way to add.
+        self.index: "Optional[int]" = None
 
 
 class _ThreadState:
@@ -53,14 +55,8 @@ class _Window:
         self.number_kept = 0
 
 
-class _Admission:
-    """Where admit decided to keep a metric, for add to put it there."""
-
-    __slots__ = ("window", "index")
-
-    def __init__(self, window: "_Window", index: "Optional[int]") -> None:
-        self.window = window
-        self.index = index
+class _Admitted(threading.local):
+    window: "Optional[_Window]" = None
 
 
 class LockFreeMetricsBatcher(Batcher["Metric"]):
@@ -88,6 +84,7 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
 
         self._queue: "deque[Metric]" = deque()
         self._window = _Window()
+        self._admitted = _Admitted()
         self._retired: "deque[_Window]" = deque(maxlen=20)
         # Holds the claim of the one thread that gets to start the flusher.
         self._flusher_claim: "dict[str, object]" = {}
@@ -96,6 +93,7 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
         super()._reset_thread_state()
         self._queue = deque()
         self._window = _Window()
+        self._admitted = _Admitted()
         self._retired = deque(maxlen=20)
         self._flusher_claim = {}
 
@@ -130,7 +128,7 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
 
         return True
 
-    def add(self, item: "Metric", admission: "Optional[_Admission]" = None) -> None:
+    def add(self, item: "Metric") -> None:
         # Bail out if the current thread is already executing batcher code.
         if getattr(self._active, "flag", False):
             return None
@@ -156,10 +154,9 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
                 self._flush_event.set()
                 return
 
-            if admission is None:
+            window = self._admitted.window
+            if window is None:
                 return
-
-            window = admission.window
 
             reservoir = window.threads[threading.get_ident()].reservoirs[item["name"]]
             if (
@@ -168,39 +165,39 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
             ):
                 window.number_kept += 1
                 reservoir.kept.append(item)
-            elif admission.index is not None:
-                reservoir.kept[admission.index] = item
+            elif reservoir.index is not None:
+                reservoir.kept[reservoir.index] = item
+                reservoir.index = None
 
             if time.monotonic() - window.start >= self.FLUSH_WAIT_TIME:
                 self._retire_window(window)
         finally:
             self._active.flag = False
 
-    def admit(self, name: str) -> "tuple[bool, Optional[_Admission]]":
+    def admit(self, name: str) -> bool:
         """
         Count a captured metric and decide whether window sampling keeps it.
-
-        Returns whether to keep the metric, and where to keep it if it's sampled.
-        The admission has to be passed to add with the metric.
         """
         limit = self._limits.get(name)
         if limit is None:
-            return True, None
+            return True
 
         window = self._window
+        self._admitted.window = window
         reservoir = window.threads[threading.get_ident()].reservoirs[name]
         reservoir.seen += 1
         if (
             len(reservoir.kept) < limit
             and window.number_kept < self.MAX_KEPT_PER_WINDOW
         ):
-            return True, _Admission(window, None)
+            return True
 
         index = random.randrange(reservoir.seen)
         if index >= len(reservoir.kept):
-            return False, None
+            return False
 
-        return True, _Admission(window, index)
+        reservoir.index = index
+        return True
 
     def _retire_window(self, window: "_Window") -> None:
         claim = object()
