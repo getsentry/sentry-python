@@ -5741,6 +5741,10 @@ def test_stream_messages_reasoning_tokens(
     assert span["attributes"][SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS_REASONING] == 15
 
 
+@pytest.mark.skipif(
+    ANTHROPIC_VERSION < (0, 27),
+    reason="Versions <0.27.0 do not accept tools in messages.create.",
+)
 @pytest.mark.parametrize("record_inputs", [True, False])
 def test_request_hash_attributes(sentry_init, capture_items, record_inputs):
     sentry_init(
