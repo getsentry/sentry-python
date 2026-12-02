@@ -48,6 +48,17 @@ if TYPE_CHECKING:
     from sentry_sdk.utils import ParsedUrl
 
 
+# Ops of spans for a single request to an LLM. They get the call site in the
+# user's code, so the requests can be grouped by where they were made.
+_GEN_AI_REQUEST_OPS = frozenset(
+    (
+        OP.GEN_AI_CHAT,
+        OP.GEN_AI_EMBEDDINGS,
+        OP.GEN_AI_RESPONSES,
+        OP.GEN_AI_TEXT_COMPLETION,
+    )
+)
+
 SENTRY_TRACE_REGEX = re.compile(
     "^[ \t]*"  # whitespace
     "([0-9a-f]{32})?"  # trace_id
@@ -357,6 +368,31 @@ def add_http_request_source(span: "sentry_sdk.traces.Span") -> None:
     slow_query = duration / timedelta(milliseconds=1) > threshold
 
     if not slow_query:
+        return
+
+    add_source(
+        span=span,
+        project_root=client.options["project_root"],
+        in_app_include=client.options.get("in_app_include"),
+        in_app_exclude=client.options.get("in_app_exclude"),
+    )
+
+
+def add_gen_ai_source(
+    span: "sentry_sdk.traces.Span", attributes: "Optional[Attributes]"
+) -> None:
+    """
+    Adds OTel compatible source code information to a span for an LLM request.
+
+    Unlike database and HTTP spans, this runs when the span starts: a streamed
+    response ends the span wherever the stream is consumed, not where the
+    request was made.
+    """
+    if attributes is None or attributes.get("sentry.op") not in _GEN_AI_REQUEST_OPS:
+        return
+
+    client = sentry_sdk.get_client()
+    if not client.is_active():
         return
 
     add_source(
