@@ -1,6 +1,11 @@
+import hashlib
+import json
+
 import pytest
 
 from sentry_sdk.ai.utils import (
+    _hash_request_value,
+    _without_cache_control,
     get_modality_from_mime_type,
     parse_data_uri,
     transform_anthropic_content_part,
@@ -887,3 +892,25 @@ class TestTransformContentPart:
         """Test that Google file_data with non-dict value returns None"""
         content_part = {"file_data": "not_a_dict"}
         assert transform_content_part(content_part) is None
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        [{"name": "get_weather", "input_schema": {"type": "object", "b": 1, "a": 2}}],
+        [{"type": "text", "text": "Hi", "cache_control": {"type": "ephemeral"}}],
+        [{"type": "text", "text": "Hi", "extra": [{"cache_control": None}]}],
+        ({"text": "mentions cache_control", "é": "ü"},),
+        [{"text": '"cache_control"'}],
+        "You are a helpful assistant",
+    ],
+)
+def test_hash_request_value_fast_path_matches_cache_control_copy(value):
+    # The hash skips the copy that removes `cache_control` when the JSON has no such key.
+    slow = json.dumps(
+        _without_cache_control(value),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    assert _hash_request_value(value) == hashlib.sha256(slow).hexdigest()[:16]

@@ -512,17 +512,33 @@ def _without_cache_control(value: "object") -> "object":
     return value
 
 
+# One encoder, because `json.dumps` with options builds a new encoder on every call.
+_CANONICAL_JSON_ENCODER = json.JSONEncoder(
+    sort_keys=True, separators=(",", ":"), ensure_ascii=False
+)
+_canonical_json = _CANONICAL_JSON_ENCODER.encode
+
+
+def _canonical_json_without_cache_control(value: "object") -> str:
+    # Most values have no `cache_control` key, so skip the copy that removes it. The JSON of a
+    # `cache_control` key always contains this string. List items are checked one by one, because
+    # usually only one tool or content block has the key.
+    if isinstance(value, (list, tuple)):
+        return "[%s]" % ",".join(
+            _canonical_json_without_cache_control(item) for item in value
+        )
+    canonical = _canonical_json(value)
+    if '"cache_control"' in canonical:
+        canonical = _canonical_json(_without_cache_control(value))
+    return canonical
+
+
 def _hash_request_value(value: "object") -> "Optional[str]":
     try:
-        canonical = json.dumps(
-            _without_cache_control(value),
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=False,
-        ).encode("utf-8")
+        canonical = _canonical_json_without_cache_control(value)
     except (TypeError, ValueError):
         return None
-    return hashlib.sha256(canonical).hexdigest()[:_REQUEST_HASH_LENGTH]
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:_REQUEST_HASH_LENGTH]
 
 
 def get_leading_system_messages(messages: "object") -> "list[object]":
