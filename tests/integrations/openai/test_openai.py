@@ -4513,6 +4513,10 @@ async def test_streaming_responses_api_ttft_async(
     assert ttft > 0
 
 
+@pytest.mark.skipif(
+    OPENAI_VERSION <= (1, 1, 0),
+    reason="Versions <=1.1.0 do not accept tools in chat.completions.create.",
+)
 @pytest.mark.parametrize("record_inputs", [True, False])
 def test_chat_completion_request_hash_attributes(
     sentry_init,
