@@ -64,11 +64,11 @@ def test_start_span_gen_ai_call_site(sentry_init, capture_items):
 
     items = capture_items("span")
 
+    attributes = {"sentry.op": "gen_ai.chat"}
     with sentry_sdk.start_span(name="segment"):
+        # Keep the call on one line: Python 3.7 reports the last line of a multi-line call.
         call_line = sys._getframe().f_lineno + 1
-        with sentry_sdk.start_span(
-            name="chat some-model", attributes={"sentry.op": "gen_ai.chat"}
-        ):
+        with sentry_sdk.start_span(name="chat some-model", attributes=attributes):
             pass
 
     sentry_sdk.flush()
