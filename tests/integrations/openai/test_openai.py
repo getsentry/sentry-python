@@ -4511,3 +4511,94 @@ async def test_streaming_responses_api_ttft_async(
 
     assert isinstance(ttft, float)
     assert ttft > 0
+
+
+@pytest.mark.parametrize("record_inputs", [True, False])
+def test_chat_completion_request_hash_attributes(
+    sentry_init,
+    capture_items,
+    nonstreaming_chat_completions_model_response,
+    record_inputs,
+):
+    sentry_init(
+        integrations=[OpenAIIntegration()],
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+        data_collection={"gen_ai": {"inputs": record_inputs}},
+    )
+
+    client = OpenAI(api_key="z")
+    client.chat.completions._post = mock.Mock(
+        return_value=nonstreaming_chat_completions_model_response(
+            response_id="chat-id",
+            response_model="gpt-3.5-turbo",
+            message_content="the model response",
+            created=10000000,
+            usage=CompletionUsage(
+                prompt_tokens=20,
+                completion_tokens=10,
+                total_tokens=30,
+            ),
+        )
+    )
+    items = capture_items("span")
+
+    client.chat.completions.create(
+        model="some-model",
+        messages=[
+            {"role": "system", "content": "You are a helpful assistant."},
+            {"role": "user", "content": "hello"},
+            {"role": "system", "content": "Answer in French."},
+        ],
+        tools=EXAMPLE_COMPLETIONS_TOOLS,
+    )
+    client.chat.completions.create(
+        model="some-model",
+        messages=[{"role": "user", "content": "hello"}],
+    )
+
+    sentry_sdk.flush()
+    first, second = (item.payload["attributes"] for item in items)
+
+    assert first[SPANDATA.GEN_AI_TOOL_DEFINITIONS_HASH] == "70fa612a9e191fe0"
+    # Only the leading system message is part of the hash.
+    assert first[SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH] == "5278c395f9a424a4"
+    assert SPANDATA.GEN_AI_TOOL_DEFINITIONS_HASH not in second
+    assert SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH not in second
+
+
+@pytest.mark.skipif(SKIP_RESPONSES_TESTS, reason="Responses API not available")
+@pytest.mark.parametrize("record_inputs", [True, False])
+def test_responses_request_hash_attributes(sentry_init, capture_items, record_inputs):
+    sentry_init(
+        integrations=[OpenAIIntegration()],
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+        data_collection={"gen_ai": {"inputs": record_inputs}},
+    )
+
+    client = OpenAI(api_key="z")
+    client.responses._post = mock.Mock(return_value=EXAMPLE_RESPONSE)
+    items = capture_items("span")
+
+    client.responses.create(
+        model="gpt-4o",
+        instructions="You are a helpful assistant.",
+        input="hello",
+        tools=EXAMPLE_TOOLS,
+    )
+    client.responses.create(
+        model="gpt-4o",
+        input=[
+            {"role": "developer", "content": "You are a helpful assistant."},
+            {"role": "user", "content": "hello"},
+        ],
+    )
+
+    sentry_sdk.flush()
+    first, second = (item.payload["attributes"] for item in items)
+
+    assert first[SPANDATA.GEN_AI_TOOL_DEFINITIONS_HASH] == "24df1612c955df8e"
+    assert first[SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH] == "776e84186ddaa3b9"
+    assert SPANDATA.GEN_AI_TOOL_DEFINITIONS_HASH not in second
+    assert second[SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH] == "7f62469f38f0303b"

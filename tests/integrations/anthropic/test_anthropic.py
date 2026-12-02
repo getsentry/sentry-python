@@ -5739,3 +5739,61 @@ def test_stream_messages_reasoning_tokens(
     assert span["attributes"][SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS] == 50
     assert span["attributes"][SPANDATA.GEN_AI_USAGE_TOTAL_TOKENS] == 150
     assert span["attributes"][SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS_REASONING] == 15
+
+
+@pytest.mark.parametrize("record_inputs", [True, False])
+def test_request_hash_attributes(sentry_init, capture_items, record_inputs):
+    sentry_init(
+        integrations=[AnthropicIntegration()],
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+        data_collection={"gen_ai": {"inputs": record_inputs}},
+    )
+
+    client = Anthropic(api_key="z")
+    client.messages._post = mock.Mock(return_value=EXAMPLE_MESSAGE)
+    items = capture_items("span")
+
+    tool = {
+        "name": "get_weather",
+        "description": "Get the weather for a location",
+        "input_schema": {
+            "type": "object",
+            "properties": {"location": {"type": "string"}},
+            "required": ["location"],
+        },
+    }
+    messages = [{"role": "user", "content": "Hello, Claude"}]
+
+    client.messages.create(
+        max_tokens=1024,
+        messages=messages,
+        model="model",
+        system="You are a helpful assistant.",
+        tools=[tool],
+    )
+    client.messages.create(
+        max_tokens=1024,
+        messages=messages,
+        model="model",
+        system=[
+            {
+                "type": "text",
+                "text": "You are a helpful assistant.",
+                "cache_control": {"type": "ephemeral"},
+            }
+        ],
+        tools=[{**tool, "cache_control": {"type": "ephemeral"}}],
+    )
+    client.messages.create(max_tokens=1024, messages=messages, model="model")
+
+    sentry_sdk.flush()
+    first, second, third = (item.payload["attributes"] for item in items)
+
+    # The expected values are the examples of the attribute definitions in sentry-conventions.
+    assert first[SPANDATA.GEN_AI_TOOL_DEFINITIONS_HASH] == "9faa2f609693ce94"
+    assert first[SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH] == "776e84186ddaa3b9"
+    assert second[SPANDATA.GEN_AI_TOOL_DEFINITIONS_HASH] == "9faa2f609693ce94"
+    assert second[SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH] == "f6627a526a7f0ea5"
+    assert SPANDATA.GEN_AI_TOOL_DEFINITIONS_HASH not in third
+    assert SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH not in third

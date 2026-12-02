@@ -1,3 +1,4 @@
+import hashlib
 import inspect
 import json
 from typing import TYPE_CHECKING
@@ -8,7 +9,9 @@ if TYPE_CHECKING:
     from sentry_sdk.traces import Span
 
 import sentry_sdk
-from sentry_sdk.utils import logger
+from sentry_sdk.consts import SPANDATA
+from sentry_sdk.traces import NoOpSpan
+from sentry_sdk.utils import capture_internal_exceptions, logger
 
 
 class GEN_AI_ALLOWED_MESSAGE_ROLES:
@@ -29,6 +32,9 @@ GEN_AI_MESSAGE_ROLE_MAPPING = {}
 for target_role, source_roles in GEN_AI_MESSAGE_ROLE_REVERSE_MAPPING.items():
     for source_role in source_roles:
         GEN_AI_MESSAGE_ROLE_MAPPING[source_role] = target_role
+
+_REQUEST_HASH_LENGTH = 16
+_SYSTEM_INSTRUCTION_ROLES = ("system", "developer")
 
 
 def parse_data_uri(url: str) -> "Tuple[str, str]":
@@ -492,3 +498,75 @@ def set_conversation_id(conversation_id: str) -> None:
     """
     scope = sentry_sdk.get_current_scope()
     scope.set_conversation_id(conversation_id)
+
+
+def _without_cache_control(value: "object") -> "object":
+    if isinstance(value, dict):
+        return {
+            key: _without_cache_control(item)
+            for key, item in value.items()
+            if key != "cache_control"
+        }
+    if isinstance(value, (list, tuple)):
+        return [_without_cache_control(item) for item in value]
+    return value
+
+
+def _hash_request_value(value: "object") -> "Optional[str]":
+    try:
+        canonical = json.dumps(
+            _without_cache_control(value),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError):
+        return None
+    return hashlib.sha256(canonical).hexdigest()[:_REQUEST_HASH_LENGTH]
+
+
+def get_leading_system_messages(messages: "object") -> "list[object]":
+    """
+    Return the messages with a system or developer role at the start of a message list.
+    """
+    if not isinstance(messages, (list, tuple)):
+        return []
+
+    leading: "list[object]" = []
+    for message in messages:
+        if (
+            not isinstance(message, dict)
+            or message.get("role") not in _SYSTEM_INSTRUCTION_ROLES
+        ):
+            break
+        leading.append(message)
+    return leading
+
+
+def set_request_hash_attributes(
+    span: "Span", tools: "object", system_instructions: "object"
+) -> None:
+    """
+    Set the gen_ai.tool.definitions.hash and gen_ai.system_instructions.hash attributes.
+
+    Pass the request values as the caller passed them. The hashes let a reader tell a changed
+    prompt prefix apart from an expired provider cache, so they are set even when inputs are
+    not recorded.
+    """
+    if isinstance(span, NoOpSpan):
+        return
+
+    with capture_internal_exceptions():
+        if isinstance(tools, (list, tuple)) and len(tools) > 0:
+            tools_hash = _hash_request_value(tools)
+            if tools_hash is not None:
+                span.set_attribute(SPANDATA.GEN_AI_TOOL_DEFINITIONS_HASH, tools_hash)
+
+        if isinstance(system_instructions, (str, list, tuple)) and (
+            len(system_instructions) > 0
+        ):
+            system_hash = _hash_request_value(system_instructions)
+            if system_hash is not None:
+                span.set_attribute(
+                    SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH, system_hash
+                )
