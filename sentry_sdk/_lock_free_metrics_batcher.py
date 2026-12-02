@@ -20,8 +20,6 @@ if TYPE_CHECKING:
 
     from sentry_sdk._types import Metric
 
-DEFAULT_TARGET_PER_SECOND = 0.4
-
 
 class _Reservoir:
     __slots__ = ("kept", "seen", "index")

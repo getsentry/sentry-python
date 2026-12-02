@@ -10,10 +10,7 @@ from importlib import import_module
 from typing import TYPE_CHECKING, Dict, cast, overload
 
 from sentry_sdk._compat import check_uwsgi_thread_support
-from sentry_sdk._lock_free_metrics_batcher import (
-    DEFAULT_TARGET_PER_SECOND,
-    LockFreeMetricsBatcher,
-)
+from sentry_sdk._lock_free_metrics_batcher import LockFreeMetricsBatcher
 from sentry_sdk._log_batcher import LogBatcher
 from sentry_sdk._metrics_batcher import MetricsBatcher
 from sentry_sdk._span_batcher import SpanBatcher
@@ -143,11 +140,10 @@ def _get_options(*args: "Optional[str]", **kwargs: "Any") -> "Dict[str, Any]":
             or default_rate <= 0
         ):
             logger.warning(
-                "[Metrics] metrics_default_target_per_second is invalid. It must be a positive number. Got %s, using %s.",
+                "[Metrics] metrics_default_target_per_second is invalid. It must be a positive number. Got %s, not sampling metric names that are not in metrics_target_per_second.",
                 default_rate,
-                DEFAULT_TARGET_PER_SECOND,
             )
-            default_rate = DEFAULT_TARGET_PER_SECOND
+            default_rate = None
         else:
             clamped = min(max(default_rate, 0.4), 1000)
             if clamped != default_rate:
@@ -187,7 +183,10 @@ def _get_options(*args: "Optional[str]", **kwargs: "Any") -> "Dict[str, Any]":
                 )
             valid_rates[name] = clamped
 
-    if window_sampling is not None or default_rate is not None:
+    if (
+        window_sampling is not None
+        or rv["_experiments"].get("metrics_default_target_per_second") is not None
+    ):
         rv["_experiments"] = {
             **rv["_experiments"],
             "metrics_target_per_second": valid_rates,
