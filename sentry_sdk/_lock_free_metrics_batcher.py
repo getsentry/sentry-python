@@ -88,18 +88,23 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
         capture_func: "Callable[[Envelope], None]",
         record_lost_func: "Callable[..., None]",
         window_sampling: "Union[bool, dict[str, float]]",
+        default_target_per_second: "Optional[float]" = None,
     ) -> None:
         super().__init__(capture_func, record_lost_func)
 
         limits = {}
-        default_limit = None
-        if window_sampling is True:
-            default_limit = int(DEFAULT_TARGET_PER_SECOND * self.FLUSH_WAIT_TIME)
-        elif isinstance(window_sampling, dict):
+        if isinstance(window_sampling, dict):
             limits = {
                 name: int(rate * self.FLUSH_WAIT_TIME)
                 for name, rate in window_sampling.items()
             }
+        if default_target_per_second is None and window_sampling is True:
+            default_target_per_second = DEFAULT_TARGET_PER_SECOND
+        default_limit = (
+            None
+            if default_target_per_second is None
+            else int(default_target_per_second * self.FLUSH_WAIT_TIME)
+        )
         self._limits = {name: limit // 2 for name, limit in limits.items()}
         self._trace_connected_limits = {
             name: (limit + 1) // 2 for name, limit in limits.items()

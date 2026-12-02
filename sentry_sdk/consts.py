@@ -77,6 +77,7 @@ if TYPE_CHECKING:
             "metrics_target_per_second": Optional[
                 Union[Literal[True], Dict[str, float]]
             ],
+            "metrics_default_target_per_second": Optional[float],
         },
         total=False,
     )

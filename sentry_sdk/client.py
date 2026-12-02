@@ -84,6 +84,31 @@ SDK_INFO: "SDKInfo" = {
 }
 
 
+def _validate_metrics_target_per_second(option: str, rate: object) -> "Optional[float]":
+    if (
+        isinstance(rate, bool)
+        or not isinstance(rate, (int, float))
+        or not math.isfinite(rate)
+        or rate <= 0
+    ):
+        logger.warning(
+            "[Metrics] %s is invalid. It must be a positive number. Got %s, not sampling it.",
+            option,
+            rate,
+        )
+        return None
+
+    clamped = min(max(rate, 0.4), 1000)
+    if clamped != rate:
+        logger.warning(
+            "[Metrics] %s must be between 0.4 and 1000. Got %s, using %s.",
+            option,
+            rate,
+            clamped,
+        )
+    return clamped
+
+
 def _get_options(*args: "Optional[str]", **kwargs: "Any") -> "Dict[str, Any]":
     if args and (isinstance(args[0], (bytes, str)) or args[0] is None):
         dsn: "Optional[str]" = args[0]
@@ -135,28 +160,11 @@ def _get_options(*args: "Optional[str]", **kwargs: "Any") -> "Dict[str, Any]":
         valid_rates = {}
         if isinstance(window_sampling, dict):
             for name, rate in window_sampling.items():
-                if (
-                    isinstance(rate, bool)
-                    or not isinstance(rate, (int, float))
-                    or not math.isfinite(rate)
-                    or rate <= 0
-                ):
-                    logger.warning(
-                        "[Metrics] metrics_target_per_second for %s is invalid. It must be a positive number. Got %s, not sampling it.",
-                        name,
-                        rate,
-                    )
-                    continue
-
-                clamped = min(max(rate, 0.4), 1000)
-                if clamped != rate:
-                    logger.warning(
-                        "[Metrics] metrics_target_per_second for %s must be between 0.4 and 1000. Got %s, using %s.",
-                        name,
-                        rate,
-                        clamped,
-                    )
-                valid_rates[name] = clamped
+                valid_rate = _validate_metrics_target_per_second(
+                    "metrics_target_per_second for %s" % name, rate
+                )
+                if valid_rate is not None:
+                    valid_rates[name] = valid_rate
         else:
             logger.warning(
                 "[Metrics] metrics_target_per_second must be True or map metric names to metrics per second. Got %s, not sampling.",
@@ -166,6 +174,22 @@ def _get_options(*args: "Optional[str]", **kwargs: "Any") -> "Dict[str, Any]":
             **rv["_experiments"],
             "metrics_target_per_second": valid_rates,
         }
+
+    default_rate = rv["_experiments"].get("metrics_default_target_per_second")
+    if default_rate is not None:
+        default_rate = _validate_metrics_target_per_second(
+            "metrics_default_target_per_second", default_rate
+        )
+        rv["_experiments"] = {
+            **rv["_experiments"],
+            "metrics_default_target_per_second": default_rate,
+        }
+        # A default rate samples every metric name, so it turns window sampling
+        # on even without a map.
+        if default_rate is not None and not rv["_experiments"].get(
+            "metrics_target_per_second"
+        ):
+            rv["_experiments"]["metrics_target_per_second"] = True
 
     if rv["socket_options"] and not isinstance(rv["socket_options"], list):
         logger.warning(
@@ -426,6 +450,9 @@ class _Client(BaseClient):
                     capture_func=_capture_envelope,
                     record_lost_func=_record_lost_event,
                     window_sampling=window_sampling,
+                    default_target_per_second=self.options["_experiments"].get(
+                        "metrics_default_target_per_second"
+                    ),
                 )
             else:
                 self.metrics_batcher = MetricsBatcher(
