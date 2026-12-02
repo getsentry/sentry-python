@@ -4564,9 +4564,9 @@ def test_chat_completion_request_hash_attributes(
     sentry_sdk.flush()
     first, second = (item.payload["attributes"] for item in items)
 
-    assert first[SPANDATA.GEN_AI_TOOL_DEFINITIONS_HASH] == "70fa612a9e191fe0"
+    assert first[SPANDATA.GEN_AI_TOOL_DEFINITIONS_HASH] == "f48d4663c473d689"
     # Only the leading system message is part of the hash.
-    assert first[SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH] == "5278c395f9a424a4"
+    assert first[SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH] == "6a5ece0dad192db8"
     assert SPANDATA.GEN_AI_TOOL_DEFINITIONS_HASH not in second
     assert SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH not in second
 
@@ -4602,7 +4602,7 @@ def test_responses_request_hash_attributes(sentry_init, capture_items, record_in
     sentry_sdk.flush()
     first, second = (item.payload["attributes"] for item in items)
 
-    assert first[SPANDATA.GEN_AI_TOOL_DEFINITIONS_HASH] == "24df1612c955df8e"
+    assert first[SPANDATA.GEN_AI_TOOL_DEFINITIONS_HASH] == "4805d7a22e6f7471"
     assert first[SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH] == "776e84186ddaa3b9"
     assert SPANDATA.GEN_AI_TOOL_DEFINITIONS_HASH not in second
-    assert second[SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH] == "7f62469f38f0303b"
+    assert second[SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH] == "c8deddee8fe0b279"

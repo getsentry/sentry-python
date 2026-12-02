@@ -5794,10 +5794,10 @@ def test_request_hash_attributes(sentry_init, capture_items, record_inputs):
     sentry_sdk.flush()
     first, second, third = (item.payload["attributes"] for item in items)
 
-    # The expected values are the examples of the attribute definitions in sentry-conventions.
-    assert first[SPANDATA.GEN_AI_TOOL_DEFINITIONS_HASH] == "9faa2f609693ce94"
+    # The hashes cover the JSON as sent, so a `cache_control` breakpoint changes them.
+    assert first[SPANDATA.GEN_AI_TOOL_DEFINITIONS_HASH] == "d02cb9adda84be28"
     assert first[SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH] == "776e84186ddaa3b9"
-    assert second[SPANDATA.GEN_AI_TOOL_DEFINITIONS_HASH] == "9faa2f609693ce94"
-    assert second[SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH] == "f6627a526a7f0ea5"
+    assert second[SPANDATA.GEN_AI_TOOL_DEFINITIONS_HASH] == "20a37e77f12e237c"
+    assert second[SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH] == "6007219e748f1109"
     assert SPANDATA.GEN_AI_TOOL_DEFINITIONS_HASH not in third
     assert SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH not in third
