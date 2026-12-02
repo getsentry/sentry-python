@@ -21,6 +21,8 @@ if TYPE_CHECKING:
     from sentry_sdk._types import Metric
 
 DEFAULT_TARGET_PER_SECOND = 0.4
+MIN_TARGET_PER_SECOND = 0.1
+MAX_TARGET_PER_SECOND = 1000
 
 
 class _Reservoir:
@@ -58,7 +60,7 @@ class _Window:
     )
 
     def __init__(
-        self, limits: "dict[str, int]", default_limit: "Optional[int]"
+        self, limits: "dict[str, float]", default_limit: "Optional[float]"
     ) -> None:
         self.limits = limits
         self.default_limit = default_limit
@@ -91,29 +93,22 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
     ) -> None:
         super().__init__(capture_func, record_lost_func)
 
-        limits = {}
-        default_limit = None
+        # Metrics with and without a sampled span each get half of a name's
+        # rate. A limit can be fractional: a window then keeps one more metric
+        # with the probability of the fraction.
+        self._limits: "dict[str, float]" = {}
+        self._default_limit: "Optional[float]" = None
         if window_sampling is True:
-            default_limit = int(DEFAULT_TARGET_PER_SECOND * self.FLUSH_WAIT_TIME)
+            self._default_limit = DEFAULT_TARGET_PER_SECOND * self.FLUSH_WAIT_TIME / 2
         elif isinstance(window_sampling, dict):
-            limits = {
-                name: int(rate * self.FLUSH_WAIT_TIME)
+            self._limits = {
+                name: rate * self.FLUSH_WAIT_TIME / 2
                 for name, rate in window_sampling.items()
             }
-        self._limits = {name: limit // 2 for name, limit in limits.items()}
-        self._trace_connected_limits = {
-            name: (limit + 1) // 2 for name, limit in limits.items()
-        }
-        self._default_limit = None if default_limit is None else default_limit // 2
-        self._trace_connected_default_limit = (
-            None if default_limit is None else (default_limit + 1) // 2
-        )
 
         self._queue: "deque[Metric]" = deque()
         self._window = _Window(self._limits, self._default_limit)
-        self._trace_connected_window = _Window(
-            self._trace_connected_limits, self._trace_connected_default_limit
-        )
+        self._trace_connected_window = _Window(self._limits, self._default_limit)
         self._admitted = _Admitted()
         self._retired: "deque[_Window]" = deque(maxlen=20)
         # Holds the claim of the one thread that gets to start the flusher.
@@ -123,9 +118,7 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
         super()._reset_thread_state()
         self._queue = deque()
         self._window = _Window(self._limits, self._default_limit)
-        self._trace_connected_window = _Window(
-            self._trace_connected_limits, self._trace_connected_default_limit
-        )
+        self._trace_connected_window = _Window(self._limits, self._default_limit)
         self._admitted = _Admitted()
         self._retired = deque(maxlen=20)
         self._flusher_claim = {}
@@ -210,10 +203,32 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
         finally:
             self._active.flag = False
 
-    def admit(self, name: str, with_sampled_span: bool = False) -> bool:
+    def admit(
+        self,
+        name: str,
+        with_sampled_span: bool = False,
+        target_per_second: "Optional[float]" = None,
+    ) -> bool:
         """
         Count a captured metric and decide whether window sampling keeps it.
+        A target_per_second passed with the metric replaces the configured
+        rate for its name.
         """
+        if (
+            isinstance(target_per_second, (int, float))
+            and not isinstance(target_per_second, bool)
+            and target_per_second > 0
+        ):
+            limit = (
+                min(
+                    max(target_per_second, MIN_TARGET_PER_SECOND), MAX_TARGET_PER_SECOND
+                )
+                * self.FLUSH_WAIT_TIME
+                / 2
+            )
+            if self._limits.get(name) != limit:
+                self._limits[name] = limit
+
         window = self._trace_connected_window if with_sampled_span else self._window
         limit = window.limits.get(name, window.default_limit)
         if limit is None:
@@ -243,9 +258,7 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
             return
 
         if with_sampled_span:
-            self._trace_connected_window = _Window(
-                self._trace_connected_limits, self._trace_connected_default_limit
-            )
+            self._trace_connected_window = _Window(self._limits, self._default_limit)
         else:
             self._window = _Window(self._limits, self._default_limit)
         self._retired.append(window)
@@ -326,8 +339,12 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
             bounds = list(
                 itertools.accumulate(reservoir.seen for reservoir in reservoirs)
             )
+            expected = min(limit, bounds[-1])
+            picks = int(expected)
+            if random.random() < expected - picks:
+                picks += 1
             slots = [0] * len(reservoirs)
-            for position in random.sample(range(bounds[-1]), min(limit, bounds[-1])):
+            for position in random.sample(range(bounds[-1]), picks):
                 slots[bisect.bisect_right(bounds, position)] += 1
 
             kept: "list[Metric]" = []
@@ -340,6 +357,8 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
 
             items.extend(kept)
             rate = len(kept) / bounds[-1]
+            if picks != expected:
+                rate *= expected / picks
             for item in kept:
                 user_rate = item["attributes"].get("sentry.client_sample_rate")
                 if isinstance(user_rate, (int, float)) and not isinstance(

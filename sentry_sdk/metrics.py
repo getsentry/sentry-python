@@ -16,6 +16,7 @@ def _capture_metric(
     value: float,
     unit: "Optional[str]" = None,
     attributes: "Optional[Attributes]" = None,
+    target_per_second: "Optional[float]" = None,
 ) -> None:
     scope = sentry_sdk.get_current_scope()
     batcher = scope.get_client().metrics_batcher
@@ -24,6 +25,7 @@ def _capture_metric(
         if not batcher.admit(
             name=name,
             with_sampled_span=span is not None and not isinstance(span, NoOpSpan),
+            target_per_second=target_per_second,
         ):
             return
 
@@ -52,8 +54,9 @@ def count(
     value: float,
     unit: "Optional[str]" = None,
     attributes: "Optional[dict[str, Any]]" = None,
+    target_per_second: "Optional[float]" = None,
 ) -> None:
-    _capture_metric(name, "counter", value, unit, attributes)
+    _capture_metric(name, "counter", value, unit, attributes, target_per_second)
 
 
 def gauge(
@@ -61,8 +64,9 @@ def gauge(
     value: float,
     unit: "Optional[str]" = None,
     attributes: "Optional[dict[str, Any]]" = None,
+    target_per_second: "Optional[float]" = None,
 ) -> None:
-    _capture_metric(name, "gauge", value, unit, attributes)
+    _capture_metric(name, "gauge", value, unit, attributes, target_per_second)
 
 
 def distribution(
@@ -70,5 +74,6 @@ def distribution(
     value: float,
     unit: "Optional[str]" = None,
     attributes: "Optional[dict[str, Any]]" = None,
+    target_per_second: "Optional[float]" = None,
 ) -> None:
-    _capture_metric(name, "distribution", value, unit, attributes)
+    _capture_metric(name, "distribution", value, unit, attributes, target_per_second)

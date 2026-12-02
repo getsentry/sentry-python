@@ -10,7 +10,11 @@ from importlib import import_module
 from typing import TYPE_CHECKING, Dict, cast, overload
 
 from sentry_sdk._compat import check_uwsgi_thread_support
-from sentry_sdk._lock_free_metrics_batcher import LockFreeMetricsBatcher
+from sentry_sdk._lock_free_metrics_batcher import (
+    MAX_TARGET_PER_SECOND,
+    MIN_TARGET_PER_SECOND,
+    LockFreeMetricsBatcher,
+)
 from sentry_sdk._log_batcher import LogBatcher
 from sentry_sdk._metrics_batcher import MetricsBatcher
 from sentry_sdk._span_batcher import SpanBatcher
@@ -148,11 +152,13 @@ def _get_options(*args: "Optional[str]", **kwargs: "Any") -> "Dict[str, Any]":
                     )
                     continue
 
-                clamped = min(max(rate, 0.4), 1000)
+                clamped = min(max(rate, MIN_TARGET_PER_SECOND), MAX_TARGET_PER_SECOND)
                 if clamped != rate:
                     logger.warning(
-                        "[Metrics] metrics_target_per_second for %s must be between 0.4 and 1000. Got %s, using %s.",
+                        "[Metrics] metrics_target_per_second for %s must be between %s and %s. Got %s, using %s.",
                         name,
+                        MIN_TARGET_PER_SECOND,
+                        MAX_TARGET_PER_SECOND,
                         rate,
                         clamped,
                     )

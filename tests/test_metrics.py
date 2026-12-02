@@ -610,7 +610,7 @@ def test_metrics_window_sampling(
 ):
     sentry_init(
         traces_sample_rate=traces_sample_rate,
-        _experiments={"metrics_target_per_second": {"test.hot": 1.5, "test.cold": 2}},
+        _experiments={"metrics_target_per_second": {"test.hot": 1.6, "test.cold": 2}},
     )
     items = capture_items("trace_metric")
     record_lost_event_calls = capture_record_lost_event_calls()
@@ -628,7 +628,7 @@ def test_metrics_window_sampling(
     metrics = [item.payload for item in items]
 
     hot = [metric for metric in metrics if metric["name"] == "test.hot"]
-    kept = 4 if traces_sample_rate else 3
+    kept = 4
     assert len(hot) == kept
     for metric in hot:
         assert metric["attributes"]["sentry.client_sample_rate"] == kept / 200 * 0.5
@@ -670,6 +670,30 @@ def test_metrics_window_sampling_all_names(
             rate = 1 / 100
         for metric in metrics:
             assert metric["attributes"]["sentry.client_sample_rate"] == rate
+
+
+@pytest.mark.parametrize("window_sampling", [True, {"test.counter": 2}])
+def test_metrics_window_sampling_rate_from_call(
+    sentry_init, window_sampling, capture_items, capture_record_lost_event_calls
+):
+    sentry_init(_experiments={"metrics_target_per_second": window_sampling})
+    items = capture_items("trace_metric")
+    record_lost_event_calls = capture_record_lost_event_calls()
+
+    # 0.1/s keeps a quarter of a metric per 5s window, so each window keeps
+    # one metric with probability 0.25.
+    for _ in range(200):
+        for _ in range(20):
+            sentry_sdk.metrics.count("test.counter", 1, target_per_second=0.1)
+        get_client().flush()
+
+    metrics = [item.payload for item in items]
+    assert 20 <= len(metrics) <= 80
+    for metric in metrics:
+        assert metric["attributes"]["sentry.client_sample_rate"] == 0.25 / 20
+
+    lost = sum(call[3] for call in record_lost_event_calls if call[1] == "trace_metric")
+    assert len(metrics) + lost == 4_000
 
 
 @pytest.mark.parametrize("traces_sample_rate", [0.0, 1.0])
