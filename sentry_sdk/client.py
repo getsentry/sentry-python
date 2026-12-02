@@ -10,7 +10,10 @@ from importlib import import_module
 from typing import TYPE_CHECKING, Dict, cast, overload
 
 from sentry_sdk._compat import check_uwsgi_thread_support
-from sentry_sdk._lock_free_metrics_batcher import LockFreeMetricsBatcher
+from sentry_sdk._lock_free_metrics_batcher import (
+    DEFAULT_TARGET_PER_SECOND,
+    LockFreeMetricsBatcher,
+)
 from sentry_sdk._log_batcher import LogBatcher
 from sentry_sdk._metrics_batcher import MetricsBatcher
 from sentry_sdk._span_batcher import SpanBatcher
@@ -131,40 +134,64 @@ def _get_options(*args: "Optional[str]", **kwargs: "Any") -> "Dict[str, Any]":
     rv["data_collection"] = _resolve_data_collection(rv)
 
     window_sampling = rv["_experiments"].get("metrics_target_per_second")
-    if window_sampling is not None and window_sampling is not True:
-        valid_rates = {}
-        if isinstance(window_sampling, dict):
-            for name, rate in window_sampling.items():
-                if (
-                    isinstance(rate, bool)
-                    or not isinstance(rate, (int, float))
-                    or not math.isfinite(rate)
-                    or rate <= 0
-                ):
-                    logger.warning(
-                        "[Metrics] metrics_target_per_second for %s is invalid. It must be a positive number. Got %s, not sampling it.",
-                        name,
-                        rate,
-                    )
-                    continue
-
-                clamped = min(max(rate, 0.4), 1000)
-                if clamped != rate:
-                    logger.warning(
-                        "[Metrics] metrics_target_per_second for %s must be between 0.4 and 1000. Got %s, using %s.",
-                        name,
-                        rate,
-                        clamped,
-                    )
-                valid_rates[name] = clamped
-        else:
+    default_rate = rv["_experiments"].get("metrics_default_target_per_second")
+    if default_rate is not None:
+        if (
+            isinstance(default_rate, bool)
+            or not isinstance(default_rate, (int, float))
+            or not math.isfinite(default_rate)
+            or default_rate <= 0
+        ):
             logger.warning(
-                "[Metrics] metrics_target_per_second must be True or map metric names to metrics per second. Got %s, not sampling.",
-                window_sampling,
+                "[Metrics] metrics_default_target_per_second is invalid. It must be a positive number. Got %s, using %s.",
+                default_rate,
+                DEFAULT_TARGET_PER_SECOND,
             )
+            default_rate = DEFAULT_TARGET_PER_SECOND
+        else:
+            clamped = min(max(default_rate, 0.4), 1000)
+            if clamped != default_rate:
+                logger.warning(
+                    "[Metrics] metrics_default_target_per_second must be between 0.4 and 1000. Got %s, using %s.",
+                    default_rate,
+                    clamped,
+                )
+            default_rate = clamped
+
+    valid_rates: "Dict[str, float]" = {}
+    if isinstance(window_sampling, dict):
+        for name, rate in window_sampling.items():
+            if (
+                isinstance(rate, bool)
+                or not isinstance(rate, (int, float))
+                or not math.isfinite(rate)
+                or rate <= 0
+            ):
+                logger.warning(
+                    "[Metrics] metrics_target_per_second for %s is invalid. It must be a positive number. Got %s, %s.",
+                    name,
+                    rate,
+                    "not sampling it"
+                    if default_rate is None
+                    else "using metrics_default_target_per_second",
+                )
+                continue
+
+            clamped = min(max(rate, 0.4), 1000)
+            if clamped != rate:
+                logger.warning(
+                    "[Metrics] metrics_target_per_second for %s must be between 0.4 and 1000. Got %s, using %s.",
+                    name,
+                    rate,
+                    clamped,
+                )
+            valid_rates[name] = clamped
+
+    if window_sampling is not None or default_rate is not None:
         rv["_experiments"] = {
             **rv["_experiments"],
             "metrics_target_per_second": valid_rates,
+            "metrics_default_target_per_second": default_rate,
         }
 
     if rv["socket_options"] and not isinstance(rv["socket_options"], list):
@@ -418,14 +445,18 @@ class _Client(BaseClient):
                 record_lost_func=_record_lost_event,
             )
 
-            window_sampling = self.options["_experiments"].get(
-                "metrics_target_per_second"
+            rates = self.options["_experiments"].get("metrics_target_per_second")
+            default_rate = self.options["_experiments"].get(
+                "metrics_default_target_per_second"
             )
-            if window_sampling:
+            if not isinstance(rates, dict):
+                rates = {}
+            if rates or default_rate is not None:
                 self.metrics_batcher = LockFreeMetricsBatcher(
                     capture_func=_capture_envelope,
                     record_lost_func=_record_lost_event,
-                    window_sampling=window_sampling,
+                    rates=rates,
+                    default_rate=default_rate,
                 )
             else:
                 self.metrics_batcher = MetricsBatcher(
@@ -871,7 +902,7 @@ class _Client(BaseClient):
         elif ty == "metric":
             before_send = get_before_send_metric(self.options)
             serialized = telemetry
-            if self.options["_experiments"].get("metrics_target_per_second"):
+            if isinstance(self.metrics_batcher, LockFreeMetricsBatcher):
                 metric_name = telemetry["name"]  # type: ignore[index, typeddict-item]
 
         elif ty == "span":
@@ -896,7 +927,7 @@ class _Client(BaseClient):
                     return
                 if metric_name is not None and serialized.get("name") != metric_name:
                     logger.debug(
-                        "[Metrics] Changing the metric name in before_send_metric is not supported when metrics_target_per_second is set. Keeping the original name %s.",
+                        "[Metrics] Changing the metric name in before_send_metric is not supported with window sampling. Keeping the original name %s.",
                         metric_name,
                     )
                     serialized["name"] = metric_name  # type: ignore[typeddict-unknown-key]

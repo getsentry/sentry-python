@@ -647,7 +647,7 @@ def test_metrics_window_sampling_all_names(
 ):
     sentry_init(
         traces_sample_rate=traces_sample_rate,
-        _experiments={"metrics_target_per_second": True},
+        _experiments={"metrics_default_target_per_second": 0.4},
     )
     items = capture_items("trace_metric")
 
@@ -737,8 +737,9 @@ def test_metrics_window_sampling_drops_after_max_reached(
         assert len(late) == 5
         lost = 20
     else:
-        assert not late
-        lost = 25
+        # The window is full, but the first metric of a new name is still kept.
+        assert len(late) == 1
+        lost = 24
 
     assert [call for call in record_lost_event_calls if call[1] == "trace_metric"] == [
         ("sample_rate", "trace_metric", None, lost),
