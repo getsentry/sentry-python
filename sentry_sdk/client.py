@@ -2,7 +2,6 @@ import os
 import random
 import socket
 import uuid
-from collections.abc import Mapping
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from importlib import import_module
@@ -722,6 +721,10 @@ class _Client(BaseClient):
 
         event_opt = self._prepare_event(event, hint, scope)
         if event_opt is None:
+            if hint.get("_sentry_session_crashed"):
+                session = scope._session if scope else None
+                if session:
+                    session.update(status="crashed")
             return None
 
         # whenever we capture an event we also check if the session needs

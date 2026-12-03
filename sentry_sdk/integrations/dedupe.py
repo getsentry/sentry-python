@@ -37,7 +37,11 @@ class DedupeIntegration(Integration):
             is_unhandled = event_has_unhandled_exception(event)
             seen_state = getattr(exc, "_handled_by_sentry", None)
 
-            if seen_state and (not is_unhandled or seen_state == "unhandled"):
+            if seen_state:
+                if is_unhandled and seen_state != "unhandled":
+                    with capture_internal_exceptions():
+                        exc._handled_by_sentry = "unhandled"
+                    hint["_sentry_session_crashed"] = True
                 logger.info("DedupeIntegration dropped duplicated error event %s", exc)
                 return None
 

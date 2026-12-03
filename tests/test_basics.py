@@ -683,12 +683,10 @@ def test_dedupe_does_not_retain_builtin_exceptions(sentry_init):
     assert payload_ref() is None
 
 
-def test_dedupe_allows_unhandled_after_handled(sentry_init, capture_events):
-    """Logging or capturing before re-raising must still emit the crash event."""
-    import logging
-
-    from sentry_sdk.integrations.logging import LoggingIntegration
-
+def test_dedupe_marks_session_crashed_when_dropping_unhandled_after_handled(
+    sentry_init, capture_events
+):
+    """Dropping a re-raised unhandled capture still marks the session crashed without double-reporting."""
     sentry_init(
         default_integrations=False,
         integrations=[
@@ -721,10 +719,10 @@ def test_dedupe_allows_unhandled_after_handled(sentry_init, capture_events):
             sentry_sdk.capture_event(dup_event, hint=dup_hint)
 
         assert scope._session.status == "crashed"
+        assert scope._session.errors == 1
 
-    assert len(events) == 2
+    assert len(events) == 1
     assert events[0]["exception"]["values"][-1]["mechanism"]["handled"] is True
-    assert events[1]["exception"]["values"][-1]["mechanism"]["handled"] is False
 
 
 def test_dedupe_drops_handled_after_unhandled(sentry_init, capture_events):
@@ -745,6 +743,42 @@ def test_dedupe_drops_handled_after_unhandled(sentry_init, capture_events):
 
     assert len(events) == 1
     assert events[0]["exception"]["values"][-1]["mechanism"]["handled"] is False
+
+
+def test_dedupe_request_session_crashed_without_double_reporting(
+    sentry_init, capture_events
+):
+    """Simulate Flask/Quart log-and-reraise: 1 event sent, request session crashed."""
+    sentry_init(
+        default_integrations=False,
+        auto_session_tracking=True,
+        integrations=[
+            LoggingIntegration(event_level=logging.ERROR),
+            DedupeIntegration(),
+        ],
+    )
+    events = capture_events()
+    log = logging.getLogger("test_dedupe_request_session")
+
+    exc = ValueError("request crash")
+    iso_scope = sentry_sdk.get_isolation_scope()
+    with sentry_sdk.sessions.track_session(iso_scope, session_mode="request"):
+        try:
+            raise exc
+        except ValueError:
+            log.exception("logged before unhandled reraise")
+            event, hint = sentry_sdk.utils.event_from_exception(
+                sys.exc_info(),
+                mechanism={"type": "generic", "handled": False},
+            )
+            sentry_sdk.capture_event(event, hint=hint)
+
+        assert iso_scope._session is not None
+        assert iso_scope._session.status == "crashed"
+        assert iso_scope._session.errors == 1
+
+    assert len(events) == 1
+    assert events[0]["exception"]["values"][-1]["mechanism"]["handled"] is True
 
 
 def test_event_processor_drop_records_client_report(
