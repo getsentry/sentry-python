@@ -182,6 +182,11 @@ def _get_options(*args: "Optional[str]", **kwargs: "Any") -> "Dict[str, Any]":
                     clamped,
                 )
             valid_rates[name] = clamped
+    elif window_sampling is not None:
+        logger.warning(
+            "[Metrics] metrics_target_per_second must map metric names to metrics per second. Got %s, ignoring it.",
+            window_sampling,
+        )
 
     rv["_experiments"] = {
         **rv["_experiments"],
