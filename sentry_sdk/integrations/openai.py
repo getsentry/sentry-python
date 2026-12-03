@@ -394,12 +394,17 @@ def _set_responses_api_input_data(
         )
 
     instructions = kwargs.get("instructions")
+    system_messages = get_leading_system_messages(kwargs.get("input"))
+    system_instructions: "object" = system_messages
+    if isinstance(instructions, str) and instructions:
+        # The model gets both: `instructions`, then the leading system messages of `input`.
+        system_instructions = (
+            [instructions, *system_messages] if system_messages else instructions
+        )
     set_request_hash_attributes(
         span,
         kwargs.get("tools"),
-        instructions
-        if isinstance(instructions, str) and instructions
-        else get_leading_system_messages(kwargs.get("input")),
+        system_instructions,
         # With a stored conversation, the input holds only the new items.
         None
         if kwargs.get("previous_response_id") or kwargs.get("conversation")

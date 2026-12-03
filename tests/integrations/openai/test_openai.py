@@ -4625,8 +4625,21 @@ def test_responses_request_hash_attributes(sentry_init, capture_items, record_in
         input=[{"role": "user", "content": "And tomorrow?"}],
     )
 
+    # With both `instructions` and leading developer messages, the hash covers both.
+    for developer_content in ("Answer in French.", "Answer in German."):
+        client.responses.create(
+            model="gpt-4o",
+            instructions="You are a helpful assistant.",
+            input=[
+                {"role": "developer", "content": developer_content},
+                {"role": "user", "content": "hello"},
+            ],
+        )
+
     sentry_sdk.flush()
-    first, second, third, fourth = (item.payload["attributes"] for item in items)
+    first, second, third, fourth, fifth, sixth = (
+        item.payload["attributes"] for item in items
+    )
 
     assert first[SPANDATA.GEN_AI_TOOL_DEFINITIONS_HASH] == "4805d7a22e6f7471"
     assert first[SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH] == "776e84186ddaa3b9"
@@ -4639,3 +4652,7 @@ def test_responses_request_hash_attributes(sentry_init, capture_items, record_in
     )
     assert SPANDATA.GEN_AI_INPUT_MESSAGES_HASH not in fourth
     assert SPANDATA.GEN_AI_INPUT_MESSAGES_PREFIX_HASH not in fourth
+    assert (
+        fifth[SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH]
+        != (sixth[SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH])
+    )
