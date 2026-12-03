@@ -83,8 +83,13 @@ def test_shadowed_modules_when_importing_integrations(
     module_path = pathlib.Path("sentry_sdk") / "integrations" / pathlib.Path(*parts)
     import_path = ".".join(("sentry_sdk", "integrations", *parts))
 
+    if module_path.is_dir():
+        py_files = list(module_path.rglob("*.py"))
+    else:
+        py_files = [module_path.with_suffix(".py")]
+
     integration_dependencies = set()
-    for py_file in pathlib.Path(module_path).rglob("*.py"):
+    for py_file in py_files:
         source = py_file.read_text(encoding="utf-8")
         tree = ast.parse(source, filename=str(py_file))
         integration_dependencies.update(find_unrecognized_dependencies(tree))
