@@ -1069,8 +1069,12 @@ def test_span_origin(
         litellm_utils.executor.shutdown(wait=True)
 
     sentry_sdk.flush()
-    spans = [item.payload for item in items]
-    assert spans[1]["attributes"]["sentry.origin"] == "auto.ai.litellm"
+    spans = [
+        item.payload
+        for item in items
+        if item.payload["attributes"]["sentry.origin"] == "auto.ai.litellm"
+    ]
+    assert len(spans) == 1
 
 
 def test_multiple_providers(
