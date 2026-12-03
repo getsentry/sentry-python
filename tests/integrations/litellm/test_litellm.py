@@ -52,10 +52,10 @@ LITELLM_VERSION = package_version("litellm")
 
 
 def _reset_litellm_executor():
-    thread_pool_executor.executor = ThreadPoolExecutor(max_workers=100)
+    thread_pool_executor.executor = ThreadPoolExecutor(max_workers=100)  # type: ignore[misc]
     litellm_utils.executor = thread_pool_executor.executor
-    streaming_handler.executor = thread_pool_executor.executor
-    litellm_logging.executor = thread_pool_executor.executor
+    streaming_handler.executor = thread_pool_executor.executor  # type: ignore[misc]
+    litellm_logging.executor = thread_pool_executor.executor  # type: ignore[misc]
 
 
 @pytest.fixture()
