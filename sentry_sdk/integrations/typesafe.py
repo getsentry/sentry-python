@@ -4,14 +4,8 @@ from functools import wraps
 from typing import TYPE_CHECKING, cast
 
 import sentry_sdk
-from sentry_sdk.ai.utils import get_start_span_function
 from sentry_sdk.consts import OP, SPANDATA
 from sentry_sdk.integrations import DidNotEnable, Integration
-from sentry_sdk.scope import should_send_default_pii
-from sentry_sdk.tracing_utils import (
-    has_data_collection_enabled,
-    has_span_streaming_enabled,
-)
 
 if TYPE_CHECKING:
     from typing import (
@@ -25,26 +19,26 @@ if TYPE_CHECKING:
         Union,
     )
 
-    from typesafe_sdk import JSONContent
+    from typesafe_sdk import Content
     from typesafe_sdk._core.question_types import Questions
 
     class NoulModel(TypedDict):
         type: Literal["noul"]
-        instructions: NotRequired[JSONContent | None]
+        instructions: NotRequired[Content | None]
 
     class ChoiceModel(TypedDict):
         type: Literal["choice"]
-        criteria: NotRequired[Mapping[str, JSONContent | None]]
-        instructions: NotRequired[JSONContent | None]
+        criteria: NotRequired[Mapping[str, Content | None]]
+        instructions: NotRequired[Content | None]
 
     class ScoreModel(TypedDict):
         type: Literal["score"]
-        criteria: NotRequired[Sequence[JSONContent]]
-        instructions: NotRequired[JSONContent | None]
+        criteria: NotRequired[Sequence[Content]]
+        instructions: NotRequired[Content | None]
 
     class InputMessageModel(TypedDict):
         type: Literal["evaluation"]
-        state: NotRequired[JSONContent]
+        state: NotRequired[Content]
         questions: NotRequired[dict[str, Union[NoulModel, ChoiceModel, ScoreModel]]]
 
     class NoulEvaluationModel(TypedDict):
@@ -66,12 +60,25 @@ if TYPE_CHECKING:
 
 
 try:
-    from typesafe_sdk import Choice, ChoiceAnswer, Noul, NoulAnswer, Score, ScoreAnswer
+    from typesafe_sdk import (
+        Choice,
+        ChoiceAnswer,
+        Noul,
+        NoulAnswer,
+        Score,
+        ScoreAnswer,
+    )
     from typesafe_sdk._core.client.aio.client import AsyncTypeSafeClient
     from typesafe_sdk._core.client.sync.client import TypeSafeClient
     from typesafe_sdk._core.response_types import Answer, SystemOneResponse
 except ImportError:
     raise DidNotEnable("typesafe-sdk not installed")
+
+
+try:
+    from typesafe_sdk import Image
+except ImportError:
+    Image = None  # type: ignore[misc, assignment]
 
 
 class TypeSafeIntegration(Integration):
@@ -84,6 +91,16 @@ class TypeSafeIntegration(Integration):
         AsyncTypeSafeClient.system_one = _wrap_system_one_async(  # type: ignore[method-assign]
             AsyncTypeSafeClient.system_one
         )
+
+
+def _json_default(value: object) -> str:
+    """
+    Render an inline typesafe `Image` as its reference, mirroring the SDK's handling.
+    """
+    if Image is not None and isinstance(value, Image):
+        return str(value)
+
+    return "<unserializable>"
 
 
 def _transform_questions(
@@ -146,7 +163,7 @@ def _transform_questions(
             }
             if "criteria" in question:
                 choice["criteria"] = cast(
-                    "Mapping[str, JSONContent | None]", question["criteria"]
+                    "Mapping[str, Content | None]", question["criteria"]
                 )
             if "instructions" in question:
                 choice["instructions"] = question["instructions"]
@@ -159,7 +176,7 @@ def _transform_questions(
                 "type": question_type,
             }
             if "criteria" in question:
-                score["criteria"] = cast("Sequence[JSONContent]", question["criteria"])
+                score["criteria"] = cast("Sequence[Content]", question["criteria"])
             if "instructions" in question:
                 score["instructions"] = question["instructions"]
 
@@ -221,38 +238,19 @@ def _wrap_system_one(f: "Callable[..., Any]") -> "Callable[..., Any]":
         ):
             model = self._config.default_model
 
-        if has_span_streaming_enabled(client.options):
-            span = sentry_sdk.traces.start_span(
-                name=f"evaluate {model}".strip(),
-                attributes={
-                    "sentry.op": OP.GEN_AI_EVALUATE,
-                    "sentry.origin": TypeSafeIntegration.origin,
-                    SPANDATA.GEN_AI_PROVIDER_NAME: "typesafe",
-                    SPANDATA.GEN_AI_OPERATION_NAME: "evaluate",
-                },
-            )
-            set_on_span = span.set_attribute
-        else:
-            span = get_start_span_function()(
-                op=OP.GEN_AI_EVALUATE,
-                name=f"evaluate {model}".strip(),
-                origin=TypeSafeIntegration.origin,
-            )
-            span.set_data(SPANDATA.GEN_AI_PROVIDER_NAME, "typesafe")
-            span.set_data(SPANDATA.GEN_AI_OPERATION_NAME, "evaluate")
-            set_on_span = span.set_data
-
-        with span:
+        with sentry_sdk.start_span(
+            name=f"decide {model}".strip(),
+            attributes={
+                "sentry.op": OP.GEN_AI_DECIDE,
+                "sentry.origin": TypeSafeIntegration.origin,
+                SPANDATA.GEN_AI_PROVIDER_NAME: "typesafe",
+                SPANDATA.GEN_AI_OPERATION_NAME: "decide",
+            },
+        ) as span:
             if model is not None:
-                set_on_span(SPANDATA.GEN_AI_REQUEST_MODEL, model)
+                span.set_attribute(SPANDATA.GEN_AI_REQUEST_MODEL, model)
 
-            if (
-                has_data_collection_enabled(client.options)
-                and client.options["data_collection"]["gen_ai"]["inputs"]
-            ) or (
-                not has_data_collection_enabled(client.options)
-                and should_send_default_pii()
-            ):
+            if client.options["data_collection"]["gen_ai"]["inputs"]:
                 input_message: "InputMessageModel" = {
                     "type": "evaluation",
                 }
@@ -265,45 +263,43 @@ def _wrap_system_one(f: "Callable[..., Any]") -> "Callable[..., Any]":
                 if isinstance(questions, Mapping):
                     input_message["questions"] = _transform_questions(questions)
 
-                set_on_span(SPANDATA.GEN_AI_INPUT_MESSAGES, json.dumps([input_message]))
+                span.set_attribute(
+                    SPANDATA.GEN_AI_INPUT_MESSAGES,
+                    json.dumps([input_message], default=_json_default),
+                )
 
             response = f(self, *args, **kwargs)
 
             if not isinstance(response, SystemOneResponse):
                 return response
 
-            set_on_span(SPANDATA.GEN_AI_RESPONSE_MODEL, response.model)
+            span.set_attribute(SPANDATA.GEN_AI_RESPONSE_MODEL, response.model)
 
             if response.usage.input_tokens is not None:
-                set_on_span(
+                span.set_attribute(
                     SPANDATA.GEN_AI_USAGE_INPUT_TOKENS, response.usage.input_tokens
                 )
 
             if response.usage.output_tokens is not None:
-                set_on_span(
+                span.set_attribute(
                     SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS, response.usage.output_tokens
                 )
 
-            if (
-                has_data_collection_enabled(client.options)
-                and client.options["data_collection"]["gen_ai"]["outputs"]
-            ) or (
-                not has_data_collection_enabled(client.options)
-                and should_send_default_pii()
-            ):
-                set_on_span(
-                    SPANDATA.GEN_AI_OUTPUT_MESSAGES,
-                    json.dumps(
-                        [
-                            {
-                                "type": "evaluation",
-                                "answers": _transform_evaluation_answers(
-                                    response.answers
-                                ),
-                            }
-                        ]
-                    ),
-                )
+            if not client.options["data_collection"]["gen_ai"]["outputs"]:
+                return response
+
+            span.set_attribute(
+                SPANDATA.GEN_AI_OUTPUT_MESSAGES,
+                json.dumps(
+                    [
+                        {
+                            "type": "evaluation",
+                            "answers": _transform_evaluation_answers(response.answers),
+                        }
+                    ],
+                    default=_json_default,
+                ),
+            )
 
             return response
 
@@ -328,38 +324,19 @@ def _wrap_system_one_async(f: "Callable[..., Any]") -> "Callable[..., Any]":
         ):
             model = self._config.default_model
 
-        if has_span_streaming_enabled(client.options):
-            span = sentry_sdk.traces.start_span(
-                name=f"evaluate {model}".strip(),
-                attributes={
-                    "sentry.op": OP.GEN_AI_EVALUATE,
-                    "sentry.origin": TypeSafeIntegration.origin,
-                    SPANDATA.GEN_AI_PROVIDER_NAME: "typesafe",
-                    SPANDATA.GEN_AI_OPERATION_NAME: "evaluate",
-                },
-            )
-            set_on_span = span.set_attribute
-        else:
-            span = get_start_span_function()(
-                op=OP.GEN_AI_EVALUATE,
-                name=f"evaluate {model}".strip(),
-                origin=TypeSafeIntegration.origin,
-            )
-            span.set_data(SPANDATA.GEN_AI_PROVIDER_NAME, "typesafe")
-            span.set_data(SPANDATA.GEN_AI_OPERATION_NAME, "evaluate")
-            set_on_span = span.set_data
-
-        with span:
+        with sentry_sdk.start_span(
+            name=f"decide {model}".strip(),
+            attributes={
+                "sentry.op": OP.GEN_AI_DECIDE,
+                "sentry.origin": TypeSafeIntegration.origin,
+                SPANDATA.GEN_AI_PROVIDER_NAME: "typesafe",
+                SPANDATA.GEN_AI_OPERATION_NAME: "decide",
+            },
+        ) as span:
             if model is not None:
-                set_on_span(SPANDATA.GEN_AI_REQUEST_MODEL, model)
+                span.set_attribute(SPANDATA.GEN_AI_REQUEST_MODEL, model)
 
-            if (
-                has_data_collection_enabled(client.options)
-                and client.options["data_collection"]["gen_ai"]["inputs"]
-            ) or (
-                not has_data_collection_enabled(client.options)
-                and should_send_default_pii()
-            ):
+            if client.options["data_collection"]["gen_ai"]["inputs"]:
                 input_message: "InputMessageModel" = {
                     "type": "evaluation",
                 }
@@ -372,45 +349,43 @@ def _wrap_system_one_async(f: "Callable[..., Any]") -> "Callable[..., Any]":
                 if isinstance(questions, Mapping):
                     input_message["questions"] = _transform_questions(questions)
 
-                set_on_span(SPANDATA.GEN_AI_INPUT_MESSAGES, json.dumps([input_message]))
+                span.set_attribute(
+                    SPANDATA.GEN_AI_INPUT_MESSAGES,
+                    json.dumps([input_message], default=_json_default),
+                )
 
             response = await f(self, *args, **kwargs)
 
             if not isinstance(response, SystemOneResponse):
                 return response
 
-            set_on_span(SPANDATA.GEN_AI_RESPONSE_MODEL, response.model)
+            span.set_attribute(SPANDATA.GEN_AI_RESPONSE_MODEL, response.model)
 
             if response.usage.input_tokens is not None:
-                set_on_span(
+                span.set_attribute(
                     SPANDATA.GEN_AI_USAGE_INPUT_TOKENS, response.usage.input_tokens
                 )
 
             if response.usage.output_tokens is not None:
-                set_on_span(
+                span.set_attribute(
                     SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS, response.usage.output_tokens
                 )
 
-            if (
-                has_data_collection_enabled(client.options)
-                and client.options["data_collection"]["gen_ai"]["outputs"]
-            ) or (
-                not has_data_collection_enabled(client.options)
-                and should_send_default_pii()
-            ):
-                set_on_span(
-                    SPANDATA.GEN_AI_OUTPUT_MESSAGES,
-                    json.dumps(
-                        [
-                            {
-                                "type": "evaluation",
-                                "answers": _transform_evaluation_answers(
-                                    response.answers
-                                ),
-                            }
-                        ]
-                    ),
-                )
+            if not client.options["data_collection"]["gen_ai"]["outputs"]:
+                return response
+
+            span.set_attribute(
+                SPANDATA.GEN_AI_OUTPUT_MESSAGES,
+                json.dumps(
+                    [
+                        {
+                            "type": "evaluation",
+                            "answers": _transform_evaluation_answers(response.answers),
+                        }
+                    ],
+                    default=_json_default,
+                ),
+            )
 
             return response
 
