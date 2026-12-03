@@ -1069,8 +1069,12 @@ def test_span_origin(
         litellm_utils.executor.shutdown(wait=True)
 
     sentry_sdk.flush()
-    spans = [item.payload for item in items]
-    assert spans[1]["attributes"]["sentry.origin"] == "auto.ai.litellm"
+    spans = [
+        item.payload
+        for item in items
+        if item.payload["attributes"]["sentry.origin"] == "auto.ai.litellm"
+    ]
+    assert len(spans) == 1
 
 
 def test_multiple_providers(
@@ -1137,7 +1141,7 @@ def test_multiple_providers(
         return_value=anthropic_model_response,
     ):
         litellm.completion(
-            model="claude-3-opus-20240229",
+            model="anthropic/claude-3-opus-20240229",
             messages=messages,
             client=anthropic_client,
             api_key="test-key",
@@ -1239,7 +1243,7 @@ async def test_async_multiple_providers(
         return_value=anthropic_model_response,
     ):
         await litellm.acompletion(
-            model="claude-3-opus-20240229",
+            model="anthropic/claude-3-opus-20240229",
             messages=messages,
             client=anthropic_client,
             api_key="test-key",
