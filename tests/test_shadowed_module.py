@@ -8,6 +8,7 @@ import types
 import pytest
 
 from sentry_sdk import integrations
+from sentry_sdk.integrations import Integration
 
 
 def pytest_generate_tests(metafunc):
