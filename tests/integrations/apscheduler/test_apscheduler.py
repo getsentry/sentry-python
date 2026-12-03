@@ -44,8 +44,7 @@ def _run_once(trigger, func=ok_job, executor="threadpool", **job_kwargs):
     scheduler.add_executor(executor, alias="default")
     scheduler.add_listener(lambda event: finished.set(), DONE)
     job_kwargs.setdefault("id", "my-job")
-    # Naive UTC, as the scheduler runs in UTC. APScheduler < 3.7 only takes
-    # pytz timezones, so avoid passing tzinfo objects.
+    # The scheduler runs in UTC
     job_kwargs.setdefault(
         "next_run_time", datetime.now(timezone.utc).replace(tzinfo=None)
     )
@@ -216,7 +215,6 @@ def test_missed_run(sentry_init, capture_items):
     sentry_init(integrations=[APSchedulerIntegration()])
     items = capture_items("check_in")
 
-    # Nothing is sent, so Sentry reports the run as missed.
     _run_once(
         IntervalTrigger(hours=1, timezone="UTC"),
         next_run_time=datetime.now(timezone.utc).replace(tzinfo=None)
@@ -253,7 +251,7 @@ def test_missed_while_waiting_for_worker(sentry_init, capture_items):
     try:
         assert started.wait(timeout=10)
         # Waits behind the blocker in the only worker until it's past its grace
-        # time, after `in_progress` was sent.
+        # time, after `in_progress` was sent
         scheduler.add_job(
             ok_job,
             CronTrigger(**MONTHLY),
@@ -278,7 +276,7 @@ def test_missed_while_waiting_for_worker(sentry_init, capture_items):
 @pytest.mark.parametrize(
     "misfire_grace_time",
     # With a grace time, the earlier run times are missed and only the last
-    # one runs.
+    # one runs
     [None, 60],
 )
 def test_backlog(sentry_init, capture_items, misfire_grace_time):
@@ -364,7 +362,6 @@ def test_monitor_decorated_job(sentry_init, capture_items):
     _run_once(CronTrigger(**MONTHLY), func=decorated_job)
     check_ins = [item.payload for item in items]
 
-    # Only the decorator's check-ins.
     assert {c["monitor_slug"] for c in check_ins} == {"decorated"}
 
 

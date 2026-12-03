@@ -54,15 +54,14 @@ class APSchedulerIntegration(Integration):
 def _get_crontab_field(field: "BaseField") -> "Optional[str]":
     for expr in field.expressions:
         # Subclasses of AllExpression that aren't ranges are things like
-        # "last" or "1st mon", which crontabs can't express.
+        # "last" or "1st mon", which crontabs can't express
         if not (type(expr) is AllExpression or isinstance(expr, RangeExpression)):
             return None
     return str(field)
 
 
 def _get_crontab_day_of_week(field: "BaseField") -> "Optional[str]":
-    # APScheduler counts weekdays from Monday = 0, cron from Sunday = 0. Emit
-    # Monday = 1 ... Sunday = 7, which cron also accepts, so ranges stay ranges.
+    # APScheduler counts weekdays from Monday = 0, cron from Sunday = 0
     values = []
     for expr in field.expressions:
         if type(expr) is AllExpression:
@@ -89,22 +88,31 @@ def _get_crontab_day_of_week(field: "BaseField") -> "Optional[str]":
 def _get_crontab(trigger: "CronTrigger") -> "Optional[str]":
     fields = {field.name: field for field in trigger.fields}
 
-    # Sentry only takes 5-field crontabs.
     if str(fields["second"]) != "0":
         return None
     if str(fields["year"]) != "*" or str(fields["week"]) != "*":
         return None
 
     minute = _get_crontab_field(fields["minute"])
-    hour = _get_crontab_field(fields["hour"])
-    day = _get_crontab_field(fields["day"])
-    month = _get_crontab_field(fields["month"])
-    day_of_week = _get_crontab_day_of_week(fields["day_of_week"])
-    if None in (minute, hour, day, month, day_of_week):
+    if minute is None:
         return None
 
-    # APScheduler requires both day and day_of_week to match, cron requires
-    # either.
+    hour = _get_crontab_field(fields["hour"])
+    if hour is None:
+        return None
+
+    day = _get_crontab_field(fields["day"])
+    if day is None:
+        return None
+
+    month = _get_crontab_field(fields["month"])
+    if month is None:
+        return None
+
+    day_of_week = _get_crontab_day_of_week(fields["day_of_week"])
+    if day_of_week is None:
+        return None
+
     if day != "*" and day_of_week != "*":
         return None
 
@@ -149,8 +157,7 @@ def _open_check_ins(
     if getattr(job.func, "_sentry_monitored", False):
         return
 
-    # A generated id would create a new monitor on every restart and leave the
-    # old one alerting as missed. Fall back to the job name
+    # The generated id changes on every restart
     has_generated_id = _GENERATED_JOB_ID.fullmatch(job.id) is not None
     monitor_slug = job.name if has_generated_id else job.id
     if match_regex_list(monitor_slug, integration.exclude_cron_jobs):
@@ -223,11 +230,6 @@ def _close_check_in(
 
 
 def _patch_executor() -> None:
-    """
-    Executors are where APScheduler hands a due job off to run, and where it
-    receives the outcome of each run. `submit_job` sends an `in_progress`
-    check-in, `_run_job_success` closes it with the result.
-    """
     old_submit_job = BaseExecutor.submit_job
     old_run_job_success = BaseExecutor._run_job_success
 
