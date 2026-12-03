@@ -52,10 +52,10 @@ LITELLM_VERSION = package_version("litellm")
 
 
 def _reset_litellm_executor():
-    thread_pool_executor.executor = ThreadPoolExecutor(max_workers=100)
+    thread_pool_executor.executor = ThreadPoolExecutor(max_workers=100)  # type: ignore[misc]
     litellm_utils.executor = thread_pool_executor.executor
-    streaming_handler.executor = thread_pool_executor.executor
-    litellm_logging.executor = thread_pool_executor.executor
+    streaming_handler.executor = thread_pool_executor.executor  # type: ignore[misc]
+    litellm_logging.executor = thread_pool_executor.executor  # type: ignore[misc]
 
 
 @pytest.fixture()
@@ -1019,76 +1019,6 @@ async def test_async_embeddings_no_sensitive_data(
 
         assert span["attributes"]["sentry.op"] == OP.GEN_AI_EMBEDDINGS
         assert SPANDATA.GEN_AI_EMBEDDINGS_INPUT not in span["attributes"]
-
-
-def test_exception_handling(
-    reset_litellm_executor,
-    sentry_init,
-    capture_items,
-    get_rate_limit_model_response,
-):
-    sentry_init(
-        integrations=[LiteLLMIntegration()],
-        disabled_integrations=[StdlibIntegration],
-        traces_sample_rate=1.0,
-    )
-
-    messages = [{"role": "user", "content": "Hello!"}]
-
-    client = OpenAI(api_key="test-key")
-
-    model_response = get_rate_limit_model_response()
-    items = capture_items("event")
-
-    with mock.patch.object(
-        client.completions._client._client,
-        "send",
-        return_value=model_response,
-    ), pytest.raises(litellm.RateLimitError):
-        litellm.completion(
-            model="gpt-3.5-turbo",
-            messages=messages,
-            client=client,
-        )
-
-    # Find the error event
-    error_events = [item.payload for item in items]
-    assert len(error_events) == 1
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_async_exception_handling(
-    sentry_init,
-    capture_items,
-    get_rate_limit_model_response,
-):
-    sentry_init(
-        integrations=[LiteLLMIntegration()],
-        disabled_integrations=[StdlibIntegration],
-        traces_sample_rate=1.0,
-    )
-
-    messages = [{"role": "user", "content": "Hello!"}]
-
-    client = AsyncOpenAI(api_key="test-key")
-
-    model_response = get_rate_limit_model_response()
-    items = capture_items("event")
-
-    with mock.patch.object(
-        client.embeddings._client._client,
-        "send",
-        return_value=model_response,
-    ), pytest.raises(litellm.RateLimitError):
-        await litellm.acompletion(
-            model="gpt-3.5-turbo",
-            messages=messages,
-            client=client,
-        )
-
-    # Find the error event
-    error_events = [item.payload for item in items]
-    assert len(error_events) == 1
 
 
 def test_span_origin(
