@@ -1,53 +1,157 @@
-import sys
 import json
+import sys
 from collections.abc import Iterable
 from functools import wraps
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import sentry_sdk
-from sentry_sdk.ai.monitoring import record_token_usage
 from sentry_sdk.ai.utils import (
     GEN_AI_ALLOWED_MESSAGE_ROLES,
-    set_data_normalized,
     normalize_message_roles,
-    truncate_and_annotate_messages,
-    get_start_span_function,
+    set_data_normalized,
     transform_anthropic_content_part,
 )
-from sentry_sdk.consts import OP, SPANDATA, SPANSTATUS
-from sentry_sdk.integrations import _check_minimum_version, DidNotEnable, Integration
-from sentry_sdk.scope import should_send_default_pii
-from sentry_sdk.tracing_utils import set_span_errored
+from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
+from sentry_sdk.traces import Span
 from sentry_sdk.utils import (
     capture_internal_exceptions,
     event_from_exception,
-    package_version,
-    safe_serialize,
+    parse_version,
     reraise,
+    safe_serialize,
 )
 
 try:
     try:
         from anthropic import NotGiven
     except ImportError:
-        NotGiven = None
+        NotGiven = None  # type: ignore[misc,assignment]
 
     try:
         from anthropic import Omit
     except ImportError:
-        Omit = None
+        Omit = None  # type: ignore[misc,assignment]
 
+    from anthropic import AsyncStream, Stream
+    from anthropic import __version__ as ANTHROPIC_VERSION
+    from anthropic.lib.streaming import (
+        AsyncMessageStream,
+        AsyncMessageStreamManager,
+        MessageStream,
+        MessageStreamManager,
+    )
     from anthropic.resources import AsyncMessages, Messages
+    from anthropic.types import (
+        ContentBlockDeltaEvent,
+        ContentBlockStartEvent,
+        ContentBlockStopEvent,
+        MessageDeltaEvent,
+        MessageStartEvent,
+        MessageStopEvent,
+    )
 
     if TYPE_CHECKING:
         from anthropic.types import MessageStreamEvent, TextBlockParam
 except ImportError:
-    raise DidNotEnable("Anthropic not installed")
+    raise DidNotEnable("Anthropic not installed or incompatible")
+
+try:
+    from anthropic.types import ThinkingBlock, ThinkingDelta
+except ImportError:
+    ThinkingBlock = None  # type: ignore[assignment,misc]
+    ThinkingDelta = None  # type: ignore[assignment,misc]
 
 if TYPE_CHECKING:
-    from typing import Any, AsyncIterator, Iterator, List, Optional, Union
-    from sentry_sdk.tracing import Span
-    from sentry_sdk._types import TextPart
+    from typing import (
+        Any,
+        AsyncIterator,
+        Callable,
+        Coroutine,
+        Iterator,
+        Optional,
+        TypeVar,
+        Union,
+    )
+
+    from anthropic.lib.streaming import ParsedMessageStreamEvent
+    from anthropic.types import (
+        MessageParam,
+        ModelParam,
+        RawMessageStreamEvent,
+        TextBlockParam,
+        ToolUnionParam,
+    )
+
+    from sentry_sdk._types import ReasoningPart, TextPart
+
+    class _PatchedRawMessageStream(Stream[Any]):
+        _span: Span
+        _integration: "AnthropicIntegration"
+
+        _model: Optional[ModelParam]
+        _usage: "_RecordedUsage"
+        _content_blocks: "list[dict[str, Any]]"
+        _response_id: Optional[str]
+        _finish_reason: Optional[str]
+
+    class _PatchedMessageStream(MessageStream):
+        _span: Span
+        _integration: "AnthropicIntegration"
+
+        _model: Optional[ModelParam]
+        _usage: "_RecordedUsage"
+        _content_blocks: "list[dict[str, Any]]"
+        _response_id: Optional[str]
+        _finish_reason: Optional[str]
+
+    class _PatchedRawAsyncMessageStream(AsyncStream[Any]):
+        _span: Span
+        _integration: "AnthropicIntegration"
+
+        _model: Optional[ModelParam]
+        _usage: "_RecordedUsage"
+        _content_blocks: "list[dict[str, Any]]"
+        _response_id: Optional[str]
+        _finish_reason: Optional[str]
+
+    class _PatchedAsyncMessageStream(AsyncMessageStream):
+        _span: Span
+        _integration: "AnthropicIntegration"
+
+        _model: Optional[ModelParam]
+        _usage: "_RecordedUsage"
+        _content_blocks: "list[dict[str, Any]]"
+        _response_id: Optional[str]
+        _finish_reason: Optional[str]
+
+    class _PatchedMessageStreamManager(MessageStreamManager):
+        _span: Span
+        _integration: "AnthropicIntegration"
+
+        _max_tokens: int
+        _messages: Iterable[MessageParam]
+        _model: Optional[ModelParam]
+        _system: Optional[Union[str, Iterable[TextBlockParam]]]
+        _temperature: Optional[float]
+        _top_k: Optional[int]
+        _top_p: Optional[float]
+        _tools: Optional[Iterable[ToolUnionParam]]
+
+    class _PatchedAsyncMessageStreamManager(AsyncMessageStreamManager[Any]):
+        _span: Span
+        _integration: "AnthropicIntegration"
+
+        _max_tokens: int
+        _messages: Iterable[MessageParam]
+        _model: Optional[ModelParam]
+        _system: Optional[Union[str, Iterable[TextBlockParam]]]
+        _temperature: Optional[float]
+        _top_k: Optional[int]
+        _top_p: Optional[float]
+        _tools: Optional[Iterable[ToolUnionParam]]
+
+    _EventT = TypeVar("_EventT", RawMessageStreamEvent, "ParsedMessageStreamEvent[Any]")
 
 
 class _RecordedUsage:
@@ -55,44 +159,176 @@ class _RecordedUsage:
     input_tokens: int = 0
     cache_write_input_tokens: "Optional[int]" = 0
     cache_read_input_tokens: "Optional[int]" = 0
+    output_tokens_reasoning: int = 0
+
+
+class _StreamSpanContext:
+    """
+    Sets accumulated data on the stream's span and finishes the span on exit.
+    Is a no-op if the stream has no span set, i.e., when the span has already been finished.
+    """
+
+    def __init__(
+        self,
+        stream: "Union[Stream[RawMessageStreamEvent], MessageStream, AsyncStream[RawMessageStreamEvent], AsyncMessageStream]",
+        # Flag to avoid unreachable branches when the stream state is known to be initialized (stream._model, etc. are set).
+        guaranteed_streaming_state: bool = False,
+    ) -> None:
+        self._stream = stream
+        self._guaranteed_streaming_state = guaranteed_streaming_state
+
+    def __enter__(self) -> "_StreamSpanContext":
+        return self
+
+    def __exit__(
+        self,
+        exc_type: "Optional[type[BaseException]]",
+        exc_val: "Optional[BaseException]",
+        exc_tb: "Optional[Any]",
+    ) -> None:
+        with capture_internal_exceptions():
+            if not hasattr(self._stream, "_span"):
+                return
+
+            patched_stream = cast(
+                "Union[_PatchedRawMessageStream, _PatchedMessageStream, _PatchedRawAsyncMessageStream, _PatchedAsyncMessageStream]",
+                self._stream,
+            )
+
+            if not self._guaranteed_streaming_state and not hasattr(
+                patched_stream, "_model"
+            ):
+                patched_stream._span.__exit__(exc_type, exc_val, exc_tb)
+                del patched_stream._span
+                return
+
+            _set_streaming_output_data(
+                span=patched_stream._span,
+                integration=patched_stream._integration,
+                model=patched_stream._model,
+                usage=patched_stream._usage,
+                content_blocks=patched_stream._content_blocks,
+                response_id=patched_stream._response_id,
+                finish_reason=patched_stream._finish_reason,
+            )
+
+            patched_stream._span.__exit__(exc_type, exc_val, exc_tb)
+            del patched_stream._span
 
 
 class AnthropicIntegration(Integration):
     identifier = "anthropic"
     origin = f"auto.ai.{identifier}"
-
-    def __init__(self: "AnthropicIntegration", include_prompts: bool = True) -> None:
-        self.include_prompts = include_prompts
+    _version: "Union[tuple[int, ...], None]" = None
 
     @staticmethod
     def setup_once() -> None:
-        version = package_version("anthropic")
+        version = parse_version(ANTHROPIC_VERSION)
         _check_minimum_version(AnthropicIntegration, version)
+        AnthropicIntegration._version = version
 
-        Messages.create = _wrap_message_create(Messages.create)
-        AsyncMessages.create = _wrap_message_create_async(AsyncMessages.create)
+        """
+        client.messages.create(stream=True) can return an instance of the Stream class, which implements the iterator protocol.
+        Analogously, the function can return an AsyncStream, which implements the asynchronous iterator protocol.
+        The private _iterator variable and the close() method are patched. During iteration over the _iterator generator,
+        information from intercepted events is accumulated and used to populate output attributes on the AI Client Span.
+
+        The span can be finished in two places:
+        - When the user exits the context manager or directly calls close(), the patched close() finishes the span.
+        - When iteration ends, the finally block in the _iterator wrapper finishes the span.
+
+        Both paths may run. For example, the context manager exit can follow iterator exhaustion.
+        """
+        Messages.create = _wrap_message_create(Messages.create)  # type: ignore[method-assign]
+        Stream.close = _wrap_close(Stream.close)  # type: ignore[method-assign]
+
+        AsyncMessages.create = _wrap_message_create_async(AsyncMessages.create)  # type: ignore[method-assign]
+        AsyncStream.close = _wrap_async_close(AsyncStream.close)  # type: ignore[method-assign]
+
+        """
+        client.messages.stream() patches are analogous to the patches for client.messages.create(stream=True) described above.
+        """
+        Messages.stream = _wrap_message_stream(Messages.stream)  # type: ignore[method-assign]
+        MessageStreamManager.__enter__ = _wrap_message_stream_manager_enter(  # type: ignore[method-assign]
+            MessageStreamManager.__enter__
+        )
+
+        # Before https://github.com/anthropics/anthropic-sdk-python/commit/b1a1c0354a9aca450a7d512fdbdeb59c0ead688a
+        # MessageStream inherits from Stream, so patching Stream is sufficient on these versions.
+        if not issubclass(MessageStream, Stream):
+            MessageStream.close = _wrap_close(MessageStream.close)  # type: ignore[method-assign]
+
+        AsyncMessages.stream = _wrap_async_message_stream(AsyncMessages.stream)  # type: ignore[method-assign]
+        AsyncMessageStreamManager.__aenter__ = (  # type: ignore[method-assign]
+            _wrap_async_message_stream_manager_aenter(
+                AsyncMessageStreamManager.__aenter__
+            )
+        )
+
+        # Before https://github.com/anthropics/anthropic-sdk-python/commit/b1a1c0354a9aca450a7d512fdbdeb59c0ead688a
+        # AsyncMessageStream inherits from AsyncStream, so patching Stream is sufficient on these versions.
+        if not issubclass(AsyncMessageStream, AsyncStream):
+            AsyncMessageStream.close = _wrap_async_close(AsyncMessageStream.close)  # type: ignore[method-assign]
+
+        try:
+            from functools import cached_property  # noqa: PLC0415
+        except ImportError:
+            return
+
+        # In newer anthropic SDK versions, _iterator is a cached_property instead of being eagerly assigned in __init__.
+        # This is good for us, since we do a global patch instead of patching _iterator on every instance.
+        # We also should apply a global patch to keep the cached "_iterator" lazy.
+        if isinstance(Stream.__dict__.get("_iterator"), cached_property):
+            _original_stream_iterator = Stream._iterator.func  # type: ignore[attr-defined]
+
+            def _sentry_patched_stream_iterator(self: "Stream[Any]") -> "Any":
+                iterator = _original_stream_iterator(self)
+                if not hasattr(self, "_span"):
+                    return iterator
+                return _wrap_synchronous_message_iterator(
+                    cast("_PatchedRawMessageStream", self), iterator
+                )
+
+            patched = cached_property(_sentry_patched_stream_iterator)
+            patched.__set_name__(Stream, "_iterator")
+            Stream._iterator = patched  # type: ignore[assignment,method-assign]
+
+        if isinstance(AsyncStream.__dict__.get("_iterator"), cached_property):
+            _original_async_stream_iterator = AsyncStream._iterator.func  # type: ignore[attr-defined]
+
+            def _sentry_patched_async_stream_iterator(
+                self: "AsyncStream[Any]",
+            ) -> "Any":
+                iterator = _original_async_stream_iterator(self)
+                if not hasattr(self, "_span"):
+                    return iterator
+                return _wrap_asynchronous_message_iterator(
+                    cast("_PatchedRawAsyncMessageStream", self), iterator
+                )
+
+            patched = cached_property(_sentry_patched_async_stream_iterator)
+            patched.__set_name__(AsyncStream, "_iterator")
+            AsyncStream._iterator = patched  # type: ignore[assignment,method-assign]
 
 
 def _capture_exception(exc: "Any") -> None:
-    set_span_errored()
-
     event, hint = event_from_exception(
         exc,
-        client_options=sentry_sdk.get_client().options,
         mechanism={"type": "anthropic", "handled": False},
     )
     sentry_sdk.capture_event(event, hint=hint)
 
 
-def _get_token_usage(result: "Messages") -> "tuple[int, int, int, int]":
+def _get_token_usage(result: "Messages") -> "tuple[int, int, int, int, int]":
     """
     Get token usage from the Anthropic response.
-    Returns: (input_tokens, output_tokens, cache_read_input_tokens, cache_write_input_tokens)
+    Returns: (input_tokens, output_tokens, cache_read_input_tokens, cache_write_input_tokens, output_tokens_reasoning)
     """
     input_tokens = 0
     output_tokens = 0
     cache_read_input_tokens = 0
     cache_write_input_tokens = 0
+    output_tokens_reasoning = 0
     if hasattr(result, "usage"):
         usage = result.usage
         if hasattr(usage, "input_tokens") and isinstance(usage.input_tokens, int):
@@ -107,12 +343,22 @@ def _get_token_usage(result: "Messages") -> "tuple[int, int, int, int]":
             usage.cache_creation_input_tokens, int
         ):
             cache_write_input_tokens = usage.cache_creation_input_tokens
+        if hasattr(usage, "output_tokens_details"):
+            reasoning = getattr(usage.output_tokens_details, "thinking_tokens", None)
+            if isinstance(reasoning, int):
+                output_tokens_reasoning = reasoning
+
+    # Anthropic's input_tokens excludes cached/cache_write tokens.
+    # Normalize to total input tokens so downstream cost calculations
+    # (input_tokens - cached) don't produce negative values.
+    input_tokens += cache_read_input_tokens + cache_write_input_tokens
 
     return (
         input_tokens,
         output_tokens,
         cache_read_input_tokens,
         cache_write_input_tokens,
+        output_tokens_reasoning,
     )
 
 
@@ -120,20 +366,32 @@ def _collect_ai_data(
     event: "MessageStreamEvent",
     model: "str | None",
     usage: "_RecordedUsage",
-    content_blocks: "list[str]",
-) -> "tuple[str | None, _RecordedUsage, list[str]]":
+    content_blocks: "list[dict[str, Any]]",
+    response_id: "str | None" = None,
+    finish_reason: "str | None" = None,
+) -> "tuple[str | None, _RecordedUsage, list[dict[str, Any]], str | None, str | None]":
     """
     Collect model information, token usage, and collect content blocks from the AI streaming response.
     """
     with capture_internal_exceptions():
         if hasattr(event, "type"):
             if event.type == "content_block_start":
-                pass
+                if ThinkingBlock is not None and isinstance(
+                    event.content_block, ThinkingBlock
+                ):
+                    content_blocks.append({"type": "thinking", "thinking": ""})
+                elif event.content_block.type in ("text", "tool_use"):
+                    content_blocks.append({"type": "text", "text": ""})
+                else:
+                    content_blocks.append({"type": event.content_block.type})
             elif event.type == "content_block_delta":
-                if hasattr(event.delta, "text"):
-                    content_blocks.append(event.delta.text)
+                block = content_blocks[event.index]
+                if ThinkingDelta is not None and isinstance(event.delta, ThinkingDelta):
+                    block["thinking"] += event.delta.thinking
+                elif hasattr(event.delta, "text"):
+                    block["text"] += event.delta.text
                 elif hasattr(event.delta, "partial_json"):
-                    content_blocks.append(event.delta.partial_json)
+                    block["text"] += event.delta.partial_json
             elif event.type == "content_block_stop":
                 pass
 
@@ -141,6 +399,7 @@ def _collect_ai_data(
             # https://github.com/anthropics/anthropic-sdk-python/blob/9c485f6966e10ae0ea9eabb3a921d2ea8145a25b/src/anthropic/lib/streaming/_messages.py#L433-L518
             if event.type == "message_start":
                 model = event.message.model or model
+                response_id = event.message.id
 
                 incoming_usage = event.message.usage
                 usage.output_tokens = incoming_usage.output_tokens
@@ -153,10 +412,21 @@ def _collect_ai_data(
                     incoming_usage, "cache_read_input_tokens", None
                 )
 
+                output_tokens_details = getattr(
+                    incoming_usage, "output_tokens_details", None
+                )
+                thinking_tokens = getattr(
+                    output_tokens_details, "thinking_tokens", None
+                )
+                if thinking_tokens is not None:
+                    usage.output_tokens_reasoning = thinking_tokens
+
                 return (
                     model,
                     usage,
                     content_blocks,
+                    response_id,
+                    finish_reason,
                 )
 
             # Counterintuitive, but message_delta contains cumulative token counts :)
@@ -179,18 +449,28 @@ def _collect_ai_data(
                 )
                 if cache_read_input_tokens is not None:
                     usage.cache_read_input_tokens = cache_read_input_tokens
+
+                output_tokens_details = getattr(
+                    event.usage, "output_tokens_details", None
+                )
+                thinking_tokens = getattr(
+                    output_tokens_details, "thinking_tokens", None
+                )
+                if thinking_tokens is not None:
+                    usage.output_tokens_reasoning = thinking_tokens
                 # TODO: Record event.usage.server_tool_use
 
-                return (
-                    model,
-                    usage,
-                    content_blocks,
-                )
+                if event.delta.stop_reason is not None:
+                    finish_reason = event.delta.stop_reason
+
+                return (model, usage, content_blocks, response_id, finish_reason)
 
     return (
         model,
         usage,
         content_blocks,
+        response_id,
+        finish_reason,
     )
 
 
@@ -236,30 +516,51 @@ def _transform_system_instructions(
     ]
 
 
-def _set_input_data(
-    span: "Span", kwargs: "dict[str, Any]", integration: "AnthropicIntegration"
+def _set_common_input_data(
+    span: "Span",
+    integration: "AnthropicIntegration",
+    max_tokens: "int",
+    messages: "Iterable[MessageParam]",
+    model: "Optional[ModelParam]",
+    system: "Optional[Union[str, Iterable[TextBlockParam]]]",
+    temperature: "Optional[float]",
+    top_k: "Optional[int]",
+    top_p: "Optional[float]",
+    tools: "Optional[Iterable[ToolUnionParam]]",
 ) -> None:
     """
     Set input data for the span based on the provided keyword arguments for the anthropic message creation.
     """
-    set_data_normalized(span, SPANDATA.GEN_AI_OPERATION_NAME, "chat")
-    system_instructions: "Union[str, Iterable[TextBlockParam]]" = kwargs.get("system")  # type: ignore
-    messages = kwargs.get("messages")
-    if (
-        messages is not None
-        and len(messages) > 0
-        and should_send_default_pii()
-        and integration.include_prompts
-    ):
-        if isinstance(system_instructions, str) or isinstance(
-            system_instructions, Iterable
-        ):
-            span.set_data(
-                SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS,
-                json.dumps(_transform_system_instructions(system_instructions)),
+    span.set_attribute(SPANDATA.GEN_AI_PROVIDER_NAME, "anthropic")
+    span.set_attribute(SPANDATA.GEN_AI_OPERATION_NAME, "chat")
+
+    if max_tokens is not None and _is_given(max_tokens):
+        span.set_attribute(SPANDATA.GEN_AI_REQUEST_MAX_TOKENS, max_tokens)
+    if model is not None and _is_given(model):
+        span.set_attribute(SPANDATA.GEN_AI_REQUEST_MODEL, model)
+    if temperature is not None and _is_given(temperature):
+        span.set_attribute(SPANDATA.GEN_AI_REQUEST_TEMPERATURE, temperature)
+    if top_k is not None and _is_given(top_k):
+        span.set_attribute(SPANDATA.GEN_AI_REQUEST_TOP_K, top_k)
+    if top_p is not None and _is_given(top_p):
+        span.set_attribute(SPANDATA.GEN_AI_REQUEST_TOP_P, top_p)
+
+    if sentry_sdk.get_client().options["data_collection"]["gen_ai"]["inputs"]:
+        if tools is not None and _is_given(tools) and len(tools) > 0:  # type: ignore
+            span.set_attribute(
+                SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS, safe_serialize(tools)
             )
 
-        normalized_messages = []
+        if messages is None or len(messages) == 0:  # type: ignore
+            return
+
+        if isinstance(system, str) or isinstance(system, Iterable):
+            span.set_attribute(
+                SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS,
+                json.dumps(_transform_system_instructions(system)),
+            )
+
+        normalized_messages: "list[Any]" = []
         for message in messages:
             if (
                 message.get("role") == GEN_AI_ALLOWED_MESSAGE_ROLES.USER
@@ -290,7 +591,7 @@ def _set_input_data(
                     )
             else:
                 # Transform content for non-list messages or assistant messages
-                transformed_message = message.copy()
+                transformed_message: "dict[str, Any]" = dict(message)
                 if "content" in transformed_message:
                     content = transformed_message["content"]
                     if isinstance(content, (list, tuple)):
@@ -303,38 +604,97 @@ def _set_input_data(
                 normalized_messages.append(transformed_message)
 
         role_normalized_messages = normalize_message_roles(normalized_messages)
-        scope = sentry_sdk.get_current_scope()
-        messages_data = truncate_and_annotate_messages(
-            role_normalized_messages, span, scope
-        )
-        if messages_data is not None:
-            set_data_normalized(
-                span, SPANDATA.GEN_AI_REQUEST_MESSAGES, messages_data, unpack=False
-            )
 
-    set_data_normalized(
-        span, SPANDATA.GEN_AI_RESPONSE_STREAMING, kwargs.get("stream", False)
+        set_data_normalized(
+            span,
+            SPANDATA.GEN_AI_REQUEST_MESSAGES,
+            role_normalized_messages,
+            unpack=False,
+        )
+
+
+def _set_create_input_data(
+    span: "Span",
+    kwargs: "dict[str, Any]",
+    integration: "AnthropicIntegration",
+) -> None:
+    """
+    Set input data for the span based on the provided keyword arguments for the anthropic message creation.
+    """
+    span.set_attribute(SPANDATA.GEN_AI_RESPONSE_STREAMING, kwargs.get("stream", False))
+
+    _set_common_input_data(
+        span=span,
+        integration=integration,
+        max_tokens=kwargs.get("max_tokens"),  # type: ignore
+        messages=kwargs.get("messages"),  # type: ignore
+        model=kwargs.get("model"),
+        system=kwargs.get("system"),
+        temperature=kwargs.get("temperature"),
+        top_k=kwargs.get("top_k"),
+        top_p=kwargs.get("top_p"),
+        tools=kwargs.get("tools"),
     )
 
-    kwargs_keys_to_attributes = {
-        "max_tokens": SPANDATA.GEN_AI_REQUEST_MAX_TOKENS,
-        "model": SPANDATA.GEN_AI_REQUEST_MODEL,
-        "temperature": SPANDATA.GEN_AI_REQUEST_TEMPERATURE,
-        "top_k": SPANDATA.GEN_AI_REQUEST_TOP_K,
-        "top_p": SPANDATA.GEN_AI_REQUEST_TOP_P,
-    }
-    for key, attribute in kwargs_keys_to_attributes.items():
-        value = kwargs.get(key)
 
-        if value is not None and _is_given(value):
-            set_data_normalized(span, attribute, value)
+def _wrap_synchronous_message_iterator(
+    stream: "Union[_PatchedRawMessageStream, _PatchedMessageStream]",
+    iterator: "Iterator[_EventT]",
+) -> "Iterator[_EventT]":
+    """
+    Sets information received while iterating the response stream on the AI Client Span.
+    Responsible for closing the AI Client Span unless the span has already been closed in the close() patch.
+    """
+    with _StreamSpanContext(stream, guaranteed_streaming_state=True):
+        for event in iterator:
+            # Message and content types are aliases for corresponding Raw* types, introduced in
+            # https://github.com/anthropics/anthropic-sdk-python/commit/bc9d11cd2addec6976c46db10b7c89a8c276101a
+            if not isinstance(
+                event,
+                (
+                    MessageStartEvent,
+                    MessageDeltaEvent,
+                    MessageStopEvent,
+                    ContentBlockStartEvent,
+                    ContentBlockDeltaEvent,
+                    ContentBlockStopEvent,
+                ),
+            ):
+                yield event
+                continue
 
-    # Input attributes: Tools
-    tools = kwargs.get("tools")
-    if tools is not None and _is_given(tools) and len(tools) > 0:
-        set_data_normalized(
-            span, SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS, safe_serialize(tools)
-        )
+            _accumulate_event_data(stream, event)
+            yield event
+
+
+async def _wrap_asynchronous_message_iterator(
+    stream: "Union[_PatchedRawAsyncMessageStream, _PatchedAsyncMessageStream]",
+    iterator: "AsyncIterator[_EventT]",
+) -> "AsyncIterator[_EventT]":
+    """
+    Sets information received while iterating the response stream on the AI Client Span.
+    Responsible for closing the AI Client Span unless the span has already been closed in the close() patch.
+    """
+    with _StreamSpanContext(stream, guaranteed_streaming_state=True):
+        async for event in iterator:
+            # Message and content types are aliases for corresponding Raw* types, introduced in
+            # https://github.com/anthropics/anthropic-sdk-python/commit/bc9d11cd2addec6976c46db10b7c89a8c276101a
+            if not isinstance(
+                event,
+                (
+                    MessageStartEvent,
+                    MessageDeltaEvent,
+                    MessageStopEvent,
+                    ContentBlockStartEvent,
+                    ContentBlockDeltaEvent,
+                    ContentBlockStopEvent,
+                ),
+            ):
+                yield event
+                continue
+
+            _accumulate_event_data(stream, event)
+            yield event
 
 
 def _set_output_data(
@@ -345,52 +705,85 @@ def _set_output_data(
     output_tokens: "int | None",
     cache_read_input_tokens: "int | None",
     cache_write_input_tokens: "int | None",
-    content_blocks: "list[Any]",
-    finish_span: bool = False,
+    content_blocks: "list[dict[str, Any]]",
+    response_id: "str | None" = None,
+    finish_reason: "str | None" = None,
+    output_tokens_reasoning: "int | None" = None,
 ) -> None:
     """
     Set output data for the span based on the AI response."""
-    span.set_data(SPANDATA.GEN_AI_RESPONSE_MODEL, model)
-    if should_send_default_pii() and integration.include_prompts:
-        output_messages: "dict[str, list[Any]]" = {
-            "response": [],
-            "tool": [],
-        }
+    if model is not None:
+        span.set_attribute(SPANDATA.GEN_AI_RESPONSE_MODEL, model)
+    if response_id is not None:
+        span.set_attribute(SPANDATA.GEN_AI_RESPONSE_ID, response_id)
+    if finish_reason is not None:
+        span.set_attribute(SPANDATA.GEN_AI_RESPONSE_FINISH_REASONS, [finish_reason])
+
+    if sentry_sdk.get_client().options["data_collection"]["gen_ai"]["outputs"]:
+        parts: "list[Union[TextPart, ReasoningPart]]" = []
+        tool_calls = []
 
         for output in content_blocks:
             if output["type"] == "text":
-                output_messages["response"].append(output["text"])
+                parts.append({"type": "text", "content": output["text"]})
+            elif output["type"] == "thinking":
+                parts.append({"type": "reasoning", "content": output["thinking"]})
             elif output["type"] == "tool_use":
-                output_messages["tool"].append(output)
+                tool_calls.append(output)
 
-        if len(output_messages["tool"]) > 0:
+        if len(tool_calls) > 0:
             set_data_normalized(
                 span,
                 SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS,
-                output_messages["tool"],
+                tool_calls,
                 unpack=False,
             )
 
-        if len(output_messages["response"]) > 0:
+        if len(parts) > 0:
             set_data_normalized(
-                span, SPANDATA.GEN_AI_RESPONSE_TEXT, output_messages["response"]
+                span,
+                SPANDATA.GEN_AI_OUTPUT_MESSAGES,
+                [{"role": "assistant", "parts": parts}],
+                unpack=False,
             )
 
-    record_token_usage(
-        span,
-        input_tokens=input_tokens,
-        output_tokens=output_tokens,
-        input_tokens_cached=cache_read_input_tokens,
-        input_tokens_cache_write=cache_write_input_tokens,
-    )
+    if input_tokens is not None:
+        span.set_attribute(SPANDATA.GEN_AI_USAGE_INPUT_TOKENS, input_tokens)
 
-    if finish_span:
-        span.__exit__(None, None, None)
+    if cache_read_input_tokens is not None:
+        span.set_attribute(
+            SPANDATA.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS, cache_read_input_tokens
+        )
+
+    if cache_write_input_tokens is not None:
+        span.set_attribute(
+            SPANDATA.GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS,
+            cache_write_input_tokens,
+        )
+
+    if output_tokens is not None:
+        span.set_attribute(SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS, output_tokens)
+
+    if output_tokens_reasoning is not None:
+        span.set_attribute(
+            SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS_REASONING, output_tokens_reasoning
+        )
+
+    if input_tokens is not None and output_tokens is not None:
+        span.set_attribute(
+            SPANDATA.GEN_AI_USAGE_TOTAL_TOKENS, input_tokens + output_tokens
+        )
 
 
-def _sentry_patched_create_common(f: "Any", *args: "Any", **kwargs: "Any") -> "Any":
+def _sentry_patched_create_sync(f: "Any", *args: "Any", **kwargs: "Any") -> "Any":
+    """
+    Creates and manages an AI Client Span for both non-streaming and streaming calls.
+    """
     integration = kwargs.pop("integration")
     if integration is None:
+        return f(*args, **kwargs)
+
+    if sentry_sdk.get_current_scope()._agent_framework_chat_generation_entered:
         return f(*args, **kwargs)
 
     if "messages" not in kwargs:
@@ -403,16 +796,45 @@ def _sentry_patched_create_common(f: "Any", *args: "Any", **kwargs: "Any") -> "A
 
     model = kwargs.get("model", "")
 
-    span = get_start_span_function()(
-        op=OP.GEN_AI_CHAT,
+    span = sentry_sdk.start_span(
         name=f"chat {model}".strip(),
-        origin=AnthropicIntegration.origin,
+        attributes={
+            "sentry.op": OP.GEN_AI_CHAT,
+            "sentry.origin": AnthropicIntegration.origin,
+        },
     )
-    span.__enter__()
 
-    _set_input_data(span, kwargs, integration)
+    _set_create_input_data(span, kwargs, integration)
 
-    result = yield f, args, kwargs
+    try:
+        result = f(*args, **kwargs)
+    except Exception as exc:
+        exc_info = sys.exc_info()
+        with capture_internal_exceptions():
+            _capture_exception(exc)
+            span.__exit__(*exc_info)
+        reraise(*exc_info)
+
+    if isinstance(result, Stream):
+        result._span = span  # type: ignore[attr-defined]
+        result._integration = integration  # type: ignore[attr-defined]
+
+        _initialize_data_accumulation_state(result)
+        # New versions use global patch since _iterator was changed to a cached property.
+        if (
+            AnthropicIntegration._version is not None
+            and AnthropicIntegration._version
+            < (
+                1,
+                14,
+            )
+        ):
+            result._iterator = _wrap_synchronous_message_iterator(  # type: ignore[misc]
+                cast("_PatchedRawMessageStream", result),
+                result._iterator,
+            )
+
+        return result
 
     with capture_internal_exceptions():
         if hasattr(result, "content"):
@@ -421,6 +843,7 @@ def _sentry_patched_create_common(f: "Any", *args: "Any", **kwargs: "Any") -> "A
                 output_tokens,
                 cache_read_input_tokens,
                 cache_write_input_tokens,
+                output_tokens_reasoning,
             ) = _get_token_usage(result)
 
             content_blocks = []
@@ -440,160 +863,442 @@ def _sentry_patched_create_common(f: "Any", *args: "Any", **kwargs: "Any") -> "A
                 output_tokens=output_tokens,
                 cache_read_input_tokens=cache_read_input_tokens,
                 cache_write_input_tokens=cache_write_input_tokens,
+                output_tokens_reasoning=output_tokens_reasoning,
                 content_blocks=content_blocks,
-                finish_span=True,
+                response_id=getattr(result, "id", None),
+                finish_reason=getattr(result, "stop_reason", None),
             )
 
-        # Streaming response
-        elif hasattr(result, "_iterator"):
-            old_iterator = result._iterator
+        span.__exit__(None, None, None)
 
-            def new_iterator() -> "Iterator[MessageStreamEvent]":
-                model = None
-                usage = _RecordedUsage()
-                content_blocks: "list[str]" = []
+    return result
 
-                for event in old_iterator:
-                    (
-                        model,
-                        usage,
-                        content_blocks,
-                    ) = _collect_ai_data(
-                        event,
-                        model,
-                        usage,
-                        content_blocks,
-                    )
-                    yield event
 
-                _set_output_data(
-                    span=span,
-                    integration=integration,
-                    model=model,
-                    input_tokens=usage.input_tokens,
-                    output_tokens=usage.output_tokens,
-                    cache_read_input_tokens=usage.cache_read_input_tokens,
-                    cache_write_input_tokens=usage.cache_write_input_tokens,
-                    content_blocks=[{"text": "".join(content_blocks), "type": "text"}],
-                    finish_span=True,
-                )
+async def _sentry_patched_create_async(
+    f: "Any", *args: "Any", **kwargs: "Any"
+) -> "Any":
+    """
+    Creates and manages an AI Client Span for both non-streaming and streaming calls.
+    """
+    integration = kwargs.pop("integration")
+    if integration is None:
+        return await f(*args, **kwargs)
 
-            async def new_iterator_async() -> "AsyncIterator[MessageStreamEvent]":
-                model = None
-                usage = _RecordedUsage()
-                content_blocks: "list[str]" = []
+    if sentry_sdk.get_current_scope()._agent_framework_chat_generation_entered:
+        return await f(*args, **kwargs)
 
-                async for event in old_iterator:
-                    (
-                        model,
-                        usage,
-                        content_blocks,
-                    ) = _collect_ai_data(
-                        event,
-                        model,
-                        usage,
-                        content_blocks,
-                    )
-                    yield event
+    if "messages" not in kwargs:
+        return await f(*args, **kwargs)
 
-                _set_output_data(
-                    span=span,
-                    integration=integration,
-                    model=model,
-                    input_tokens=usage.input_tokens,
-                    output_tokens=usage.output_tokens,
-                    cache_read_input_tokens=usage.cache_read_input_tokens,
-                    cache_write_input_tokens=usage.cache_write_input_tokens,
-                    content_blocks=[{"text": "".join(content_blocks), "type": "text"}],
-                    finish_span=True,
-                )
+    try:
+        iter(kwargs["messages"])
+    except TypeError:
+        return await f(*args, **kwargs)
 
-            if str(type(result._iterator)) == "<class 'async_generator'>":
-                result._iterator = new_iterator_async()
-            else:
-                result._iterator = new_iterator()
+    model = kwargs.get("model", "")
 
-        else:
-            span.set_data("unknown_response", True)
-            span.__exit__(None, None, None)
+    span = sentry_sdk.start_span(
+        name=f"chat {model}".strip(),
+        attributes={
+            "sentry.op": OP.GEN_AI_CHAT,
+            "sentry.origin": AnthropicIntegration.origin,
+        },
+    )
+
+    _set_create_input_data(span, kwargs, integration)
+
+    try:
+        result = await f(*args, **kwargs)
+    except Exception as exc:
+        exc_info = sys.exc_info()
+        with capture_internal_exceptions():
+            _capture_exception(exc)
+            span.__exit__(*exc_info)
+        reraise(*exc_info)
+
+    if isinstance(result, AsyncStream):
+        result._span = span  # type: ignore[attr-defined]
+        result._integration = integration  # type: ignore[attr-defined]
+
+        _initialize_data_accumulation_state(result)
+        # New versions use global patch since _iterator was changed to a cached property.
+        if (
+            AnthropicIntegration._version is not None
+            and AnthropicIntegration._version
+            < (
+                1,
+                14,
+            )
+        ):
+            result._iterator = _wrap_asynchronous_message_iterator(  # type: ignore[misc]
+                cast("_PatchedRawAsyncMessageStream", result),
+                result._iterator,
+            )
+
+        return result
+
+    with capture_internal_exceptions():
+        if hasattr(result, "content"):
+            (
+                input_tokens,
+                output_tokens,
+                cache_read_input_tokens,
+                cache_write_input_tokens,
+                output_tokens_reasoning,
+            ) = _get_token_usage(result)
+
+            content_blocks = []
+            for content_block in result.content:
+                if hasattr(content_block, "to_dict"):
+                    content_blocks.append(content_block.to_dict())
+                elif hasattr(content_block, "model_dump"):
+                    content_blocks.append(content_block.model_dump())
+                elif hasattr(content_block, "text"):
+                    content_blocks.append({"type": "text", "text": content_block.text})
+
+            _set_output_data(
+                span=span,
+                integration=integration,
+                model=getattr(result, "model", None),
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                cache_read_input_tokens=cache_read_input_tokens,
+                cache_write_input_tokens=cache_write_input_tokens,
+                output_tokens_reasoning=output_tokens_reasoning,
+                content_blocks=content_blocks,
+                response_id=getattr(result, "id", None),
+                finish_reason=getattr(result, "stop_reason", None),
+            )
+
+        span.__exit__(None, None, None)
 
     return result
 
 
 def _wrap_message_create(f: "Any") -> "Any":
-    def _execute_sync(f: "Any", *args: "Any", **kwargs: "Any") -> "Any":
-        gen = _sentry_patched_create_common(f, *args, **kwargs)
-
-        try:
-            f, args, kwargs = next(gen)
-        except StopIteration as e:
-            return e.value
-
-        try:
-            try:
-                result = f(*args, **kwargs)
-            except Exception as exc:
-                exc_info = sys.exc_info()
-                with capture_internal_exceptions():
-                    _capture_exception(exc)
-                reraise(*exc_info)
-
-            return gen.send(result)
-        except StopIteration as e:
-            return e.value
-
     @wraps(f)
-    def _sentry_patched_create_sync(*args: "Any", **kwargs: "Any") -> "Any":
+    def _sentry_wrapped_create_sync(*args: "Any", **kwargs: "Any") -> "Any":
         integration = sentry_sdk.get_client().get_integration(AnthropicIntegration)
         kwargs["integration"] = integration
 
-        try:
-            return _execute_sync(f, *args, **kwargs)
-        finally:
-            span = sentry_sdk.get_current_span()
-            if span is not None and span.status == SPANSTATUS.INTERNAL_ERROR:
-                with capture_internal_exceptions():
-                    span.__exit__(None, None, None)
+        return _sentry_patched_create_sync(f, *args, **kwargs)
 
-    return _sentry_patched_create_sync
+    return _sentry_wrapped_create_sync
+
+
+def _initialize_data_accumulation_state(
+    stream: "Union[Stream[RawMessageStreamEvent], MessageStream, AsyncStream[RawMessageStreamEvent], AsyncMessageStream]",
+) -> None:
+    """
+    Initialize fields for accumulating output on the Stream instance.
+    """
+    if not hasattr(stream, "_model"):
+        stream._model = None  # type: ignore[union-attr]
+        stream._usage = _RecordedUsage()  # type: ignore[union-attr]
+        stream._content_blocks = []  # type: ignore[union-attr]
+        stream._response_id = None  # type: ignore[union-attr]
+        stream._finish_reason = None  # type: ignore[union-attr]
+
+
+def _accumulate_event_data(
+    stream: "Union[_PatchedRawMessageStream, _PatchedMessageStream, _PatchedRawAsyncMessageStream, _PatchedAsyncMessageStream]",
+    event: "RawMessageStreamEvent",
+) -> None:
+    """
+    Update accumulated output from a single stream event.
+    """
+    (model, usage, content_blocks, response_id, finish_reason) = _collect_ai_data(
+        event,
+        stream._model,
+        stream._usage,
+        stream._content_blocks,
+        stream._response_id,
+        stream._finish_reason,
+    )
+
+    stream._model = model
+    stream._usage = usage
+    stream._content_blocks = content_blocks
+    stream._response_id = response_id
+    stream._finish_reason = finish_reason
+
+
+def _set_streaming_output_data(
+    span: "Span",
+    integration: "AnthropicIntegration",
+    model: "Optional[str]",
+    usage: "_RecordedUsage",
+    content_blocks: "list[dict[str, Any]]",
+    response_id: "Optional[str]",
+    finish_reason: "Optional[str]",
+) -> None:
+    """
+    Set output attributes on the AI Client Span.
+    """
+    # Anthropic's input_tokens excludes cached/cache_write tokens.
+    # Normalize to total input tokens for correct cost calculations.
+    total_input = (
+        usage.input_tokens
+        + (usage.cache_read_input_tokens or 0)
+        + (usage.cache_write_input_tokens or 0)
+    )
+
+    _set_output_data(
+        span=span,
+        integration=integration,
+        model=model,
+        input_tokens=total_input,
+        output_tokens=usage.output_tokens,
+        cache_read_input_tokens=usage.cache_read_input_tokens,
+        cache_write_input_tokens=usage.cache_write_input_tokens,
+        output_tokens_reasoning=usage.output_tokens_reasoning,
+        content_blocks=content_blocks,
+        response_id=response_id,
+        finish_reason=finish_reason,
+    )
+
+
+def _wrap_close(
+    f: "Callable[..., None]",
+) -> "Callable[..., None]":
+    """
+    Closes the AI Client Span unless the finally block in `_wrap_synchronous_message_iterator()` runs first.
+    """
+
+    def close(self: "Union[Stream[RawMessageStreamEvent], MessageStream]") -> None:
+        with _StreamSpanContext(self):
+            return f(self)
+
+    return close
 
 
 def _wrap_message_create_async(f: "Any") -> "Any":
-    async def _execute_async(f: "Any", *args: "Any", **kwargs: "Any") -> "Any":
-        gen = _sentry_patched_create_common(f, *args, **kwargs)
-
-        try:
-            f, args, kwargs = next(gen)
-        except StopIteration as e:
-            return await e.value
-
-        try:
-            try:
-                result = await f(*args, **kwargs)
-            except Exception as exc:
-                exc_info = sys.exc_info()
-                with capture_internal_exceptions():
-                    _capture_exception(exc)
-                reraise(*exc_info)
-
-            return gen.send(result)
-        except StopIteration as e:
-            return e.value
-
     @wraps(f)
-    async def _sentry_patched_create_async(*args: "Any", **kwargs: "Any") -> "Any":
+    async def _sentry_wrapped_create_async(*args: "Any", **kwargs: "Any") -> "Any":
         integration = sentry_sdk.get_client().get_integration(AnthropicIntegration)
         kwargs["integration"] = integration
 
-        try:
-            return await _execute_async(f, *args, **kwargs)
-        finally:
-            span = sentry_sdk.get_current_span()
-            if span is not None and span.status == SPANSTATUS.INTERNAL_ERROR:
-                with capture_internal_exceptions():
-                    span.__exit__(None, None, None)
+        return await _sentry_patched_create_async(f, *args, **kwargs)
 
-    return _sentry_patched_create_async
+    return _sentry_wrapped_create_async
+
+
+def _wrap_async_close(
+    f: "Callable[..., Coroutine[Any, Any, None]]",
+) -> "Callable[..., Coroutine[Any, Any, None]]":
+    """
+    Closes the AI Client Span unless the finally block in `_wrap_asynchronous_message_iterator()` runs first.
+    """
+
+    async def close(self: "AsyncStream[RawMessageStreamEvent]") -> None:
+        with _StreamSpanContext(self):
+            return await f(self)
+
+    return close
+
+
+def _wrap_message_stream(f: "Any") -> "Any":
+    """
+    Attaches user-provided arguments to the returned context manager.
+    The attributes are set on AI Client Spans in the patch for the context manager.
+    """
+
+    @wraps(f)
+    def _sentry_patched_stream(*args: "Any", **kwargs: "Any") -> "MessageStreamManager":
+        if sentry_sdk.get_current_scope()._agent_framework_chat_generation_entered:
+            return f(*args, **kwargs)
+
+        stream_manager = f(*args, **kwargs)
+
+        stream_manager._max_tokens = kwargs.get("max_tokens")
+        stream_manager._messages = kwargs.get("messages")
+        stream_manager._model = kwargs.get("model")
+        stream_manager._system = kwargs.get("system")
+        stream_manager._temperature = kwargs.get("temperature")
+        stream_manager._top_k = kwargs.get("top_k")
+        stream_manager._top_p = kwargs.get("top_p")
+        stream_manager._tools = kwargs.get("tools")
+
+        return stream_manager
+
+    return _sentry_patched_stream
+
+
+def _wrap_message_stream_manager_enter(f: "Any") -> "Any":
+    """
+    Creates and manages AI Client Spans.
+    """
+
+    @wraps(f)
+    def _sentry_patched_enter(self: "MessageStreamManager") -> "MessageStream":
+        if not hasattr(self, "_max_tokens"):
+            return f(self)
+
+        patched_self = cast("_PatchedMessageStreamManager", self)
+
+        client = sentry_sdk.get_client()
+        integration = client.get_integration(AnthropicIntegration)
+
+        if integration is None:
+            return f(self)
+
+        if patched_self._messages is None:
+            return f(self)
+
+        try:
+            iter(patched_self._messages)
+        except TypeError:
+            return f(self)
+
+        span = sentry_sdk.start_span(
+            name="chat"
+            if patched_self._model is None
+            else f"chat {patched_self._model}".strip(),
+            attributes={
+                "sentry.op": OP.GEN_AI_CHAT,
+                "sentry.origin": AnthropicIntegration.origin,
+                SPANDATA.GEN_AI_RESPONSE_STREAMING: True,
+            },
+        )
+
+        _set_common_input_data(
+            span=span,
+            integration=integration,
+            max_tokens=patched_self._max_tokens,
+            messages=patched_self._messages,
+            model=patched_self._model,
+            system=patched_self._system,
+            temperature=patched_self._temperature,
+            top_k=patched_self._top_k,
+            top_p=patched_self._top_p,
+            tools=patched_self._tools,
+        )
+
+        try:
+            stream = f(self)
+        except Exception as exc:
+            exc_info = sys.exc_info()
+            with capture_internal_exceptions():
+                _capture_exception(exc)
+                span.__exit__(*exc_info)
+            reraise(*exc_info)
+
+        stream._span = span
+        stream._integration = integration
+
+        _initialize_data_accumulation_state(stream)
+        stream._iterator = _wrap_synchronous_message_iterator(
+            cast("_PatchedMessageStream", stream),
+            stream._iterator,
+        )
+
+        return stream
+
+    return _sentry_patched_enter
+
+
+def _wrap_async_message_stream(f: "Any") -> "Any":
+    """
+    Attaches user-provided arguments to the returned context manager.
+    The attributes are set on AI Client Spans in the patch for the context manager.
+    """
+
+    @wraps(f)
+    def _sentry_patched_stream(
+        *args: "Any", **kwargs: "Any"
+    ) -> "AsyncMessageStreamManager":
+        if sentry_sdk.get_current_scope()._agent_framework_chat_generation_entered:
+            return f(*args, **kwargs)
+
+        stream_manager = f(*args, **kwargs)
+
+        stream_manager._max_tokens = kwargs.get("max_tokens")
+        stream_manager._messages = kwargs.get("messages")
+        stream_manager._model = kwargs.get("model")
+        stream_manager._system = kwargs.get("system")
+        stream_manager._temperature = kwargs.get("temperature")
+        stream_manager._top_k = kwargs.get("top_k")
+        stream_manager._top_p = kwargs.get("top_p")
+        stream_manager._tools = kwargs.get("tools")
+
+        return stream_manager
+
+    return _sentry_patched_stream
+
+
+def _wrap_async_message_stream_manager_aenter(f: "Any") -> "Any":
+    """
+    Creates and manages AI Client Spans.
+    """
+
+    @wraps(f)
+    async def _sentry_patched_aenter(
+        self: "AsyncMessageStreamManager",
+    ) -> "AsyncMessageStream":
+        if not hasattr(self, "_max_tokens"):
+            return await f(self)
+
+        patched_self = cast("_PatchedAsyncMessageStreamManager", self)
+
+        client = sentry_sdk.get_client()
+        integration = client.get_integration(AnthropicIntegration)
+
+        if integration is None:
+            return await f(self)
+
+        if patched_self._messages is None:
+            return await f(self)
+
+        try:
+            iter(patched_self._messages)
+        except TypeError:
+            return await f(self)
+
+        span = sentry_sdk.start_span(
+            name="chat"
+            if patched_self._model is None
+            else f"chat {patched_self._model}".strip(),
+            attributes={
+                "sentry.op": OP.GEN_AI_CHAT,
+                "sentry.origin": AnthropicIntegration.origin,
+                SPANDATA.GEN_AI_RESPONSE_STREAMING: True,
+            },
+        )
+
+        _set_common_input_data(
+            span=span,
+            integration=integration,
+            max_tokens=patched_self._max_tokens,
+            messages=patched_self._messages,
+            model=patched_self._model,
+            system=patched_self._system,
+            temperature=patched_self._temperature,
+            top_k=patched_self._top_k,
+            top_p=patched_self._top_p,
+            tools=patched_self._tools,
+        )
+
+        try:
+            stream = await f(self)
+        except Exception as exc:
+            exc_info = sys.exc_info()
+            with capture_internal_exceptions():
+                _capture_exception(exc)
+                span.__exit__(*exc_info)
+            reraise(*exc_info)
+
+        stream._span = span
+        stream._integration = integration
+
+        _initialize_data_accumulation_state(stream)
+        stream._iterator = _wrap_asynchronous_message_iterator(
+            cast("_PatchedAsyncMessageStream", stream),
+            stream._iterator,
+        )
+
+        return stream
+
+    return _sentry_patched_aenter
 
 
 def _is_given(obj: "Any") -> bool:

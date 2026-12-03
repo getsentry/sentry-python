@@ -1,17 +1,20 @@
 from __future__ import annotations
+
 import functools
-
-import pytest
-
-from sentry_sdk import capture_message
-from sentry_sdk.integrations.starlite import StarliteIntegration
-
 from typing import Any, Dict
 
-from starlite import AbstractMiddleware, LoggingConfig, Starlite, get, Controller
+import pytest
+from starlite import AbstractMiddleware, Controller, LoggingConfig, Starlite, get, post
 from starlite.middleware import LoggingMiddlewareConfig, RateLimitConfig
 from starlite.middleware.session.memory_backend import MemoryBackendConfig
 from starlite.testing import TestClient
+
+import sentry_sdk
+from sentry_sdk import capture_message
+from sentry_sdk._types import SENSITIVE_DATA_SUBSTITUTE
+from sentry_sdk.consts import OP
+from sentry_sdk.integrations.starlite import StarliteIntegration
+from tests.integrations.utils import DATA_COLLECTION_USER_INFO_CASES
 
 
 def starlite_app_factory(middleware=None, debug=True, exception_handlers=None):
@@ -41,6 +44,11 @@ def starlite_app_factory(middleware=None, debug=True, exception_handlers=None):
         capture_message("hi")
         return {"status": "ok"}
 
+    @post("/body/json")
+    async def body_json(data: Dict[str, Any]) -> Dict[str, Any]:
+        capture_message("hi")
+        return {"status": "ok"}
+
     logging_config = LoggingConfig()
 
     app = Starlite(
@@ -49,6 +57,7 @@ def starlite_app_factory(middleware=None, debug=True, exception_handlers=None):
             custom_error,
             message,
             message_with_id,
+            body_json,
             MyController,
         ],
         debug=debug,
@@ -112,7 +121,51 @@ def test_catch_exceptions(
     assert event["exception"]["values"][0]["mechanism"]["type"] == "starlite"
 
 
-def test_middleware_spans(sentry_init, capture_events):
+@pytest.mark.parametrize(
+    "test_url,expected_tx_name",
+    [
+        (
+            "/some_url",
+            "tests.integrations.starlite.test_starlite.starlite_app_factory.<locals>.homepage_handler",
+        ),
+        (
+            "/custom_error",
+            "custom_name",
+        ),
+        (
+            "/controller/error",
+            "partial(<function tests.integrations.starlite.test_starlite.starlite_app_factory.<locals>.MyController.controller_error>)",
+        ),
+    ],
+)
+def test_transaction_name_and_source(
+    sentry_init,
+    test_url,
+    expected_tx_name,
+    capture_items,
+):
+    sentry_init(
+        traces_sample_rate=1.0,
+        integrations=[StarliteIntegration()],
+    )
+    starlite_app = starlite_app_factory()
+    client = TestClient(starlite_app)
+
+    items = capture_items("span")
+
+    try:
+        client.get(test_url)
+    except Exception:
+        pass
+
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+    spans = [span for span in spans if expected_tx_name in span["name"]]
+    assert len(spans) == 1
+    assert spans[0]["attributes"]["sentry.segment.name.source"] == "component"
+
+
+def test_middleware_spans(sentry_init, capture_items):
     sentry_init(
         traces_sample_rate=1.0,
         integrations=[StarliteIntegration()],
@@ -129,32 +182,34 @@ def test_middleware_spans(sentry_init, capture_events):
             rate_limit_config.middleware,
         ]
     )
-    events = capture_events()
+
+    items = capture_items("span")
 
     client = TestClient(
         starlite_app, raise_server_exceptions=False, base_url="http://testserver.local"
     )
     client.get("/message")
 
-    (_, transaction_event) = events
-
     expected = {"SessionMiddleware", "LoggingMiddleware", "RateLimitMiddleware"}
+
+    sentry_sdk.flush()
+
+    middleware_spans = [
+        item.payload
+        for item in items
+        if item.payload.get("attributes", {}).get("sentry.op", "") == OP.MIDDLEWARE
+        and item.payload.get("name") in expected
+    ]
+    assert len(middleware_spans) == 3
+
     found = set()
-
-    starlite_spans = (
-        span
-        for span in transaction_event["spans"]
-        if span["op"] == "middleware.starlite"
-    )
-
-    for span in starlite_spans:
-        assert span["description"] in expected
-        assert span["description"] not in found
-        found.add(span["description"])
-        assert span["description"] == span["tags"]["starlite.middleware_name"]
+    for span in middleware_spans:
+        assert span["name"] not in found
+        found.add(span["name"])
+        assert span["name"] == span["attributes"]["middleware.name"]
 
 
-def test_middleware_callback_spans(sentry_init, capture_events):
+def test_middleware_callback_spans(sentry_init, capture_items):
     class SampleMiddleware(AbstractMiddleware):
         async def __call__(self, scope, receive, send) -> None:
             async def do_stuff(message):
@@ -170,44 +225,41 @@ def test_middleware_callback_spans(sentry_init, capture_events):
         integrations=[StarliteIntegration()],
     )
     starlite_app = starlite_app_factory(middleware=[SampleMiddleware])
-    events = capture_events()
+
+    items = capture_items("span")
 
     client = TestClient(starlite_app, raise_server_exceptions=False)
     client.get("/message")
 
-    (_, transaction_events) = events
-
     expected_starlite_spans = [
         {
-            "op": "middleware.starlite",
+            "op": OP.MIDDLEWARE,
             "description": "SampleMiddleware",
-            "tags": {"starlite.middleware_name": "SampleMiddleware"},
         },
         {
-            "op": "middleware.starlite.send",
+            "op": OP.MIDDLEWARE,
             "description": "SentryAsgiMiddleware._run_app.<locals>._sentry_wrapped_send",
-            "tags": {"starlite.middleware_name": "SampleMiddleware"},
         },
         {
-            "op": "middleware.starlite.send",
+            "op": OP.MIDDLEWARE,
             "description": "SentryAsgiMiddleware._run_app.<locals>._sentry_wrapped_send",
-            "tags": {"starlite.middleware_name": "SampleMiddleware"},
         },
     ]
 
+    sentry_sdk.flush()
+
+    actual_starlite_spans = [
+        item.payload
+        for item in items
+        if OP.MIDDLEWARE in item.payload.get("attributes", {}).get("sentry.op", "")
+    ]
+    assert len(actual_starlite_spans) == 3
+
     def is_matching_span(expected_span, actual_span):
         return (
-            expected_span["op"] == actual_span["op"]
-            and expected_span["description"] == actual_span["description"]
-            and expected_span["tags"] == actual_span["tags"]
+            expected_span["op"] == actual_span["attributes"]["sentry.op"]
+            and expected_span["description"] == actual_span["name"]
         )
-
-    actual_starlite_spans = list(
-        span
-        for span in transaction_events["spans"]
-        if "middleware.starlite" in span["op"]
-    )
-    assert len(actual_starlite_spans) == 3
 
     for expected_span in expected_starlite_spans:
         assert any(
@@ -216,7 +268,7 @@ def test_middleware_callback_spans(sentry_init, capture_events):
         )
 
 
-def test_middleware_receive_send(sentry_init, capture_events):
+def test_middleware_receive_send(sentry_init):
     class SampleReceiveSendMiddleware(AbstractMiddleware):
         async def __call__(self, scope, receive, send):
             message = await receive()
@@ -239,7 +291,7 @@ def test_middleware_receive_send(sentry_init, capture_events):
     client.get("/message")
 
 
-def test_middleware_partial_receive_send(sentry_init, capture_events):
+def test_middleware_partial_receive_send(sentry_init, capture_items):
     class SamplePartialReceiveSendMiddleware(AbstractMiddleware):
         async def __call__(self, scope, receive, send):
             message = await receive()
@@ -265,45 +317,41 @@ def test_middleware_partial_receive_send(sentry_init, capture_events):
         integrations=[StarliteIntegration()],
     )
     starlite_app = starlite_app_factory(middleware=[SamplePartialReceiveSendMiddleware])
-    events = capture_events()
+
+    items = capture_items("span")
 
     client = TestClient(starlite_app, raise_server_exceptions=False)
     # See SamplePartialReceiveSendMiddleware.__call__ above for assertions of correct behavior
     client.get("/message")
 
-    (_, transaction_events) = events
-
     expected_starlite_spans = [
         {
-            "op": "middleware.starlite",
+            "op": OP.MIDDLEWARE,
             "description": "SamplePartialReceiveSendMiddleware",
-            "tags": {"starlite.middleware_name": "SamplePartialReceiveSendMiddleware"},
         },
         {
-            "op": "middleware.starlite.receive",
+            "op": OP.MIDDLEWARE,
             "description": "TestClientTransport.create_receive.<locals>.receive",
-            "tags": {"starlite.middleware_name": "SamplePartialReceiveSendMiddleware"},
         },
         {
-            "op": "middleware.starlite.send",
+            "op": OP.MIDDLEWARE,
             "description": "SentryAsgiMiddleware._run_app.<locals>._sentry_wrapped_send",
-            "tags": {"starlite.middleware_name": "SamplePartialReceiveSendMiddleware"},
         },
     ]
 
-    def is_matching_span(expected_span, actual_span):
-        return (
-            expected_span["op"] == actual_span["op"]
-            and actual_span["description"].startswith(expected_span["description"])
-            and expected_span["tags"] == actual_span["tags"]
-        )
+    sentry_sdk.flush()
 
-    actual_starlite_spans = list(
-        span
-        for span in transaction_events["spans"]
-        if "middleware.starlite" in span["op"]
-    )
+    actual_starlite_spans = [
+        item.payload
+        for item in items
+        if OP.MIDDLEWARE in item.payload.get("attributes", {}).get("sentry.op", "")
+    ]
     assert len(actual_starlite_spans) == 3
+
+    def is_matching_span(expected_span, actual_span):
+        return expected_span["op"] == actual_span["attributes"][
+            "sentry.op"
+        ] and actual_span["name"].startswith(expected_span["description"])
 
     for expected_span in expected_starlite_spans:
         assert any(
@@ -312,7 +360,7 @@ def test_middleware_partial_receive_send(sentry_init, capture_events):
         )
 
 
-def test_span_origin(sentry_init, capture_events):
+def test_span_origin(sentry_init, capture_items):
     sentry_init(
         integrations=[StarliteIntegration()],
         traces_sample_rate=1.0,
@@ -329,33 +377,31 @@ def test_span_origin(sentry_init, capture_events):
             rate_limit_config.middleware,
         ]
     )
-    events = capture_events()
+
+    items = capture_items("span")
 
     client = TestClient(
         starlite_app, raise_server_exceptions=False, base_url="http://testserver.local"
     )
     client.get("/message")
 
-    (_, event) = events
+    sentry_sdk.flush()
 
-    assert event["contexts"]["trace"]["origin"] == "auto.http.starlite"
-    for span in event["spans"]:
-        assert span["origin"] == "auto.http.starlite"
+    starlite_items = [
+        item
+        for item in items
+        if item.payload.get("attributes", {}).get("sentry.op", "") == OP.MIDDLEWARE
+    ]
+    assert len(starlite_items) > 0
+    for item in starlite_items:
+        assert item.payload["attributes"]["sentry.origin"] == "auto.http.starlite"
 
 
 @pytest.mark.parametrize(
-    "is_send_default_pii",
-    [
-        True,
-        False,
-    ],
-    ids=[
-        "send_default_pii=True",
-        "send_default_pii=False",
-    ],
+    "data_collection, expect_user", DATA_COLLECTION_USER_INFO_CASES
 )
 def test_starlite_scope_user_on_exception_event(
-    sentry_init, capture_exceptions, capture_events, is_send_default_pii
+    sentry_init, capture_exceptions, capture_events, data_collection, expect_user
 ):
     class TestUserMiddleware(AbstractMiddleware):
         async def __call__(self, scope, receive, send):
@@ -366,9 +412,7 @@ def test_starlite_scope_user_on_exception_event(
             }
             await self.app(scope, receive, send)
 
-    sentry_init(
-        integrations=[StarliteIntegration()], send_default_pii=is_send_default_pii
-    )
+    sentry_init(integrations=[StarliteIntegration()], data_collection=data_collection)
     starlite_app = starlite_app_factory(middleware=[TestUserMiddleware])
     exceptions = capture_exceptions()
     events = capture_events()
@@ -384,7 +428,7 @@ def test_starlite_scope_user_on_exception_event(
     assert len(events) == 1
     (event,) = events
 
-    if is_send_default_pii:
+    if expect_user:
         assert "user" in event
         assert event["user"] == {
             "email": "lennon@thebeatles.com",
@@ -393,3 +437,128 @@ def test_starlite_scope_user_on_exception_event(
         }
     else:
         assert "user" not in event
+
+
+COOKIE_HEADER = "jwt=tokenval; theme=dark; lang=en; identity=alice"
+
+
+@pytest.mark.parametrize(
+    "data_collection, expect_body",
+    [
+        pytest.param({}, True, id="data_collection_http_bodies_default"),
+        pytest.param(
+            {"http_bodies": ["incoming_request"]},
+            True,
+            id="data_collection_http_bodies_incoming_request",
+        ),
+        pytest.param(
+            {"http_bodies": []}, False, id="data_collection_http_bodies_empty"
+        ),
+    ],
+)
+def test_request_body_data_collection(
+    sentry_init, capture_events, data_collection, expect_body
+):
+    sentry_init(
+        traces_sample_rate=1.0,
+        integrations=[StarliteIntegration()],
+        data_collection=data_collection,
+    )
+
+    starlite_app = starlite_app_factory()
+    events = capture_events()
+
+    body = {"foo": {"bar": "baz", "qux": ["1", "2", "3"]}}
+
+    client = TestClient(starlite_app)
+    client.post("/body/json", json=body)
+
+    (event,) = events
+
+    if expect_body:
+        assert event["request"]["data"] == body
+    else:
+        assert "data" not in event["request"]
+
+
+@pytest.mark.parametrize(
+    "data_collection, expected_cookies",
+    [
+        pytest.param(
+            {},
+            {
+                "jwt": SENSITIVE_DATA_SUBSTITUTE,
+                "theme": "dark",
+                "lang": "en",
+                "identity": SENSITIVE_DATA_SUBSTITUTE,
+            },
+            id="data_collection_default",
+        ),
+        pytest.param(
+            {"cookies": {"mode": "off"}},
+            None,
+            id="data_collection_off",
+        ),
+        pytest.param(
+            {"cookies": {"mode": "denylist"}},
+            {
+                "jwt": SENSITIVE_DATA_SUBSTITUTE,
+                "theme": "dark",
+                "lang": "en",
+                "identity": SENSITIVE_DATA_SUBSTITUTE,
+            },
+            id="data_collection_denylist_default",
+        ),
+        pytest.param(
+            {"cookies": {"mode": "denylist", "terms": ["theme"]}},
+            {
+                "jwt": SENSITIVE_DATA_SUBSTITUTE,
+                "theme": SENSITIVE_DATA_SUBSTITUTE,
+                "lang": "en",
+                "identity": SENSITIVE_DATA_SUBSTITUTE,
+            },
+            id="data_collection_denylist_custom_terms",
+        ),
+        pytest.param(
+            {"cookies": {"mode": "allowlist", "terms": ["theme"]}},
+            {
+                "jwt": SENSITIVE_DATA_SUBSTITUTE,
+                "theme": "dark",
+                "lang": SENSITIVE_DATA_SUBSTITUTE,
+                "identity": SENSITIVE_DATA_SUBSTITUTE,
+            },
+            id="data_collection_allowlist",
+        ),
+        pytest.param(
+            {"cookies": {"mode": "allowlist", "terms": ["identity"]}},
+            {
+                "jwt": SENSITIVE_DATA_SUBSTITUTE,
+                "theme": SENSITIVE_DATA_SUBSTITUTE,
+                "lang": SENSITIVE_DATA_SUBSTITUTE,
+                "identity": SENSITIVE_DATA_SUBSTITUTE,
+            },
+            id="data_collection_allowlist_sensitive_term",
+        ),
+    ],
+)
+def test_cookie_data_collection(
+    sentry_init, capture_events, data_collection, expected_cookies
+):
+    sentry_init(
+        traces_sample_rate=1.0,
+        integrations=[StarliteIntegration()],
+        data_collection=data_collection,
+    )
+
+    starlite_app = starlite_app_factory()
+    events = capture_events()
+
+    client = TestClient(starlite_app)
+    client.get("/message", headers={"cookie": COOKIE_HEADER})
+
+    (event,) = events
+
+    if expected_cookies is None:
+        assert "cookies" not in event["request"]
+    else:
+        assert event["request"]["cookies"] == expected_cookies

@@ -1,5 +1,5 @@
+from re import Pattern
 from typing import TYPE_CHECKING, TypeVar, Union
-
 
 # Re-exported for compat, since code out there in the wild might use this variable.
 MYPY = TYPE_CHECKING
@@ -7,6 +7,8 @@ MYPY = TYPE_CHECKING
 
 SENSITIVE_DATA_SUBSTITUTE = "[Filtered]"
 BLOB_DATA_SUBSTITUTE = "[Blob substitute]"
+OVER_SIZE_LIMIT_SUBSTITUTE = "[Exceeds maximum size]"
+UNPARSABLE_RAW_DATA_SUBSTITUTE = "[Unparsable]"
 
 
 class AnnotatedValue:
@@ -41,6 +43,8 @@ class AnnotatedValue:
     @classmethod
     def removed_because_raw_data(cls) -> "AnnotatedValue":
         """The value was removed because it could not be parsed. This is done for request body values that are not json nor a form."""
+        # This is the legacy approach - we want to transition over to `substituted_because_raw_data` after we completely transition
+        # to span-first
         return AnnotatedValue(
             value="",
             metadata={
@@ -54,11 +58,28 @@ class AnnotatedValue:
         )
 
     @classmethod
+    def substituted_because_raw_data(cls) -> "AnnotatedValue":
+        """The value was replaced because it could not be parsed. This is done for request body values that are not json nor a form."""
+        return AnnotatedValue(
+            value=UNPARSABLE_RAW_DATA_SUBSTITUTE,
+            metadata={
+                "rem": [  # Remark
+                    [
+                        "!raw",  # Unparsable raw data
+                        "s",  # The fields original value was substituted
+                    ]
+                ]
+            },
+        )
+
+    @classmethod
     def removed_because_over_size_limit(cls, value: "Any" = "") -> "AnnotatedValue":
         """
         The actual value was removed because the size of the field exceeded the configured maximum size,
         for example specified with the max_request_body_size sdk option.
         """
+        # This is the legacy approach - we want to transition over to `substituted_because_over_size_limit` after we completely transition
+        # to span-first
         return AnnotatedValue(
             value=value,
             metadata={
@@ -72,14 +93,19 @@ class AnnotatedValue:
         )
 
     @classmethod
-    def substituted_because_contains_sensitive_data(cls) -> "AnnotatedValue":
-        """The actual value was removed because it contained sensitive information."""
+    def substituted_because_over_size_limit(
+        cls, value: "Any" = OVER_SIZE_LIMIT_SUBSTITUTE
+    ) -> "AnnotatedValue":
+        """
+        The actual value was replaced because the size of the field exceeded the configured maximum size,
+        for example specified with the max_request_body_size sdk option.
+        """
         return AnnotatedValue(
-            value=SENSITIVE_DATA_SUBSTITUTE,
+            value=value,
             metadata={
                 "rem": [  # Remark
                     [
-                        "!config",  # Because of SDK configuration (in this case the config is the hard coded removal of certain django cookies)
+                        "!config",  # Because of configured maximum size
                         "s",  # The fields original value was substituted
                     ]
                 ]
@@ -92,25 +118,81 @@ Annotated = Union[AnnotatedValue, T]
 
 
 if TYPE_CHECKING:
-    from collections.abc import Container, MutableMapping, Sequence
-
+    from collections.abc import MutableMapping, Sequence
     from datetime import datetime
-
     from types import TracebackType
-    from typing import Any
-    from typing import Callable
-    from typing import Dict
-    from typing import Mapping
-    from typing import NotRequired
-    from typing import Optional
-    from typing import Tuple
-    from typing import Type
+    from typing import Any, Callable, Dict, List, Mapping, NotRequired, Optional, Type
+
     from typing_extensions import Literal, TypedDict
+
+    import sentry_sdk
 
     class SDKInfo(TypedDict):
         name: str
         version: str
         packages: "Sequence[Mapping[str, str]]"
+
+    class KeyValueCollectionBehaviour(TypedDict):
+        mode: 'Literal["off", "denylist", "allowlist"]'
+        terms: "NotRequired[List[str]]"
+
+    class GenAICollectionUserOptions(TypedDict, total=False):
+        inputs: bool
+        outputs: bool
+
+    class GenAICollectionBehaviour(TypedDict):
+        inputs: bool
+        outputs: bool
+
+    class MCPCollectionUserOptions(TypedDict, total=False):
+        inputs: bool
+        outputs: bool
+
+    class MCPCollectionBehaviour(TypedDict):
+        inputs: bool
+        outputs: bool
+
+    class GraphQLCollectionUserOptions(TypedDict, total=False):
+        document: bool
+        variables: bool
+
+    class GraphQLCollectionBehaviour(TypedDict):
+        document: bool
+        variables: bool
+
+    class HttpHeadersCollectionUserOptions(TypedDict, total=False):
+        request: "KeyValueCollectionBehaviour"
+
+    class HttpHeadersCollectionBehaviour(TypedDict):
+        request: "KeyValueCollectionBehaviour"
+
+    class DataCollectionUserOptions(TypedDict, total=False):
+        user_info: bool
+        cookies: "KeyValueCollectionBehaviour"
+        http_headers: "HttpHeadersCollectionUserOptions"
+        http_bodies: "List[str]"
+        url_query_params: "KeyValueCollectionBehaviour"
+        graphql: "GraphQLCollectionUserOptions"
+        gen_ai: "GenAICollectionUserOptions"
+        mcp: "MCPCollectionUserOptions"
+        database_query_data: bool
+        queues: bool
+        stack_frame_variables: "Union[bool, KeyValueCollectionBehaviour]"
+        frame_context_lines: int
+
+    class DataCollection(TypedDict):
+        user_info: bool
+        cookies: "KeyValueCollectionBehaviour"
+        http_headers: "HttpHeadersCollectionBehaviour"
+        http_bodies: "List[str]"
+        url_query_params: "KeyValueCollectionBehaviour"
+        graphql: "GraphQLCollectionBehaviour"
+        gen_ai: "GenAICollectionBehaviour"
+        mcp: "MCPCollectionBehaviour"
+        database_query_data: bool
+        queues: bool
+        stack_frame_variables: "Union[bool, KeyValueCollectionBehaviour]"
+        frame_context_lines: int
 
     # "critical" is an alias of "fatal" recognized by Relay
     LogLevelStr = Literal["fatal", "critical", "error", "warning", "info", "debug"]
@@ -143,17 +225,6 @@ if TYPE_CHECKING:
         "exbibyte",
     ]
 
-    FractionUnit = Literal["ratio", "percent"]
-    MeasurementUnit = Union[DurationUnit, InformationUnit, FractionUnit, str]
-
-    MeasurementValue = TypedDict(
-        "MeasurementValue",
-        {
-            "value": float,
-            "unit": NotRequired[Optional[MeasurementUnit]],
-        },
-    )
-
     Event = TypedDict(
         "Event",
         {
@@ -175,13 +246,11 @@ if TYPE_CHECKING:
             "level": LogLevelStr,
             "logentry": Mapping[str, object],
             "logger": str,
-            "measurements": dict[str, MeasurementValue],
             "message": str,
             "modules": dict[str, str],
             "monitor_config": Mapping[str, object],
             "monitor_slug": Optional[str],
             "platform": Literal["python"],
-            "profile": object,  # Should be sentry_sdk.profiler.Profile, but we can't import that here due to circular imports
             "release": Optional[str],
             "request": dict[str, object],
             "sdk": Mapping[str, object],
@@ -204,6 +273,7 @@ if TYPE_CHECKING:
             "type": Literal["check_in", "transaction"],
             "user": dict[str, object],
             "_dropped_spans": int,
+            "_has_gen_ai_span": bool,
         },
         total=False,
     )
@@ -279,6 +349,33 @@ if TYPE_CHECKING:
 
     MetricProcessor = Callable[[Metric, Hint], Optional[Metric]]
 
+    SpanLink = TypedDict(
+        "SpanLink",
+        {
+            "span_id": str,
+            "trace_id": str,
+            "sampled": NotRequired[bool],
+            "attributes": NotRequired[Attributes],
+        },
+    )
+
+    SpanJSON = TypedDict(
+        "SpanJSON",
+        {
+            "trace_id": str,
+            "span_id": str,
+            "parent_span_id": NotRequired[str],
+            "name": str,
+            "status": str,
+            "is_segment": bool,
+            "start_timestamp": float,
+            "end_timestamp": NotRequired[float],
+            "attributes": NotRequired[Attributes],
+            "links": NotRequired[list[SpanLink]],
+            "_segment_span": NotRequired["sentry_sdk.traces.Span"],
+        },
+    )
+
     # TODO: Make a proper type definition for this (PRs welcome!)
     Breadcrumb = Dict[str, Any]
 
@@ -291,7 +388,6 @@ if TYPE_CHECKING:
     EventProcessor = Callable[[Event, Hint], Optional[Event]]
     ErrorProcessor = Callable[[Event, ExcInfo], Optional[Event]]
     BreadcrumbProcessor = Callable[[Breadcrumb, BreadcrumbHint], Optional[Breadcrumb]]
-    TransactionProcessor = Callable[[Event, Hint], Optional[Event]]
     LogProcessor = Callable[[Log, Hint], Optional[Log]]
 
     TracesSampler = Callable[[SamplingContext], Union[float, int, bool]]
@@ -303,23 +399,22 @@ if TYPE_CHECKING:
         "default",
         "error",
         "crash",
-        "transaction",
         "security",
         "attachment",
         "session",
         "internal",
-        "profile",
         "profile_chunk",
         "monitor",
         "span",
         "log_item",
         "log_byte",
         "trace_metric",
+        "trace_metric_byte",
     ]
     SessionStatus = Literal["ok", "exited", "crashed", "abnormal"]
 
     ContinuousProfilerMode = Literal["thread", "gevent", "unknown"]
-    ProfilerMode = Union[ContinuousProfilerMode, Literal["sleep"]]
+    ProfilerMode = Union[ContinuousProfilerMode]
 
     MonitorConfigScheduleType = Literal["crontab", "interval"]
     MonitorConfigScheduleUnit = Literal[
@@ -351,12 +446,66 @@ if TYPE_CHECKING:
             "max_runtime": int,
             "failure_issue_threshold": int,
             "recovery_threshold": int,
+            "owner": str,
         },
         total=False,
     )
 
-    HttpStatusCodeRange = Union[int, Container[int]]
-
     class TextPart(TypedDict):
         type: Literal["text"]
-        content: str
+        content: NotRequired[str]
+
+    class ReasoningPart(TypedDict):
+        type: Literal["reasoning"]
+        content: NotRequired[str]
+
+    class ToolCallPart(TypedDict):
+        type: Literal["tool_call"]
+        name: NotRequired[str]
+        arguments: NotRequired[Any]
+
+    class ToolCallResponsePart(TypedDict):
+        type: Literal["tool_call_response"]
+        response: NotRequired[Any]
+
+    Modality = Literal["image", "video", "audio", "document"]
+
+    class UriPart(TypedDict):
+        type: Literal["uri"]
+        modality: NotRequired[Modality]
+        uri: NotRequired[str]
+
+    class BlobPart(TypedDict):
+        type: Literal["blob"]
+        modality: NotRequired[Modality]
+
+    class InputMessage(TypedDict):
+        role: Literal["user", "assistant", "tool"]
+        parts: list[
+            Union[
+                TextPart,
+                ReasoningPart,
+                ToolCallPart,
+                ToolCallResponsePart,
+                UriPart,
+                BlobPart,
+            ]
+        ]
+
+    class OutputMessage(TypedDict):
+        role: Literal["assistant"]
+        parts: list[Union[TextPart, ReasoningPart]]
+
+    class ToolDefinition(TypedDict):
+        type: str
+        name: NotRequired[str]
+        description: NotRequired[str]
+        parameters: NotRequired[dict[str, object]]
+
+    IgnoreSpansName = Union[str, Pattern[str]]
+    IgnoreSpansContext = TypedDict(
+        "IgnoreSpansContext",
+        {"name": IgnoreSpansName, "attributes": Attributes},
+        total=False,
+    )
+    IgnoreSpansConfig = list[Union[IgnoreSpansName, IgnoreSpansContext]]

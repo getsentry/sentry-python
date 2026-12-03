@@ -2,12 +2,16 @@ from unittest import mock
 
 import pytest
 import rq
-from fakeredis import FakeStrictRedis
+from fakeredis import FakeRedis
 
 import sentry_sdk
-from sentry_sdk import start_transaction
+from sentry_sdk.consts import OP, SPANDATA
 from sentry_sdk.integrations.rq import RqIntegration
 from sentry_sdk.utils import parse_version
+from tests.integrations.utils import DATA_COLLECTION_QUEUES_CASES
+
+RQ_VERSION = parse_version(rq.__version__)
+assert RQ_VERSION is not None
 
 
 @pytest.fixture(autouse=True)
@@ -34,7 +38,7 @@ def _patch_rq_get_server_version(monkeypatch):
                 pass
 
 
-def crashing_job(foo):
+def crashing_job(foo, b=1):
     1 / 0
 
 
@@ -46,24 +50,27 @@ def do_trick(dog, trick):
     return "{}, can you {}? Good dog!".format(dog, trick)
 
 
-def test_basic(sentry_init, capture_events):
-    sentry_init(integrations=[RqIntegration()])
-    events = capture_events()
+def test_basic(
+    sentry_init,
+    capture_items,
+):
+    sentry_init(
+        integrations=[RqIntegration()],
+    )
 
-    queue = rq.Queue(connection=FakeStrictRedis())
+    queue = rq.Queue(connection=FakeRedis())
     worker = rq.SimpleWorker([queue], connection=queue.connection)
+    items = capture_items("event")
 
     queue.enqueue(crashing_job, foo=42)
     worker.work(burst=True)
 
-    (event,) = events
+    (event,) = (item.payload for item in items)
 
     (exception,) = event["exception"]["values"]
     assert exception["type"] == "ZeroDivisionError"
     assert exception["mechanism"]["type"] == "rq"
     assert exception["stacktrace"]["frames"][-1]["vars"]["foo"] == "42"
-
-    assert event["transaction"] == "tests.integrations.rq.test_rq.crashing_job"
 
     extra = event["extra"]["rq-job"]
     assert extra["args"] == []
@@ -78,162 +85,235 @@ def test_basic(sentry_init, capture_events):
         assert "started_at" in extra
 
 
-def test_transport_shutdown(sentry_init, capture_events_forksafe):
-    sentry_init(integrations=[RqIntegration()])
+@pytest.mark.parametrize(
+    "data_collection,expected_args,expected_kwargs",
+    DATA_COLLECTION_QUEUES_CASES,
+)
+def test_job_args_kwargs_data_collection(
+    sentry_init,
+    capture_items,
+    data_collection,
+    expected_args,
+    expected_kwargs,
+):
+    sentry_init(
+        integrations=[RqIntegration()],
+        data_collection=data_collection,
+    )
 
-    events = capture_events_forksafe()
+    queue = rq.Queue(connection=FakeRedis())
+    worker = rq.SimpleWorker([queue], connection=queue.connection)
+    items = capture_items("event")
 
-    queue = rq.Queue(connection=FakeStrictRedis())
+    queue.enqueue(crashing_job, 1, b=0)
+    worker.work(burst=True)
+
+    (event,) = (item.payload for item in items)
+
+    rq_job = event["extra"]["rq-job"]
+
+    if expected_args is None:
+        assert "args" not in rq_job
+        assert "kwargs" not in rq_job
+    else:
+        assert rq_job["args"] == expected_args
+        assert rq_job["kwargs"] == expected_kwargs
+
+
+def test_transport_shutdown(
+    sentry_init,
+    capture_items_forksafe,
+):
+    sentry_init(
+        integrations=[RqIntegration()],
+    )
+
+    queue = rq.Queue(connection=FakeRedis())
     worker = rq.Worker([queue], connection=queue.connection)
+    items = capture_items_forksafe("event")
 
     queue.enqueue(crashing_job, foo=42)
     worker.work(burst=True)
 
-    event = events.read_event()
-    events.read_flush()
+    captured_items = items.read_event()
+    items.read_flush()
 
+    event = next(item["payload"] for item in captured_items)
     (exception,) = event["exception"]["values"]
     assert exception["type"] == "ZeroDivisionError"
 
 
-def test_transaction_with_error(
+def test_worker_span_with_error(
     sentry_init,
-    capture_events,
-    DictionaryContaining,  # noqa:N803
+    capture_items,
 ):
-    sentry_init(integrations=[RqIntegration()], traces_sample_rate=1.0)
-    events = capture_events()
+    sentry_init(
+        integrations=[RqIntegration()],
+        traces_sample_rate=1.0,
+    )
 
-    queue = rq.Queue(connection=FakeStrictRedis())
+    queue = rq.Queue(connection=FakeRedis())
     worker = rq.SimpleWorker([queue], connection=queue.connection)
+    items = capture_items("event", "span")
 
     queue.enqueue(chew_up_shoes, "Charlie", "Katie", shoes="flip-flops")
     worker.work(burst=True)
 
-    error_event, envelope = events
+    (error_event,) = (item.payload for item in items if item.type == "event")
 
     assert error_event["transaction"] == "tests.integrations.rq.test_rq.chew_up_shoes"
-    assert error_event["contexts"]["trace"]["op"] == "queue.task.rq"
+    assert error_event["contexts"]["trace"]["op"] == OP.QUEUE_PROCESS
     assert error_event["exception"]["values"][0]["type"] == "Exception"
     assert (
         error_event["exception"]["values"][0]["value"]
         == "Charlie!! Why did you eat Katie's flip-flops??"
     )
 
-    assert envelope["type"] == "transaction"
-    assert envelope["contexts"]["trace"] == error_event["contexts"]["trace"]
-    assert envelope["transaction"] == error_event["transaction"]
-    assert envelope["extra"]["rq-job"] == DictionaryContaining(
-        {
-            "args": ["Charlie", "Katie"],
-            "kwargs": {"shoes": "flip-flops"},
-            "func": "tests.integrations.rq.test_rq.chew_up_shoes",
-            "description": "tests.integrations.rq.test_rq.chew_up_shoes('Charlie', 'Katie', shoes='flip-flops')",
-        }
+    sentry_sdk.flush()
+    spans = [item.payload for item in items if item.type == "span"]
+    (span,) = (
+        span
+        for span in spans
+        if span["attributes"].get("sentry.op") == OP.QUEUE_PROCESS
+    )
+
+    assert span["trace_id"] == error_event["contexts"]["trace"]["trace_id"]
+    assert span["span_id"] == error_event["contexts"]["trace"]["span_id"]
+    assert span["attributes"]["sentry.op"] == error_event["contexts"]["trace"]["op"]
+    assert (
+        span["attributes"]["sentry.origin"]
+        == error_event["contexts"]["trace"]["origin"]
+    )
+    assert (
+        span["attributes"][SPANDATA.CODE_FUNCTION_NAME]
+        == "tests.integrations.rq.test_rq.chew_up_shoes"
     )
 
 
 def test_error_has_trace_context_if_tracing_disabled(
     sentry_init,
-    capture_events,
+    capture_items,
 ):
-    sentry_init(integrations=[RqIntegration()])
-    events = capture_events()
+    sentry_init(
+        integrations=[RqIntegration()],
+    )
 
-    queue = rq.Queue(connection=FakeStrictRedis())
+    queue = rq.Queue(connection=FakeRedis())
     worker = rq.SimpleWorker([queue], connection=queue.connection)
+    items = capture_items("event")
 
     queue.enqueue(crashing_job, foo=None)
     worker.work(burst=True)
 
-    (error_event,) = events
+    (error_event,) = (item.payload for item in items)
 
     assert error_event["contexts"]["trace"]
 
 
 def test_tracing_enabled(
     sentry_init,
-    capture_events,
+    capture_items,
 ):
-    sentry_init(integrations=[RqIntegration()], traces_sample_rate=1.0)
-    events = capture_events()
+    sentry_init(
+        integrations=[RqIntegration()],
+        traces_sample_rate=1.0,
+    )
 
-    queue = rq.Queue(connection=FakeStrictRedis())
+    queue = rq.Queue(connection=FakeRedis())
     worker = rq.SimpleWorker([queue], connection=queue.connection)
+    items = capture_items("event", "span")
 
-    with start_transaction(op="rq transaction") as transaction:
+    with sentry_sdk.start_span(
+        name="custom parent",
+        attributes={
+            "sentry.op": "rq transaction",
+        },
+    ) as span:
         queue.enqueue(crashing_job, foo=None)
         worker.work(burst=True)
 
-    error_event, envelope, _ = events
+    (error_event,) = (item.payload for item in items if item.type == "event")
 
-    assert error_event["transaction"] == "tests.integrations.rq.test_rq.crashing_job"
-    assert error_event["contexts"]["trace"]["trace_id"] == transaction.trace_id
+    assert error_event["contexts"]["trace"]["trace_id"] == span.trace_id
 
-    assert envelope["contexts"]["trace"] == error_event["contexts"]["trace"]
+    sentry_sdk.flush()
+    spans = [item.payload for item in items if item.type == "span"]
+    (span,) = (
+        span
+        for span in spans
+        if span["attributes"].get("sentry.op") == OP.QUEUE_PROCESS
+    )
+
+    assert span["trace_id"] == error_event["contexts"]["trace"]["trace_id"]
+    assert span["span_id"] == error_event["contexts"]["trace"]["span_id"]
+    assert span["attributes"]["sentry.op"] == error_event["contexts"]["trace"]["op"]
+    assert (
+        span["attributes"]["sentry.origin"]
+        == error_event["contexts"]["trace"]["origin"]
+    )
 
 
 def test_tracing_disabled(
     sentry_init,
-    capture_events,
+    capture_items,
 ):
-    sentry_init(integrations=[RqIntegration()])
-    events = capture_events()
+    sentry_init(
+        integrations=[RqIntegration()],
+    )
 
-    queue = rq.Queue(connection=FakeStrictRedis())
+    queue = rq.Queue(connection=FakeRedis())
     worker = rq.SimpleWorker([queue], connection=queue.connection)
+    items = capture_items("event")
 
-    scope = sentry_sdk.get_isolation_scope()
     queue.enqueue(crashing_job, foo=None)
     worker.work(burst=True)
 
-    (error_event,) = events
+    (error_event,) = (item.payload for item in items)
 
-    assert error_event["transaction"] == "tests.integrations.rq.test_rq.crashing_job"
-    assert (
-        error_event["contexts"]["trace"]["trace_id"]
-        == scope._propagation_context.trace_id
+    assert error_event["contexts"]["trace"]["trace_id"]
+
+
+def test_worker_span_no_error(
+    sentry_init,
+    capture_items,
+):
+    sentry_init(
+        integrations=[RqIntegration()],
+        traces_sample_rate=1.0,
     )
 
-
-def test_transaction_no_error(
-    sentry_init,
-    capture_events,
-    DictionaryContaining,  # noqa:N803
-):
-    sentry_init(integrations=[RqIntegration()], traces_sample_rate=1.0)
-    events = capture_events()
-
-    queue = rq.Queue(connection=FakeStrictRedis())
+    queue = rq.Queue(connection=FakeRedis())
     worker = rq.SimpleWorker([queue], connection=queue.connection)
+    items = capture_items("span")
 
     queue.enqueue(do_trick, "Maisey", trick="kangaroo")
     worker.work(burst=True)
 
-    envelope = events[0]
-
-    assert envelope["type"] == "transaction"
-    assert envelope["contexts"]["trace"]["op"] == "queue.task.rq"
-    assert envelope["transaction"] == "tests.integrations.rq.test_rq.do_trick"
-    assert envelope["extra"]["rq-job"] == DictionaryContaining(
-        {
-            "args": ["Maisey"],
-            "kwargs": {"trick": "kangaroo"},
-            "func": "tests.integrations.rq.test_rq.do_trick",
-            "description": "tests.integrations.rq.test_rq.do_trick('Maisey', trick='kangaroo')",
-        }
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+    (span,) = (
+        span
+        for span in spans
+        if span["attributes"].get("sentry.op") == OP.QUEUE_PROCESS
     )
+
+    assert span["attributes"]["sentry.op"] == OP.QUEUE_PROCESS
+    assert span["name"] == "tests.integrations.rq.test_rq.do_trick"
+    assert span["attributes"][SPANDATA.MESSAGING_DESTINATION_NAME] == queue.name
 
 
 def test_traces_sampler_gets_correct_values_in_sampling_context(
     sentry_init,
     DictionaryContaining,
-    ObjectDescribedBy,  # noqa:N803
+    ObjectDescribedBy,
 ):
     traces_sampler = mock.Mock(return_value=True)
-    sentry_init(integrations=[RqIntegration()], traces_sampler=traces_sampler)
+    sentry_init(
+        integrations=[RqIntegration()],
+        traces_sampler=traces_sampler,
+    )
 
-    queue = rq.Queue(connection=FakeStrictRedis())
+    queue = rq.Queue(connection=FakeRedis())
     worker = rq.SimpleWorker([queue], connection=queue.connection)
 
     queue.enqueue(do_trick, "Bodhi", trick="roll over")
@@ -257,32 +337,48 @@ def test_traces_sampler_gets_correct_values_in_sampling_context(
     )
 
 
-@pytest.mark.skipif(
-    parse_version(rq.__version__) < (1, 5), reason="At least rq-1.5 required"
-)
-def test_job_with_retries(sentry_init, capture_events):
-    sentry_init(integrations=[RqIntegration()])
-    events = capture_events()
+@pytest.mark.skipif(RQ_VERSION < (1, 5), reason="At least rq-1.5 required")
+def test_job_with_retries(
+    sentry_init,
+    capture_items,
+):
+    sentry_init(
+        integrations=[RqIntegration()],
+    )
 
-    queue = rq.Queue(connection=FakeStrictRedis())
+    queue = rq.Queue(connection=FakeRedis())
     worker = rq.SimpleWorker([queue], connection=queue.connection)
+    items = capture_items("event")
 
     queue.enqueue(crashing_job, foo=42, retry=rq.Retry(max=1))
     worker.work(burst=True)
+    events = [item.payload for item in items]
 
     assert len(events) == 1
 
 
-def test_span_origin(sentry_init, capture_events):
-    sentry_init(integrations=[RqIntegration()], traces_sample_rate=1.0)
-    events = capture_events()
+def test_span_origin(
+    sentry_init,
+    capture_items,
+):
+    sentry_init(
+        integrations=[RqIntegration()],
+        traces_sample_rate=1.0,
+    )
 
-    queue = rq.Queue(connection=FakeStrictRedis())
+    queue = rq.Queue(connection=FakeRedis())
     worker = rq.SimpleWorker([queue], connection=queue.connection)
+    items = capture_items("span")
 
     queue.enqueue(do_trick, "Maisey", trick="kangaroo")
     worker.work(burst=True)
 
-    (event,) = events
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+    (span,) = (
+        span
+        for span in spans
+        if span["attributes"].get("sentry.op") == OP.QUEUE_PROCESS
+    )
 
-    assert event["contexts"]["trace"]["origin"] == "auto.queue.rq"
+    assert span["attributes"]["sentry.origin"] == "auto.queue.rq"

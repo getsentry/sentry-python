@@ -1,9 +1,8 @@
 import os
-
-import pytest
 from datetime import datetime
 from unittest import mock
 
+import pytest
 from django import VERSION as DJANGO_VERSION
 from django.db import connections
 
@@ -14,14 +13,15 @@ except ImportError:
 
 from werkzeug.test import Client
 
-from sentry_sdk import start_transaction
+import sentry_sdk
 from sentry_sdk.consts import SPANDATA
 from sentry_sdk.integrations.django import DjangoIntegration
-from sentry_sdk.tracing_utils import record_sql_queries
-
+from sentry_sdk.tracing_utils import (
+    record_sql_queries,
+)
 from tests.conftest import unpack_werkzeug_response
-from tests.integrations.django.utils import pytest_mark_django_db_decorator
 from tests.integrations.django.myapp.wsgi import application
+from tests.integrations.django.utils import pytest_mark_django_db_decorator
 
 
 @pytest.fixture
@@ -31,10 +31,14 @@ def client():
 
 @pytest.mark.forked
 @pytest_mark_django_db_decorator(transaction=True)
-def test_query_source_disabled(sentry_init, client, capture_events):
+def test_query_source_disabled(
+    sentry_init,
+    client,
+    capture_items,
+):
     sentry_options = {
         "integrations": [DjangoIntegration()],
-        "send_default_pii": True,
+        "data_collection": {},
         "traces_sample_rate": 1.0,
         "enable_db_query_source": False,
         "db_query_source_threshold_ms": 0,
@@ -48,20 +52,24 @@ def test_query_source_disabled(sentry_init, client, capture_events):
     # trigger Django to open a new connection by marking the existing one as None.
     connections["postgres"].connection = None
 
-    events = capture_events()
+    items = capture_items("span")
 
     _, status, _ = unpack_werkzeug_response(client.get(reverse("postgres_select_orm")))
     assert status == "200 OK"
 
-    (event,) = events
-    for span in event["spans"]:
-        if span.get("op") == "db" and "auth_user" in span.get("description"):
-            data = span.get("data", {})
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
 
-            assert SPANDATA.CODE_LINENO not in data
-            assert SPANDATA.CODE_NAMESPACE not in data
-            assert SPANDATA.CODE_FILEPATH not in data
-            assert SPANDATA.CODE_FUNCTION not in data
+    for span in spans:
+        if span["attributes"].get("sentry.op") == "db" and "auth_user" in span.get(
+            "name"
+        ):
+            attributes = span.get("attributes", {})
+
+            assert SPANDATA.CODE_LINE_NUMBER not in attributes
+            assert SPANDATA.CODE_NAMESPACE not in attributes
+            assert SPANDATA.CODE_FILE_PATH not in attributes
+            assert SPANDATA.CODE_FUNCTION not in attributes
             break
     else:
         raise AssertionError("No db span found")
@@ -71,11 +79,14 @@ def test_query_source_disabled(sentry_init, client, capture_events):
 @pytest_mark_django_db_decorator(transaction=True)
 @pytest.mark.parametrize("enable_db_query_source", [None, True])
 def test_query_source_enabled(
-    sentry_init, client, capture_events, enable_db_query_source
+    sentry_init,
+    client,
+    capture_items,
+    enable_db_query_source,
 ):
     sentry_options = {
         "integrations": [DjangoIntegration()],
-        "send_default_pii": True,
+        "data_collection": {},
         "traces_sample_rate": 1.0,
         "db_query_source_threshold_ms": 0,
     }
@@ -91,21 +102,24 @@ def test_query_source_enabled(
     # trigger Django to open a new connection by marking the existing one as None.
     connections["postgres"].connection = None
 
-    events = capture_events()
+    items = capture_items("span")
 
     _, status, _ = unpack_werkzeug_response(client.get(reverse("postgres_select_orm")))
     assert status == "200 OK"
 
-    (event,) = events
-    for span in event["spans"]:
-        if span.get("op") == "db" and "auth_user" in span.get("description"):
-            data = span.get("data", {})
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
 
-            assert SPANDATA.CODE_LINENO in data
-            assert SPANDATA.CODE_NAMESPACE in data
-            assert SPANDATA.CODE_FILEPATH in data
-            assert SPANDATA.CODE_FUNCTION in data
+    for span in spans:
+        if span["attributes"].get("sentry.op") == "db" and "auth_user" in span.get(
+            "name"
+        ):
+            attributes = span.get("attributes", {})
 
+            assert SPANDATA.CODE_LINE_NUMBER in attributes
+            assert SPANDATA.CODE_NAMESPACE in attributes
+            assert SPANDATA.CODE_FILE_PATH in attributes
+            assert SPANDATA.CODE_FUNCTION in attributes
             break
     else:
         raise AssertionError("No db span found")
@@ -113,10 +127,13 @@ def test_query_source_enabled(
 
 @pytest.mark.forked
 @pytest_mark_django_db_decorator(transaction=True)
-def test_query_source(sentry_init, client, capture_events):
+def test_query_source(
+    sentry_init,
+    client,
+    capture_items,
+):
     sentry_init(
         integrations=[DjangoIntegration()],
-        send_default_pii=True,
         traces_sample_rate=1.0,
         enable_db_query_source=True,
         db_query_source_threshold_ms=0,
@@ -128,37 +145,40 @@ def test_query_source(sentry_init, client, capture_events):
     # trigger Django to open a new connection by marking the existing one as None.
     connections["postgres"].connection = None
 
-    events = capture_events()
+    items = capture_items("span")
 
     _, status, _ = unpack_werkzeug_response(client.get(reverse("postgres_select_orm")))
     assert status == "200 OK"
 
-    (event,) = events
-    for span in event["spans"]:
-        if span.get("op") == "db" and "auth_user" in span.get("description"):
-            data = span.get("data", {})
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
 
-            assert SPANDATA.CODE_LINENO in data
-            assert SPANDATA.CODE_NAMESPACE in data
-            assert SPANDATA.CODE_FILEPATH in data
-            assert SPANDATA.CODE_FUNCTION in data
+    for span in spans:
+        if span["attributes"].get("sentry.op") == "db" and "auth_user" in span.get(
+            "name"
+        ):
+            attributes = span.get("attributes", {})
 
-            assert type(data.get(SPANDATA.CODE_LINENO)) == int
-            assert data.get(SPANDATA.CODE_LINENO) > 0
+            assert SPANDATA.CODE_LINE_NUMBER in attributes
+            assert SPANDATA.CODE_NAMESPACE in attributes
+            assert SPANDATA.CODE_FILE_PATH in attributes
+            assert SPANDATA.CODE_FUNCTION in attributes
+
+            assert type(attributes.get(SPANDATA.CODE_LINE_NUMBER)) == int
+            assert attributes.get(SPANDATA.CODE_LINE_NUMBER) > 0
 
             assert (
-                data.get(SPANDATA.CODE_NAMESPACE)
+                attributes.get(SPANDATA.CODE_NAMESPACE)
                 == "tests.integrations.django.myapp.views"
             )
-            assert data.get(SPANDATA.CODE_FILEPATH).endswith(
+            assert attributes.get(SPANDATA.CODE_FILE_PATH).endswith(
                 "tests/integrations/django/myapp/views.py"
             )
 
-            is_relative_path = data.get(SPANDATA.CODE_FILEPATH)[0] != os.sep
+            is_relative_path = attributes.get(SPANDATA.CODE_FILE_PATH)[0] != os.sep
             assert is_relative_path
 
-            assert data.get(SPANDATA.CODE_FUNCTION) == "postgres_select_orm"
-
+            assert attributes.get(SPANDATA.CODE_FUNCTION) == "postgres_select_orm"
             break
     else:
         raise AssertionError("No db span found")
@@ -166,7 +186,11 @@ def test_query_source(sentry_init, client, capture_events):
 
 @pytest.mark.forked
 @pytest_mark_django_db_decorator(transaction=True)
-def test_query_source_with_module_in_search_path(sentry_init, client, capture_events):
+def test_query_source_with_module_in_search_path(
+    sentry_init,
+    client,
+    capture_items,
+):
     """
     Test that query source is relative to the path of the module it ran in
     """
@@ -174,7 +198,6 @@ def test_query_source_with_module_in_search_path(sentry_init, client, capture_ev
 
     sentry_init(
         integrations=[DjangoIntegration()],
-        send_default_pii=True,
         traces_sample_rate=1.0,
         enable_db_query_source=True,
         db_query_source_threshold_ms=0,
@@ -186,33 +209,36 @@ def test_query_source_with_module_in_search_path(sentry_init, client, capture_ev
     # trigger Django to open a new connection by marking the existing one as None.
     connections["postgres"].connection = None
 
-    events = capture_events()
+    items = capture_items("span")
 
     _, status, _ = unpack_werkzeug_response(
         client.get(reverse("postgres_select_slow_from_supplement"))
     )
     assert status == "200 OK"
 
-    (event,) = events
-    for span in event["spans"]:
-        if span.get("op") == "db" and "auth_user" in span.get("description"):
-            data = span.get("data", {})
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
 
-            assert SPANDATA.CODE_LINENO in data
-            assert SPANDATA.CODE_NAMESPACE in data
-            assert SPANDATA.CODE_FILEPATH in data
-            assert SPANDATA.CODE_FUNCTION in data
+    for span in spans:
+        if span["attributes"].get("sentry.op") == "db" and "auth_user" in span.get(
+            "name"
+        ):
+            attributes = span.get("attributes", {})
 
-            assert type(data.get(SPANDATA.CODE_LINENO)) == int
-            assert data.get(SPANDATA.CODE_LINENO) > 0
-            assert data.get(SPANDATA.CODE_NAMESPACE) == "django_helpers.views"
-            assert data.get(SPANDATA.CODE_FILEPATH) == "django_helpers/views.py"
+            assert SPANDATA.CODE_LINE_NUMBER in attributes
+            assert SPANDATA.CODE_NAMESPACE in attributes
+            assert SPANDATA.CODE_FILE_PATH in attributes
+            assert SPANDATA.CODE_FUNCTION in attributes
 
-            is_relative_path = data.get(SPANDATA.CODE_FILEPATH)[0] != os.sep
+            assert type(attributes.get(SPANDATA.CODE_LINE_NUMBER)) == int
+            assert attributes.get(SPANDATA.CODE_LINE_NUMBER) > 0
+            assert attributes.get(SPANDATA.CODE_NAMESPACE) == "django_helpers.views"
+            assert attributes.get(SPANDATA.CODE_FILE_PATH) == "django_helpers/views.py"
+
+            is_relative_path = attributes.get(SPANDATA.CODE_FILE_PATH)[0] != os.sep
             assert is_relative_path
 
-            assert data.get(SPANDATA.CODE_FUNCTION) == "postgres_select_orm"
-
+            assert attributes.get(SPANDATA.CODE_FUNCTION) == "postgres_select_orm"
             break
     else:
         raise AssertionError("No db span found")
@@ -220,10 +246,13 @@ def test_query_source_with_module_in_search_path(sentry_init, client, capture_ev
 
 @pytest.mark.forked
 @pytest_mark_django_db_decorator(transaction=True)
-def test_query_source_with_in_app_exclude(sentry_init, client, capture_events):
+def test_query_source_with_in_app_exclude(
+    sentry_init,
+    client,
+    capture_items,
+):
     sentry_init(
         integrations=[DjangoIntegration()],
-        send_default_pii=True,
         traces_sample_rate=1.0,
         enable_db_query_source=True,
         db_query_source_threshold_ms=0,
@@ -236,46 +265,49 @@ def test_query_source_with_in_app_exclude(sentry_init, client, capture_events):
     # trigger Django to open a new connection by marking the existing one as None.
     connections["postgres"].connection = None
 
-    events = capture_events()
+    items = capture_items("span")
 
     _, status, _ = unpack_werkzeug_response(client.get(reverse("postgres_select_orm")))
     assert status == "200 OK"
 
-    (event,) = events
-    for span in event["spans"]:
-        if span.get("op") == "db" and "auth_user" in span.get("description"):
-            data = span.get("data", {})
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
 
-            assert SPANDATA.CODE_LINENO in data
-            assert SPANDATA.CODE_NAMESPACE in data
-            assert SPANDATA.CODE_FILEPATH in data
-            assert SPANDATA.CODE_FUNCTION in data
+    for span in spans:
+        if span["attributes"].get("sentry.op") == "db" and "auth_user" in span.get(
+            "name"
+        ):
+            attributes = span.get("attributes", {})
 
-            assert type(data.get(SPANDATA.CODE_LINENO)) == int
-            assert data.get(SPANDATA.CODE_LINENO) > 0
+            assert SPANDATA.CODE_LINE_NUMBER in attributes
+            assert SPANDATA.CODE_NAMESPACE in attributes
+            assert SPANDATA.CODE_FILE_PATH in attributes
+            assert SPANDATA.CODE_FUNCTION in attributes
+
+            assert type(attributes.get(SPANDATA.CODE_LINE_NUMBER)) == int
+            assert attributes.get(SPANDATA.CODE_LINE_NUMBER) > 0
 
             if DJANGO_VERSION >= (1, 11):
                 assert (
-                    data.get(SPANDATA.CODE_NAMESPACE)
+                    attributes.get(SPANDATA.CODE_NAMESPACE)
                     == "tests.integrations.django.myapp.settings"
                 )
-                assert data.get(SPANDATA.CODE_FILEPATH).endswith(
+                assert attributes.get(SPANDATA.CODE_FILE_PATH).endswith(
                     "tests/integrations/django/myapp/settings.py"
                 )
-                assert data.get(SPANDATA.CODE_FUNCTION) == "middleware"
+                assert attributes.get(SPANDATA.CODE_FUNCTION) == "middleware"
             else:
                 assert (
-                    data.get(SPANDATA.CODE_NAMESPACE)
+                    attributes.get(SPANDATA.CODE_NAMESPACE)
                     == "tests.integrations.django.test_db_query_data"
                 )
-                assert data.get(SPANDATA.CODE_FILEPATH).endswith(
+                assert attributes.get(SPANDATA.CODE_FILE_PATH).endswith(
                     "tests/integrations/django/test_db_query_data.py"
                 )
                 assert (
-                    data.get(SPANDATA.CODE_FUNCTION)
+                    attributes.get(SPANDATA.CODE_FUNCTION)
                     == "test_query_source_with_in_app_exclude"
                 )
-
             break
     else:
         raise AssertionError("No db span found")
@@ -283,10 +315,13 @@ def test_query_source_with_in_app_exclude(sentry_init, client, capture_events):
 
 @pytest.mark.forked
 @pytest_mark_django_db_decorator(transaction=True)
-def test_query_source_with_in_app_include(sentry_init, client, capture_events):
+def test_query_source_with_in_app_include(
+    sentry_init,
+    client,
+    capture_items,
+):
     sentry_init(
         integrations=[DjangoIntegration()],
-        send_default_pii=True,
         traces_sample_rate=1.0,
         enable_db_query_source=True,
         db_query_source_threshold_ms=0,
@@ -299,160 +334,188 @@ def test_query_source_with_in_app_include(sentry_init, client, capture_events):
     # trigger Django to open a new connection by marking the existing one as None.
     connections["postgres"].connection = None
 
-    events = capture_events()
+    items = capture_items("span")
 
     _, status, _ = unpack_werkzeug_response(client.get(reverse("postgres_select_orm")))
     assert status == "200 OK"
 
-    (event,) = events
-    for span in event["spans"]:
-        if span.get("op") == "db" and "auth_user" in span.get("description"):
-            data = span.get("data", {})
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
 
-            assert SPANDATA.CODE_LINENO in data
-            assert SPANDATA.CODE_NAMESPACE in data
-            assert SPANDATA.CODE_FILEPATH in data
-            assert SPANDATA.CODE_FUNCTION in data
+    for span in spans:
+        if span["attributes"].get("sentry.op") == "db" and "auth_user" in span.get(
+            "name"
+        ):
+            attributes = span.get("attributes", {})
 
-            assert type(data.get(SPANDATA.CODE_LINENO)) == int
-            assert data.get(SPANDATA.CODE_LINENO) > 0
+            assert SPANDATA.CODE_LINE_NUMBER in attributes
+            assert SPANDATA.CODE_NAMESPACE in attributes
+            assert SPANDATA.CODE_FILE_PATH in attributes
+            assert SPANDATA.CODE_FUNCTION in attributes
 
-            assert data.get(SPANDATA.CODE_NAMESPACE) == "django.db.models.sql.compiler"
-            assert data.get(SPANDATA.CODE_FILEPATH).endswith(
-                "django/db/models/sql/compiler.py"
-            )
-            assert data.get(SPANDATA.CODE_FUNCTION) == "execute_sql"
-            break
-    else:
-        raise AssertionError("No db span found")
-
-
-@pytest.mark.forked
-@pytest_mark_django_db_decorator(transaction=True)
-def test_no_query_source_if_duration_too_short(sentry_init, client, capture_events):
-    sentry_init(
-        integrations=[DjangoIntegration()],
-        send_default_pii=True,
-        traces_sample_rate=1.0,
-        enable_db_query_source=True,
-        db_query_source_threshold_ms=100,
-    )
-
-    if "postgres" not in connections:
-        pytest.skip("postgres tests disabled")
-
-    # trigger Django to open a new connection by marking the existing one as None.
-    connections["postgres"].connection = None
-
-    events = capture_events()
-
-    class fake_record_sql_queries:  # noqa: N801
-        def __init__(self, *args, **kwargs):
-            with record_sql_queries(*args, **kwargs) as span:
-                self.span = span
-
-            self.span.start_timestamp = datetime(2024, 1, 1, microsecond=0)
-            self.span.timestamp = datetime(2024, 1, 1, microsecond=99999)
-
-        def __enter__(self):
-            return self.span
-
-        def __exit__(self, type, value, traceback):
-            pass
-
-    with mock.patch(
-        "sentry_sdk.integrations.django.record_sql_queries",
-        fake_record_sql_queries,
-    ):
-        _, status, _ = unpack_werkzeug_response(
-            client.get(reverse("postgres_select_orm"))
-        )
-
-    assert status == "200 OK"
-
-    (event,) = events
-    for span in event["spans"]:
-        if span.get("op") == "db" and "auth_user" in span.get("description"):
-            data = span.get("data", {})
-
-            assert SPANDATA.CODE_LINENO not in data
-            assert SPANDATA.CODE_NAMESPACE not in data
-            assert SPANDATA.CODE_FILEPATH not in data
-            assert SPANDATA.CODE_FUNCTION not in data
-
-            break
-    else:
-        raise AssertionError("No db span found")
-
-
-@pytest.mark.forked
-@pytest_mark_django_db_decorator(transaction=True)
-def test_query_source_if_duration_over_threshold(sentry_init, client, capture_events):
-    sentry_init(
-        integrations=[DjangoIntegration()],
-        send_default_pii=True,
-        traces_sample_rate=1.0,
-        enable_db_query_source=True,
-        db_query_source_threshold_ms=100,
-    )
-
-    if "postgres" not in connections:
-        pytest.skip("postgres tests disabled")
-
-    # trigger Django to open a new connection by marking the existing one as None.
-    connections["postgres"].connection = None
-
-    events = capture_events()
-
-    class fake_record_sql_queries:  # noqa: N801
-        def __init__(self, *args, **kwargs):
-            with record_sql_queries(*args, **kwargs) as span:
-                self.span = span
-
-            self.span.start_timestamp = datetime(2024, 1, 1, microsecond=0)
-            self.span.timestamp = datetime(2024, 1, 1, microsecond=101000)
-
-        def __enter__(self):
-            return self.span
-
-        def __exit__(self, type, value, traceback):
-            pass
-
-    with mock.patch(
-        "sentry_sdk.integrations.django.record_sql_queries",
-        fake_record_sql_queries,
-    ):
-        _, status, _ = unpack_werkzeug_response(
-            client.get(reverse("postgres_select_orm"))
-        )
-
-    assert status == "200 OK"
-
-    (event,) = events
-    for span in event["spans"]:
-        if span.get("op") == "db" and "auth_user" in span.get("description"):
-            data = span.get("data", {})
-
-            assert SPANDATA.CODE_LINENO in data
-            assert SPANDATA.CODE_NAMESPACE in data
-            assert SPANDATA.CODE_FILEPATH in data
-            assert SPANDATA.CODE_FUNCTION in data
-
-            assert type(data.get(SPANDATA.CODE_LINENO)) == int
-            assert data.get(SPANDATA.CODE_LINENO) > 0
+            assert type(attributes.get(SPANDATA.CODE_LINE_NUMBER)) == int
+            assert attributes.get(SPANDATA.CODE_LINE_NUMBER) > 0
 
             assert (
-                data.get(SPANDATA.CODE_NAMESPACE)
+                attributes.get(SPANDATA.CODE_NAMESPACE)
+                == "django.db.models.sql.compiler"
+            )
+            assert attributes.get(SPANDATA.CODE_FILE_PATH).endswith(
+                "django/db/models/sql/compiler.py"
+            )
+            assert attributes.get(SPANDATA.CODE_FUNCTION) == "execute_sql"
+            break
+    else:
+        raise AssertionError("No db span found")
+
+
+@pytest.mark.forked
+@pytest_mark_django_db_decorator(transaction=True)
+def test_no_query_source_if_duration_too_short(
+    sentry_init,
+    client,
+    capture_items,
+):
+    sentry_init(
+        integrations=[DjangoIntegration()],
+        traces_sample_rate=1.0,
+        enable_db_query_source=True,
+        db_query_source_threshold_ms=100,
+    )
+
+    if "postgres" not in connections:
+        pytest.skip("postgres tests disabled")
+
+    # trigger Django to open a new connection by marking the existing one as None.
+    connections["postgres"].connection = None
+
+    class fake_record_sql_queries:
+        def __init__(self, *args, **kwargs):
+            self._ctx_mgr = record_sql_queries(*args, **kwargs)
+
+        def __enter__(self):
+            self.span = self._ctx_mgr.__enter__()
+
+            self.span._start_timestamp = datetime(2024, 1, 1, microsecond=0)
+            self.span._end_timestamp = datetime(2024, 1, 1, microsecond=99999)
+
+            return self.span
+
+        def __exit__(self, type, value, traceback):
+            self.span._end_timestamp = None
+            self._ctx_mgr.__exit__(type, value, traceback)
+            self.span._start_timestamp = datetime(2024, 1, 1, microsecond=0)
+            self.span._end_timestamp = datetime(2024, 1, 1, microsecond=99999)
+
+    items = capture_items("span")
+
+    with mock.patch(
+        "sentry_sdk.integrations.django.record_sql_queries",
+        fake_record_sql_queries,
+    ):
+        _, status, _ = unpack_werkzeug_response(
+            client.get(reverse("postgres_select_orm"))
+        )
+
+    assert status == "200 OK"
+
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+
+    for span in spans:
+        if span["attributes"].get("sentry.op") == "db" and "auth_user" in span.get(
+            "name"
+        ):
+            attributes = span.get("attributes", {})
+
+            assert SPANDATA.CODE_LINE_NUMBER not in attributes
+            assert SPANDATA.CODE_NAMESPACE not in attributes
+            assert SPANDATA.CODE_FILE_PATH not in attributes
+            assert SPANDATA.CODE_FUNCTION not in attributes
+            break
+    else:
+        raise AssertionError("No db span found")
+
+
+@pytest.mark.forked
+@pytest_mark_django_db_decorator(transaction=True)
+def test_query_source_if_duration_over_threshold(
+    sentry_init,
+    client,
+    capture_items,
+):
+    sentry_init(
+        integrations=[DjangoIntegration()],
+        traces_sample_rate=1.0,
+        enable_db_query_source=True,
+        db_query_source_threshold_ms=100,
+    )
+
+    if "postgres" not in connections:
+        pytest.skip("postgres tests disabled")
+
+    # trigger Django to open a new connection by marking the existing one as None.
+    connections["postgres"].connection = None
+
+    class fake_record_sql_queries:
+        def __init__(self, *args, **kwargs):
+            self._ctx_mgr = record_sql_queries(*args, **kwargs)
+
+        def __enter__(self):
+            self.span = self._ctx_mgr.__enter__()
+
+            self.span._start_timestamp = datetime(2024, 1, 1, microsecond=0)
+            self.span._end_timestamp = datetime(2024, 1, 1, microsecond=101000)
+
+            return self.span
+
+        def __exit__(self, type, value, traceback):
+            self.span._end_timestamp = None
+            self._ctx_mgr.__exit__(type, value, traceback)
+            self.span._start_timestamp = datetime(2024, 1, 1, microsecond=0)
+            self.span._end_timestamp = datetime(2024, 1, 1, microsecond=101000)
+
+    items = capture_items("span")
+
+    with mock.patch(
+        "sentry_sdk.integrations.django.record_sql_queries",
+        fake_record_sql_queries,
+    ):
+        _, status, _ = unpack_werkzeug_response(
+            client.get(reverse("postgres_select_orm"))
+        )
+
+    assert status == "200 OK"
+
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+
+    for span in spans:
+        if span["attributes"].get("sentry.op") == "db" and "auth_user" in span.get(
+            "name"
+        ):
+            attributes = span.get("attributes", {})
+
+            assert SPANDATA.CODE_LINE_NUMBER in attributes
+            assert SPANDATA.CODE_NAMESPACE in attributes
+            assert SPANDATA.CODE_FILE_PATH in attributes
+            assert SPANDATA.CODE_FUNCTION in attributes
+
+            assert type(attributes.get(SPANDATA.CODE_LINE_NUMBER)) == int
+            assert attributes.get(SPANDATA.CODE_LINE_NUMBER) > 0
+
+            assert (
+                attributes.get(SPANDATA.CODE_NAMESPACE)
                 == "tests.integrations.django.myapp.views"
             )
-            assert data.get(SPANDATA.CODE_FILEPATH).endswith(
+            assert attributes.get(SPANDATA.CODE_FILE_PATH).endswith(
                 "tests/integrations/django/myapp/views.py"
             )
 
-            is_relative_path = data.get(SPANDATA.CODE_FILEPATH)[0] != os.sep
+            is_relative_path = attributes.get(SPANDATA.CODE_FILE_PATH)[0] != os.sep
             assert is_relative_path
 
-            assert data.get(SPANDATA.CODE_FUNCTION) == "postgres_select_orm"
+            assert attributes.get(SPANDATA.CODE_FUNCTION) == "postgres_select_orm"
             break
     else:
         raise AssertionError("No db span found")
@@ -460,7 +523,11 @@ def test_query_source_if_duration_over_threshold(sentry_init, client, capture_ev
 
 @pytest.mark.forked
 @pytest_mark_django_db_decorator(transaction=True)
-def test_db_span_origin_execute(sentry_init, client, capture_events):
+def test_db_span_origin_execute(
+    sentry_init,
+    client,
+    capture_items,
+):
     sentry_init(
         integrations=[DjangoIntegration()],
         traces_sample_rate=1.0,
@@ -472,35 +539,38 @@ def test_db_span_origin_execute(sentry_init, client, capture_events):
     # trigger Django to open a new connection by marking the existing one as None.
     connections["postgres"].connection = None
 
-    events = capture_events()
+    items = capture_items("span")
 
     client.get(reverse("postgres_select_orm"))
 
-    (event,) = events
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
 
-    assert event["contexts"]["trace"]["origin"] == "auto.http.django"
+    assert spans[1]["attributes"]["sentry.origin"] == "auto.http.django"
 
-    for span in event["spans"]:
-        if span["op"] == "db":
-            assert span["origin"] == "auto.db.django"
+    for span in spans:
+        if span["attributes"]["sentry.op"] == "db":
+            assert span["attributes"]["sentry.origin"] == "auto.db.django"
         else:
-            assert span["origin"] == "auto.http.django"
+            assert span["attributes"]["sentry.origin"] == "auto.http.django"
 
 
 @pytest.mark.forked
 @pytest_mark_django_db_decorator(transaction=True)
-def test_db_span_origin_executemany(sentry_init, client, capture_events):
+def test_db_span_origin_executemany(
+    sentry_init,
+    capture_items,
+):
     sentry_init(
         integrations=[DjangoIntegration()],
         traces_sample_rate=1.0,
     )
 
-    events = capture_events()
-
     if "postgres" not in connections:
         pytest.skip("postgres tests disabled")
 
-    with start_transaction(name="test_transaction"):
+    items = capture_items("span")
+    with sentry_sdk.start_span(name="custom parent"):
         from django.db import connection, transaction
 
         cursor = connection.cursor()
@@ -520,7 +590,8 @@ def test_db_span_origin_executemany(sentry_init, client, capture_events):
 
         transaction.commit()
 
-    (event,) = events
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
 
-    assert event["contexts"]["trace"]["origin"] == "manual"
-    assert event["spans"][0]["origin"] == "auto.db.django"
+    assert spans[1]["attributes"]["sentry.origin"] == "manual"
+    assert spans[0]["attributes"]["sentry.origin"] == "auto.db.django"

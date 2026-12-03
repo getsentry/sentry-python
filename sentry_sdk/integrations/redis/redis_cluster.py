@@ -5,29 +5,33 @@ This is part of the main redis-py client.
 https://github.com/redis/redis-py/blob/master/redis/cluster.py
 """
 
+from typing import TYPE_CHECKING
+
 from sentry_sdk.integrations.redis._sync_common import (
     patch_redis_client,
     patch_redis_pipeline,
 )
 from sentry_sdk.integrations.redis.modules.queries import _set_db_data_on_span
 from sentry_sdk.integrations.redis.utils import _parse_rediscluster_command
-
 from sentry_sdk.utils import capture_internal_exceptions
-
-from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from typing import Any
+
     from redis import RedisCluster
     from redis.asyncio.cluster import (
-        RedisCluster as AsyncRedisCluster,
         ClusterPipeline as AsyncClusterPipeline,
     )
-    from sentry_sdk.tracing import Span
+    from redis.asyncio.cluster import (
+        RedisCluster as AsyncRedisCluster,
+    )
+
+    from sentry_sdk.traces import Span
 
 
 def _set_async_cluster_db_data(
-    span: "Span", async_redis_cluster_instance: "AsyncRedisCluster[Any]"
+    span: "Span",
+    async_redis_cluster_instance: "AsyncRedisCluster[Any]",
 ) -> None:
     default_node = async_redis_cluster_instance.get_default_node()
     if default_node is not None and default_node.connection_kwargs is not None:
@@ -35,7 +39,8 @@ def _set_async_cluster_db_data(
 
 
 def _set_async_cluster_pipeline_db_data(
-    span: "Span", async_redis_cluster_pipeline_instance: "AsyncClusterPipeline[Any]"
+    span: "Span",
+    async_redis_cluster_pipeline_instance: "AsyncClusterPipeline[Any]",
 ) -> None:
     with capture_internal_exceptions():
         client = getattr(async_redis_cluster_pipeline_instance, "cluster_client", None)
@@ -70,7 +75,7 @@ def _set_cluster_db_data(
 def _patch_redis_cluster() -> None:
     """Patches the cluster module on redis SDK (as opposed to rediscluster library)"""
     try:
-        from redis import RedisCluster, cluster
+        from redis import RedisCluster, cluster  # noqa: PLC0415
     except ImportError:
         pass
     else:
@@ -87,11 +92,11 @@ def _patch_redis_cluster() -> None:
         )
 
     try:
-        from redis.asyncio import cluster as async_cluster
+        from redis.asyncio import cluster as async_cluster  # noqa: PLC0415
     except ImportError:
         pass
     else:
-        from sentry_sdk.integrations.redis._async_common import (
+        from sentry_sdk.integrations.redis._async_common import (  # noqa: PLC0415
             patch_redis_async_client,
             patch_redis_async_pipeline,
         )

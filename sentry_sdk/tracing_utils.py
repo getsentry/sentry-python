@@ -4,41 +4,48 @@ import inspect
 import os
 import re
 import sys
-from collections.abc import Mapping, MutableMapping
-from datetime import timedelta
-from random import Random
-from urllib.parse import quote, unquote
 import uuid
+from collections.abc import Mapping, MutableMapping
+from datetime import datetime, timedelta, timezone
+from random import Random
+from re import Pattern
+from typing import TYPE_CHECKING
+from urllib.parse import quote, unquote
 
 import sentry_sdk
-from sentry_sdk.consts import OP, SPANDATA, SPANSTATUS, SPANTEMPLATE
+from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.data_collection import (
+    _apply_data_collection_filtering_to_query_string,
+)
 from sentry_sdk.utils import (
-    capture_internal_exceptions,
-    filename_for_module,
-    logger,
-    match_regex_list,
-    qualname_from_function,
-    safe_repr,
-    to_string,
-    try_convert,
-    is_sentry_url,
     _is_external_source,
     _is_in_project_root,
     _module_in_list,
+    capture_internal_exceptions,
+    filename_for_module,
+    is_sentry_url,
+    is_valid_sample_rate,
+    logger,
+    match_regex_list,
+    qualname_from_function,
+    to_string,
+    try_convert,
 )
 
-from typing import TYPE_CHECKING
-
 if TYPE_CHECKING:
-    from typing import Any
-    from typing import Dict
-    from typing import Generator
-    from typing import Optional
-    from typing import Union
-    from typing import Iterator
-    from typing import Tuple
-
     from types import FrameType
+    from typing import (
+        Any,
+        Dict,
+        Generator,
+        Iterator,
+        Optional,
+        Tuple,
+        Union,
+    )
+
+    from sentry_sdk._types import Attributes
+    from sentry_sdk.utils import ParsedUrl
 
 
 SENTRY_TRACE_REGEX = re.compile(
@@ -47,18 +54,6 @@ SENTRY_TRACE_REGEX = re.compile(
     "-?([0-9a-f]{16})?"  # span_id
     "-?([01])?"  # sampled
     "[ \t]*$"  # whitespace
-)
-
-
-# This is a normal base64 regex, modified to reflect that fact that we strip the
-# trailing = or == off
-base64_stripped = (
-    # any of the characters in the base64 "alphabet", in multiples of 4
-    "([a-zA-Z0-9+/]{4})*"
-    # either nothing or 2 or 3 base64-alphabet characters (see
-    # https://en.wikipedia.org/wiki/Base64#Decoding_Base64_without_padding for
-    # why there's never only 1 extra character)
-    "([a-zA-Z0-9+/]{2,3})?"
 )
 
 
@@ -92,25 +87,15 @@ class EnvironHeaders(Mapping):  # type: ignore
 def has_tracing_enabled(options: "Optional[Dict[str, Any]]") -> bool:
     """
     Returns True if either traces_sample_rate or traces_sampler is
-    defined and enable_tracing is set and not false.
+    defined.
     """
     if options is None:
         return False
 
     return bool(
-        options.get("enable_tracing") is not False
-        and (
-            options.get("traces_sample_rate") is not None
-            or options.get("traces_sampler") is not None
-        )
+        options.get("traces_sample_rate") is not None
+        or options.get("traces_sampler") is not None
     )
-
-
-def has_span_streaming_enabled(options: "Optional[dict[str, Any]]") -> bool:
-    if options is None:
-        return False
-
-    return (options.get("_experiments") or {}).get("trace_lifecycle") == "stream"
 
 
 @contextlib.contextmanager
@@ -122,9 +107,11 @@ def record_sql_queries(
     executemany: bool,
     record_cursor_repr: bool = False,
     span_origin: str = "manual",
-) -> "Generator[sentry_sdk.tracing.Span, None, None]":
+    span_op_override_value: "Optional[str]" = None,
+) -> "Generator[sentry_sdk.traces.Span, None, None]":
     # TODO: Bring back capturing of params by default
-    if sentry_sdk.get_client().options["_experiments"].get("record_sql_params", False):
+    client = sentry_sdk.get_client()
+    if client.options["data_collection"]["database_query_data"]:
         if not params_list or params_list == [None]:
             params_list = None
 
@@ -149,47 +136,68 @@ def record_sql_queries(
     with capture_internal_exceptions():
         sentry_sdk.add_breadcrumb(message=query, category="query", data=data)
 
+    additional_attributes = {}
+    if query is not None:
+        additional_attributes["db.query.text"] = query
+
     with sentry_sdk.start_span(
-        op=OP.DB,
-        name=query,
-        origin=span_origin,
+        name="<unknown SQL query>" if query is None else query,
+        attributes={
+            "sentry.origin": span_origin,
+            "sentry.op": span_op_override_value if span_op_override_value else OP.DB,
+            **additional_attributes,
+        },
     ) as span:
-        for k, v in data.items():
-            span.set_data(k, v)
         yield span
 
 
-def maybe_create_breadcrumbs_from_span(
-    scope: "sentry_sdk.Scope", span: "sentry_sdk.tracing.Span"
-) -> None:
-    if span.op == OP.DB_REDIS:
-        scope.add_breadcrumb(
-            message=span.description, type="redis", category="redis", data=span._tags
+def add_http_breadcrumb(status_code: "Optional[int]", data: "dict[str, Any]") -> None:
+    level = None
+    if status_code:
+        if 500 <= status_code <= 599:
+            level = "error"
+        elif 400 <= status_code <= 499:
+            level = "warning"
+
+    kwargs: "dict[str, Any]" = {"type": "http", "category": "httplib", "data": data}
+    if level:
+        kwargs["level"] = level
+
+    sentry_sdk.add_breadcrumb(**kwargs)
+
+
+def get_url_attributes(
+    client: "sentry_sdk.client.BaseClient",
+    parsed_url: "Optional[ParsedUrl]",
+) -> "Attributes":
+    """Build the `url.*` span attributes for an outgoing HTTP request.
+
+    The query string is filtered through the resolved `data_collection`
+    settings.
+    """
+    attributes: "Attributes" = {}
+    if parsed_url is None:
+        return attributes
+
+    query: "Optional[str]" = None
+    if parsed_url.query:
+        query = _apply_data_collection_filtering_to_query_string(
+            query_string=parsed_url.query,
+            behaviour=client.options["data_collection"]["url_query_params"],
         )
 
-    elif span.op == OP.HTTP_CLIENT:
-        level = None
-        status_code = span._data.get(SPANDATA.HTTP_STATUS_CODE)
-        if status_code:
-            if 500 <= status_code <= 599:
-                level = "error"
-            elif 400 <= status_code <= 499:
-                level = "warning"
+    url_full = parsed_url.url
+    if query:
+        attributes[SPANDATA.URL_QUERY] = query
+        url_full += "?" + query
 
-        if level:
-            scope.add_breadcrumb(
-                type="http", category="httplib", data=span._data, level=level
-            )
-        else:
-            scope.add_breadcrumb(type="http", category="httplib", data=span._data)
+    if parsed_url.fragment:
+        attributes[SPANDATA.URL_FRAGMENT] = parsed_url.fragment
+        url_full += "#" + parsed_url.fragment
 
-    elif span.op == "subprocess":
-        scope.add_breadcrumb(
-            type="subprocess",
-            category="subprocess",
-            message=span.description,
-            data=span._data,
-        )
+    attributes[SPANDATA.URL_FULL] = url_full
+
+    return attributes
 
 
 def _get_frame_module_abs_path(frame: "FrameType") -> "Optional[str]":
@@ -219,7 +227,7 @@ def _should_be_included(
 
 
 def add_source(
-    span: "sentry_sdk.tracing.Span",
+    span: "sentry_sdk.traces.Span",
     project_root: "Optional[str]",
     in_app_include: "Optional[list[str]]",
     in_app_exclude: "Optional[list[str]]",
@@ -263,14 +271,14 @@ def add_source(
         except Exception:
             lineno = None
         if lineno is not None:
-            span.set_data(SPANDATA.CODE_LINENO, frame.f_lineno)
+            span.set_attribute("code.line.number", lineno)
 
         try:
             namespace = frame.f_globals.get("__name__")
         except Exception:
             namespace = None
         if namespace is not None:
-            span.set_data(SPANDATA.CODE_NAMESPACE, namespace)
+            span.set_attribute(SPANDATA.CODE_NAMESPACE, namespace)
 
         filepath = _get_frame_module_abs_path(frame)
         if filepath is not None:
@@ -280,7 +288,9 @@ def add_source(
                 in_app_path = filepath.replace(project_root, "").lstrip(os.sep)
             else:
                 in_app_path = filepath
-            span.set_data(SPANDATA.CODE_FILEPATH, in_app_path)
+
+            if in_app_path is not None:
+                span.set_attribute("code.file.path", in_app_path)
 
         try:
             code_function = frame.f_code.co_name
@@ -288,10 +298,12 @@ def add_source(
             code_function = None
 
         if code_function is not None:
-            span.set_data(SPANDATA.CODE_FUNCTION, frame.f_code.co_name)
+            span.set_attribute(SPANDATA.CODE_FUNCTION, frame.f_code.co_name)
 
 
-def add_query_source(span: "sentry_sdk.tracing.Span") -> None:
+def add_query_source(
+    span: "sentry_sdk.traces.Span",
+) -> None:
     """
     Adds OTel compatible source code information to a database query span
     """
@@ -299,14 +311,16 @@ def add_query_source(span: "sentry_sdk.tracing.Span") -> None:
     if not client.is_active():
         return
 
-    if span.timestamp is None or span.start_timestamp is None:
+    if span.start_timestamp is None:
         return
 
     should_add_query_source = client.options.get("enable_db_query_source", True)
     if not should_add_query_source:
         return
 
-    duration = span.timestamp - span.start_timestamp
+    end_timestamp = span.end_timestamp or datetime.now(timezone.utc)
+
+    duration = end_timestamp - span.start_timestamp
     threshold = client.options.get("db_query_source_threshold_ms", 0)
     slow_query = duration / timedelta(milliseconds=1) > threshold
 
@@ -321,7 +335,7 @@ def add_query_source(span: "sentry_sdk.tracing.Span") -> None:
     )
 
 
-def add_http_request_source(span: "sentry_sdk.tracing.Span") -> None:
+def add_http_request_source(span: "sentry_sdk.traces.Span") -> None:
     """
     Adds OTel compatible source code information to a span for an outgoing HTTP request
     """
@@ -329,14 +343,16 @@ def add_http_request_source(span: "sentry_sdk.tracing.Span") -> None:
     if not client.is_active():
         return
 
-    if span.timestamp is None or span.start_timestamp is None:
+    if span.start_timestamp is None:
         return
 
     should_add_request_source = client.options.get("enable_http_request_source", True)
     if not should_add_request_source:
         return
 
-    duration = span.timestamp - span.start_timestamp
+    end_timestamp = span.end_timestamp or datetime.now(timezone.utc)
+
+    duration = end_timestamp - span.start_timestamp
     threshold = client.options.get("http_request_source_threshold_ms", 0)
     slow_query = duration / timedelta(milliseconds=1) > threshold
 
@@ -357,6 +373,14 @@ def extract_sentrytrace_data(
     """
     Given a `sentry-trace` header string, return a dictionary of data.
     """
+    if not header:
+        return None
+
+    if "," in header:
+        # Multiple headers may have been combined into one comma-separated value (RFC 7230 3.2.2); use the first non-empty one.
+        parts = [part.strip() for part in header.split(",")]
+        header = next((part for part in parts if part), "")
+
     if not header:
         return None
 
@@ -413,6 +437,7 @@ class PropagationContext:
         "parent_span_id",
         "parent_sampled",
         "baggage",
+        "custom_sampling_context",
     )
 
     def __init__(
@@ -445,6 +470,8 @@ class PropagationContext:
         """DEPRECATED this only exists for backwards compat of constructor."""
         if baggage is None and dynamic_sampling_context is not None:
             self.baggage = Baggage(dynamic_sampling_context)
+
+        self.custom_sampling_context: "Optional[dict[str, Any]]" = None
 
     @classmethod
     def from_incoming_data(
@@ -533,6 +560,11 @@ class PropagationContext:
             except AttributeError:
                 pass
 
+    def _set_custom_sampling_context(
+        self, custom_sampling_context: "dict[str, Any]"
+    ) -> None:
+        self.custom_sampling_context = custom_sampling_context
+
     def __repr__(self) -> str:
         return "<PropagationContext _trace_id={} _span_id={} parent_span_id={} parent_sampled={} baggage={}>".format(
             self._trace_id,
@@ -571,7 +603,7 @@ class PropagationContext:
 
         # Get the sample rate and compute the transformation that will map the random value
         # to the desired range: [0, 1), [0, sample_rate), or [sample_rate, 1).
-        sample_rate = try_convert(float, self.baggage.sentry_items.get("sample_rate"))
+        sample_rate = self._sample_rate()
         lower, upper = _sample_rand_range(self.parent_sampled, sample_rate)
 
         try:
@@ -587,7 +619,7 @@ class PropagationContext:
             )
             return
 
-        self.baggage.sentry_items["sample_rand"] = f"{sample_rand:.6f}"  # noqa: E231
+        self.baggage.sentry_items["sample_rand"] = f"{sample_rand:.6f}"
 
     def _sample_rand(self) -> "Optional[str]":
         """Convenience method to get the sample_rand value from the baggage."""
@@ -595,6 +627,13 @@ class PropagationContext:
             return None
 
         return self.baggage.sentry_items.get("sample_rand")
+
+    def _sample_rate(self) -> "Optional[float]":
+        """Convenience method to get the sample_rate value from the baggage."""
+        if self.baggage is None:
+            return None
+
+        return try_convert(float, self.baggage.sentry_items.get("sample_rate"))
 
 
 class Baggage:
@@ -642,7 +681,8 @@ class Baggage:
 
                 with capture_internal_exceptions():
                     item = item.strip()
-                    key, val = item.split("=")
+                    key, val = item.split("=", 1)
+                    key, val = key.strip(), val.strip()
                     if Baggage.SENTRY_PREFIX_REGEX.match(key):
                         baggage_key = unquote(key.split("-")[1])
                         sentry_items[baggage_key] = unquote(val)
@@ -655,16 +695,6 @@ class Baggage:
             mutable = False
 
         return Baggage(sentry_items, third_party_items, mutable)
-
-    @classmethod
-    def from_options(cls, scope: "sentry_sdk.scope.Scope") -> "Optional[Baggage]":
-        """
-        Deprecated: use populate_from_propagation_context
-        """
-        if scope._propagation_context is None:
-            return Baggage({})
-
-        return Baggage.populate_from_propagation_context(scope._propagation_context)
 
     @classmethod
     def populate_from_propagation_context(
@@ -700,9 +730,7 @@ class Baggage:
         return Baggage(sentry_items, third_party_items, mutable)
 
     @classmethod
-    def populate_from_transaction(
-        cls, transaction: "sentry_sdk.tracing.Transaction"
-    ) -> "Baggage":
+    def populate_from_segment(cls, segment: "Span") -> "Baggage":
         """
         Populate fresh baggage entry with sentry_items and make it immutable
         if this is the head SDK which originates traces.
@@ -715,8 +743,9 @@ class Baggage:
 
         options = client.options or {}
 
-        sentry_items["trace_id"] = transaction.trace_id
-        sentry_items["sample_rand"] = f"{transaction._sample_rand:.6f}"  # noqa: E231
+        sentry_items["trace_id"] = segment.trace_id
+        if segment._sample_rand is not None:
+            sentry_items["sample_rand"] = f"{segment._sample_rand:.6f}"
 
         if options.get("environment"):
             sentry_items["environment"] = options["environment"]
@@ -730,22 +759,23 @@ class Baggage:
                 sentry_items["org_id"] = client.parsed_dsn.org_id
 
         if (
-            transaction.name
-            and transaction.source not in LOW_QUALITY_TRANSACTION_SOURCES
-        ):
-            sentry_items["transaction"] = transaction.name
+            segment.get_attributes().get("sentry.segment.name.source")
+            not in LOW_QUALITY_SEGMENT_SOURCES
+        ) and segment.name:
+            sentry_items["transaction"] = segment.name
 
-        if transaction.sample_rate is not None:
-            sentry_items["sample_rate"] = str(transaction.sample_rate)
+        if segment._sample_rate is not None:
+            sentry_items["sample_rate"] = str(segment._sample_rate)
 
-        if transaction.sampled is not None:
-            sentry_items["sampled"] = "true" if transaction.sampled else "false"
+        if segment.sampled is not None:
+            sentry_items["sampled"] = "true" if segment.sampled else "false"
 
-        # there's an existing baggage but it was mutable,
-        # which is why we are creating this new baggage.
-        # However, if by chance the user put some sentry items in there, give them precedence.
-        if transaction._baggage and transaction._baggage.sentry_items:
-            sentry_items.update(transaction._baggage.sentry_items)
+        # There's an existing baggage but it was mutable, which is why we are
+        # creating this new baggage.
+        # However, if by chance the user put some sentry items in there, give
+        # them precedence.
+        if segment._baggage and segment._baggage.sentry_items:
+            sentry_items.update(segment._baggage.sentry_items)
 
         return Baggage(sentry_items, mutable=False)
 
@@ -768,7 +798,7 @@ class Baggage:
                 item = Baggage.SENTRY_PREFIX + quote(key) + "=" + quote(str(val))
                 items.append(item)
 
-        if include_third_party:
+        if include_third_party and self.third_party_items:
             items.append(self.third_party_items)
 
         return ",".join(items)
@@ -816,6 +846,37 @@ def should_propagate_trace(client: "sentry_sdk.client.BaseClient", url: str) -> 
     return match_regex_list(url, trace_propagation_targets, substring_matching=True)
 
 
+def propagate_trace_headers(
+    client: "sentry_sdk.client.BaseClient", request: "Any"
+) -> None:
+    """
+    Attach Sentry trace propagation headers (``sentry-trace``/``baggage``) from the
+    current scope's propagation context to an outgoing request, if the request's
+    URL matches the configured ``trace_propagation_targets``.
+
+    ``request`` is expected to expose ``url`` and a mutable ``headers`` mapping
+    (e.g. an ``httpx``/``httpx2`` ``Request``).
+    """
+    if not hasattr(request, "url") or not hasattr(request, "headers"):
+        logger.warning(
+            "Unable to propagate trace headers in request - missing url or headers attributes"
+        )
+        return
+
+    if not should_propagate_trace(client, str(request.url)):
+        return
+
+    for key, value in sentry_sdk.get_current_scope().iter_trace_propagation_headers():
+        logger.debug(
+            f"[Tracing] Adding `{key}` header {value} to outgoing request to {request.url}."
+        )
+
+        if key == BAGGAGE_HEADER_NAME:
+            add_sentry_baggage_to_headers(request.headers, value)
+        else:
+            request.headers[key] = value
+
+
 def normalize_incoming_data(incoming_data: "Dict[str, Any]") -> "Dict[str, Any]":
     """
     Normalizes incoming data so the keys are all lowercase with dashes instead of underscores and stripped from known prefixes.
@@ -832,64 +893,30 @@ def normalize_incoming_data(incoming_data: "Dict[str, Any]") -> "Dict[str, Any]"
 
 
 def create_span_decorator(
-    op: "Optional[Union[str, OP]]" = None,
     name: "Optional[str]" = None,
     attributes: "Optional[dict[str, Any]]" = None,
-    template: "SPANTEMPLATE" = SPANTEMPLATE.DEFAULT,
+    active: bool = True,
 ) -> "Any":
     """
-    Create a span decorator that can wrap both sync and async functions.
-
-    :param op: The operation type for the span.
-    :type op: str or :py:class:`sentry_sdk.consts.OP` or None
-    :param name: The name of the span.
-    :type name: str or None
-    :param attributes: Additional attributes to set on the span.
-    :type attributes: dict or None
-    :param template: The type of span to create. This determines what kind of
-        span instrumentation and data collection will be applied. Use predefined
-        constants from :py:class:`sentry_sdk.consts.SPANTEMPLATE`.
-        The default is `SPANTEMPLATE.DEFAULT` which is the right choice for most
-        use cases.
-    :type template: :py:class:`sentry_sdk.consts.SPANTEMPLATE`
+    Create a span creating decorator that can wrap both sync and async functions.
     """
-    from sentry_sdk.scope import should_send_default_pii
 
     def span_decorator(f: "Any") -> "Any":
         """
         Decorator to create a span for the given function.
         """
+        new_attributes = dict(attributes) if attributes else {}
+        if "sentry.op" not in new_attributes:
+            new_attributes["sentry.op"] = OP.FUNCTION
 
         @functools.wraps(f)
         async def async_wrapper(*args: "Any", **kwargs: "Any") -> "Any":
-            current_span = get_current_span()
+            span_name = name or qualname_from_function(f) or ""
 
-            if current_span is None:
-                logger.debug(
-                    "Cannot create a child span for %s. "
-                    "Please start a Sentry transaction before calling this function.",
-                    qualname_from_function(f),
-                )
-                return await f(*args, **kwargs)
-
-            span_op = op or _get_span_op(template)
-            function_name = name or qualname_from_function(f) or ""
-            span_name = _get_span_name(template, function_name, kwargs)
-            send_pii = should_send_default_pii()
-
-            with current_span.start_child(
-                op=span_op,
-                name=span_name,
-            ) as span:
-                span.update_data(attributes or {})
-                _set_input_attributes(
-                    span, template, send_pii, function_name, f, args, kwargs
-                )
-
+            with sentry_sdk.start_span(
+                name=span_name, attributes=new_attributes, active=active
+            ):
                 result = await f(*args, **kwargs)
-
-                _set_output_attributes(span, template, send_pii, result)
-
                 return result
 
         try:
@@ -899,35 +926,12 @@ def create_span_decorator(
 
         @functools.wraps(f)
         def sync_wrapper(*args: "Any", **kwargs: "Any") -> "Any":
-            current_span = get_current_span()
+            span_name = name or qualname_from_function(f) or ""
 
-            if current_span is None:
-                logger.debug(
-                    "Cannot create a child span for %s. "
-                    "Please start a Sentry transaction before calling this function.",
-                    qualname_from_function(f),
-                )
+            with sentry_sdk.start_span(
+                name=span_name, attributes=new_attributes, active=active
+            ):
                 return f(*args, **kwargs)
-
-            span_op = op or _get_span_op(template)
-            function_name = name or qualname_from_function(f) or ""
-            span_name = _get_span_name(template, function_name, kwargs)
-            send_pii = should_send_default_pii()
-
-            with current_span.start_child(
-                op=span_op,
-                name=span_name,
-            ) as span:
-                span.update_data(attributes or {})
-                _set_input_attributes(
-                    span, template, send_pii, function_name, f, args, kwargs
-                )
-
-                result = f(*args, **kwargs)
-
-                _set_output_attributes(span, template, send_pii, result)
-
-                return result
 
         try:
             sync_wrapper.__signature__ = inspect.signature(f)  # type: ignore[attr-defined]
@@ -940,27 +944,6 @@ def create_span_decorator(
             return sync_wrapper
 
     return span_decorator
-
-
-def get_current_span(scope: "Optional[sentry_sdk.Scope]" = None) -> "Optional[Span]":
-    """
-    Returns the currently active span if there is one running, otherwise `None`
-    """
-    scope = scope or sentry_sdk.get_current_scope()
-    current_span = scope.span
-    return current_span
-
-
-def set_span_errored(span: "Optional[Span]" = None) -> None:
-    """
-    Set the status of the current or given span to INTERNAL_ERROR.
-    Also sets the status of the transaction (root span) to INTERNAL_ERROR.
-    """
-    span = span or get_current_span()
-    if span is not None:
-        span.set_status(SPANSTATUS.INTERNAL_ERROR)
-        if span.containing_transaction is not None:
-            span.containing_transaction.set_status(SPANSTATUS.INTERNAL_ERROR)
 
 
 def _generate_sample_rand(
@@ -1027,235 +1010,6 @@ def _get_value(source: "Any", key: str) -> "Optional[Any]":
     return value
 
 
-def _get_span_name(
-    template: "Union[str, SPANTEMPLATE]",
-    name: str,
-    kwargs: "Optional[dict[str, Any]]" = None,
-) -> str:
-    """
-    Get the name of the span based on the template and the name.
-    """
-    span_name = name
-
-    if template == SPANTEMPLATE.AI_CHAT:
-        model = None
-        if kwargs:
-            for key in ("model", "model_name"):
-                if kwargs.get(key) and isinstance(kwargs[key], str):
-                    model = kwargs[key]
-                    break
-
-        span_name = f"chat {model}" if model else "chat"
-
-    elif template == SPANTEMPLATE.AI_AGENT:
-        span_name = f"invoke_agent {name}"
-
-    elif template == SPANTEMPLATE.AI_TOOL:
-        span_name = f"execute_tool {name}"
-
-    return span_name
-
-
-def _get_span_op(template: "Union[str, SPANTEMPLATE]") -> str:
-    """
-    Get the operation of the span based on the template.
-    """
-    mapping: "dict[Union[str, SPANTEMPLATE], Union[str, OP]]" = {
-        SPANTEMPLATE.AI_CHAT: OP.GEN_AI_CHAT,
-        SPANTEMPLATE.AI_AGENT: OP.GEN_AI_INVOKE_AGENT,
-        SPANTEMPLATE.AI_TOOL: OP.GEN_AI_EXECUTE_TOOL,
-    }
-    op = mapping.get(template, OP.FUNCTION)
-
-    return str(op)
-
-
-def _get_input_attributes(
-    template: "Union[str, SPANTEMPLATE]",
-    send_pii: bool,
-    args: "tuple[Any, ...]",
-    kwargs: "dict[str, Any]",
-) -> "dict[str, Any]":
-    """
-    Get input attributes for the given span template.
-    """
-    attributes: "dict[str, Any]" = {}
-
-    if template in [SPANTEMPLATE.AI_AGENT, SPANTEMPLATE.AI_TOOL, SPANTEMPLATE.AI_CHAT]:
-        mapping = {
-            "model": (SPANDATA.GEN_AI_REQUEST_MODEL, str),
-            "model_name": (SPANDATA.GEN_AI_REQUEST_MODEL, str),
-            "agent": (SPANDATA.GEN_AI_AGENT_NAME, str),
-            "agent_name": (SPANDATA.GEN_AI_AGENT_NAME, str),
-            "max_tokens": (SPANDATA.GEN_AI_REQUEST_MAX_TOKENS, int),
-            "frequency_penalty": (SPANDATA.GEN_AI_REQUEST_FREQUENCY_PENALTY, float),
-            "presence_penalty": (SPANDATA.GEN_AI_REQUEST_PRESENCE_PENALTY, float),
-            "temperature": (SPANDATA.GEN_AI_REQUEST_TEMPERATURE, float),
-            "top_p": (SPANDATA.GEN_AI_REQUEST_TOP_P, float),
-            "top_k": (SPANDATA.GEN_AI_REQUEST_TOP_K, int),
-        }
-
-        def _set_from_key(key: str, value: "Any") -> None:
-            if key in mapping:
-                (attribute, data_type) = mapping[key]
-                if value is not None and isinstance(value, data_type):
-                    attributes[attribute] = value
-
-        for key, value in list(kwargs.items()):
-            if key == "prompt" and isinstance(value, str):
-                attributes.setdefault(SPANDATA.GEN_AI_REQUEST_MESSAGES, []).append(
-                    {"role": "user", "content": value}
-                )
-                continue
-
-            if key == "system_prompt" and isinstance(value, str):
-                attributes.setdefault(SPANDATA.GEN_AI_REQUEST_MESSAGES, []).append(
-                    {"role": "system", "content": value}
-                )
-                continue
-
-            _set_from_key(key, value)
-
-    if template == SPANTEMPLATE.AI_TOOL and send_pii:
-        attributes[SPANDATA.GEN_AI_TOOL_INPUT] = safe_repr(
-            {"args": args, "kwargs": kwargs}
-        )
-
-    # Coerce to string
-    if SPANDATA.GEN_AI_REQUEST_MESSAGES in attributes:
-        attributes[SPANDATA.GEN_AI_REQUEST_MESSAGES] = safe_repr(
-            attributes[SPANDATA.GEN_AI_REQUEST_MESSAGES]
-        )
-
-    return attributes
-
-
-def _get_usage_attributes(usage: "Any") -> "dict[str, Any]":
-    """
-    Get usage attributes.
-    """
-    attributes = {}
-
-    def _set_from_keys(attribute: str, keys: "tuple[str, ...]") -> None:
-        for key in keys:
-            value = _get_value(usage, key)
-            if value is not None and isinstance(value, int):
-                attributes[attribute] = value
-
-    _set_from_keys(
-        SPANDATA.GEN_AI_USAGE_INPUT_TOKENS,
-        ("prompt_tokens", "input_tokens"),
-    )
-    _set_from_keys(
-        SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS,
-        ("completion_tokens", "output_tokens"),
-    )
-    _set_from_keys(
-        SPANDATA.GEN_AI_USAGE_TOTAL_TOKENS,
-        ("total_tokens",),
-    )
-
-    return attributes
-
-
-def _get_output_attributes(
-    template: "Union[str, SPANTEMPLATE]", send_pii: bool, result: "Any"
-) -> "dict[str, Any]":
-    """
-    Get output attributes for the given span template.
-    """
-    attributes: "dict[str, Any]" = {}
-
-    if template in [SPANTEMPLATE.AI_AGENT, SPANTEMPLATE.AI_TOOL, SPANTEMPLATE.AI_CHAT]:
-        with capture_internal_exceptions():
-            # Usage from result, result.usage, and result.metadata.usage
-            usage_candidates = [result]
-
-            usage = _get_value(result, "usage")
-            usage_candidates.append(usage)
-
-            meta = _get_value(result, "metadata")
-            usage = _get_value(meta, "usage")
-            usage_candidates.append(usage)
-
-            for usage_candidate in usage_candidates:
-                if usage_candidate is not None:
-                    attributes.update(_get_usage_attributes(usage_candidate))
-
-            # Response model
-            model_name = _get_value(result, "model")
-            if model_name is not None and isinstance(model_name, str):
-                attributes[SPANDATA.GEN_AI_RESPONSE_MODEL] = model_name
-
-            model_name = _get_value(result, "model_name")
-            if model_name is not None and isinstance(model_name, str):
-                attributes[SPANDATA.GEN_AI_RESPONSE_MODEL] = model_name
-
-    # Tool output
-    if template == SPANTEMPLATE.AI_TOOL and send_pii:
-        attributes[SPANDATA.GEN_AI_TOOL_OUTPUT] = safe_repr(result)
-
-    return attributes
-
-
-def _set_input_attributes(
-    span: "Span",
-    template: "Union[str, SPANTEMPLATE]",
-    send_pii: bool,
-    name: str,
-    f: "Any",
-    args: "tuple[Any, ...]",
-    kwargs: "dict[str, Any]",
-) -> None:
-    """
-    Set span input attributes based on the given span template.
-
-    :param span: The span to set attributes on.
-    :param template: The template to use to set attributes on the span.
-    :param send_pii: Whether to send PII data.
-    :param f: The wrapped function.
-    :param args: The arguments to the wrapped function.
-    :param kwargs: The keyword arguments to the wrapped function.
-    """
-    attributes: "dict[str, Any]" = {}
-
-    if template == SPANTEMPLATE.AI_AGENT:
-        attributes = {
-            SPANDATA.GEN_AI_OPERATION_NAME: "invoke_agent",
-            SPANDATA.GEN_AI_AGENT_NAME: name,
-        }
-    elif template == SPANTEMPLATE.AI_CHAT:
-        attributes = {
-            SPANDATA.GEN_AI_OPERATION_NAME: "chat",
-        }
-    elif template == SPANTEMPLATE.AI_TOOL:
-        attributes = {
-            SPANDATA.GEN_AI_OPERATION_NAME: "execute_tool",
-            SPANDATA.GEN_AI_TOOL_NAME: name,
-        }
-
-        docstring = f.__doc__
-        if docstring is not None:
-            attributes[SPANDATA.GEN_AI_TOOL_DESCRIPTION] = docstring
-
-    attributes.update(_get_input_attributes(template, send_pii, args, kwargs))
-    span.update_data(attributes or {})
-
-
-def _set_output_attributes(
-    span: "Span", template: "Union[str, SPANTEMPLATE]", send_pii: bool, result: "Any"
-) -> None:
-    """
-    Set span output attributes based on the given span template.
-
-    :param span: The span to set attributes on.
-    :param template: The template to use to set attributes on the span.
-    :param send_pii: Whether to send PII data.
-    :param result: The result of the wrapped function.
-    """
-    span.update_data(_get_output_attributes(template, send_pii, result) or {})
-
-
 def _should_continue_trace(baggage: "Optional[Baggage]") -> bool:
     """
     Check if we should continue the incoming trace according to the strict_trace_continuation spec.
@@ -1311,12 +1065,178 @@ def add_sentry_baggage_to_headers(
     )
 
 
-# Circular imports
-from sentry_sdk.tracing import (
-    BAGGAGE_HEADER_NAME,
-    LOW_QUALITY_TRANSACTION_SOURCES,
-    SENTRY_TRACE_HEADER_NAME,
-)
+def _make_sampling_decision(
+    name: str,
+    attributes: "Optional[Attributes]",
+    scope: "sentry_sdk.Scope",
+) -> "tuple[Optional[bool], Optional[float], Optional[float], Optional[str]]":
+    """
+    Decide whether a span should be sampled.
 
-if TYPE_CHECKING:
-    from sentry_sdk.tracing import Span
+    Returns a tuple with:
+    1. the sampling decision (sampled, unsampled, deferred)
+    2. the effective sample rate
+    3. the sample rand
+    4. the reason for not sampling the span, if unsampled
+    """
+    client = sentry_sdk.get_client()
+
+    propagation_context = scope.get_active_propagation_context()
+
+    if not has_tracing_enabled(client.options):
+        return propagation_context.parent_sampled, None, None, None
+
+    sample_rand = None
+    if propagation_context.baggage is not None:
+        sample_rand = propagation_context.baggage._sample_rand()
+    if sample_rand is None:
+        sample_rand = _generate_sample_rand(propagation_context.trace_id)
+
+    # If there's a traces_sampler, use that; otherwise use traces_sample_rate
+    traces_sampler_defined = callable(client.options.get("traces_sampler"))
+    if traces_sampler_defined:
+        if attributes is not None:
+            attributes = dict(attributes)
+        else:
+            attributes = {}
+
+        sampling_context = {
+            "transaction_context": {
+                "trace_id": propagation_context.trace_id,
+                "span_id": None,
+                "parent_span_id": propagation_context.parent_span_id,
+                "op": attributes.get("sentry.op"),
+                "name": name,
+                "description": name,
+                "start_timestamp": None,
+                "timestamp": None,
+                "source": attributes.get("sentry.segment.name.source"),
+                "sampled": None,
+                "data": attributes,
+            },
+            "parent_sampled": propagation_context.parent_sampled,
+        }
+
+        if propagation_context.custom_sampling_context:
+            sampling_context.update(propagation_context.custom_sampling_context)
+
+        try:
+            sample_rate = client.options["traces_sampler"](sampling_context)
+        except Exception:
+            logger.warning(
+                "[Tracing] traces_sampler raised; unsampling trace",
+                exc_info=True,
+            )
+            return False, None, None, "callback_error"
+    else:
+        if propagation_context.parent_sampled is not None:
+            sample_rate = propagation_context.parent_sampled
+        else:
+            sample_rate = client.options["traces_sample_rate"]
+
+    # Validate whether the sample_rate we got is actually valid. Since
+    # traces_sampler is user-provided, it could return anything.
+    if not is_valid_sample_rate(sample_rate, source="Tracing"):
+        logger.warning(f"[Tracing] Discarding {name} because of invalid sample rate.")
+        return False, None, None, "sample_rate"
+
+    sample_rate = float(sample_rate)
+    if not sample_rate:
+        if traces_sampler_defined:
+            reason = "traces_sampler returned 0 or False, or is using a fallback sample rate that is 0 or False"
+        else:
+            reason = "traces_sample_rate is set to 0"
+
+        logger.debug(f"[Tracing] Discarding {name} because {reason}")
+        return False, 0.0, sample_rand, "sample_rate"
+
+    # Adjust sample rate if we're under backpressure
+    sample_rate_before_backpressure = sample_rate
+    if client.monitor:
+        sample_rate /= 2**client.monitor.downsample_factor
+
+        if not sample_rate:
+            logger.debug(f"[Tracing] Discarding {name} because backpressure")
+            return False, 0.0, None, "backpressure"
+
+    # Make the actual decision
+    sampled = sample_rand < sample_rate
+
+    if sampled:
+        logger.debug(f"[Tracing] Starting {name}")
+        outcome = None
+
+    else:
+        # Determine why exactly the span will not be sampled. If we've lowered
+        # the effective sample_rate because of backpressure, check whether the
+        # span would've been sampled if backpressure wasn't active. If that's the
+        # case, backpressure is the actual reason, otherwise just pure sampling
+        # rate.
+        if (
+            sample_rate_before_backpressure != sample_rate
+            and sample_rand < sample_rate_before_backpressure
+        ):
+            logger.debug(f"[Tracing] Discarding {name} because backpressure")
+            outcome = "backpressure"
+
+        else:
+            logger.debug(
+                f"[Tracing] Discarding {name} because it's not included in the random sample (sampling rate = {sample_rate})"
+            )
+            outcome = "sample_rate"
+
+    return sampled, sample_rate, sample_rand, outcome
+
+
+def is_ignored_span(name: str, attributes: "Optional[Attributes]") -> bool:
+    """Determine if a span fits one of the rules in ignore_spans."""
+    client = sentry_sdk.get_client()
+    ignore_spans = client.options.get("ignore_spans", None)
+
+    if not ignore_spans:
+        return False
+
+    def _matches(rule: "Any", value: "Any") -> bool:
+        if isinstance(rule, Pattern):
+            if isinstance(value, str):
+                return bool(rule.fullmatch(value))
+            else:
+                return False
+
+        return rule == value
+
+    for rule in ignore_spans:
+        if isinstance(rule, (str, Pattern)):
+            if _matches(rule, name):
+                return True
+
+        elif isinstance(rule, dict) and ("name" in rule or "attributes" in rule):
+            name_matches = True
+            attributes_match = True
+
+            if "name" in rule:
+                name_matches = _matches(rule["name"], name)
+
+            if "attributes" in rule:
+                attributes = attributes or {}
+
+                for attribute, value in rule["attributes"].items():
+                    if attribute not in attributes or not _matches(
+                        value, attributes[attribute]
+                    ):
+                        attributes_match = False
+                        break
+
+            if name_matches and attributes_match:
+                return True
+
+    return False
+
+
+# Circular imports
+from sentry_sdk.traces import (
+    BAGGAGE_HEADER_NAME,
+    LOW_QUALITY_SEGMENT_SOURCES,
+    SENTRY_TRACE_HEADER_NAME,
+    Span,
+)

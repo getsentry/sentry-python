@@ -1,38 +1,37 @@
+from typing import TYPE_CHECKING
+
 import sentry_sdk
 from sentry_sdk.ai.utils import (
-    get_start_span_function,
-    set_data_normalized,
     normalize_message_roles,
-    truncate_and_annotate_messages,
+    set_data_normalized,
 )
 from sentry_sdk.consts import OP, SPANDATA
-from sentry_sdk.scope import should_send_default_pii
+from sentry_sdk.traces import Span
 from sentry_sdk.utils import safe_serialize
 
 from ..consts import SPAN_ORIGIN
-from ..utils import _set_agent_data, _set_usage_data
-
-from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    import agents
     from typing import Any, Optional
+
+    import agents
 
 
 def invoke_agent_span(
     context: "agents.RunContextWrapper", agent: "agents.Agent", kwargs: "dict[str, Any]"
-) -> "sentry_sdk.tracing.Span":
-    start_span_function = get_start_span_function()
-    span = start_span_function(
-        op=OP.GEN_AI_INVOKE_AGENT,
+) -> "Span":
+    client_options = sentry_sdk.get_client().options
+
+    span = sentry_sdk.start_span(
         name=f"invoke_agent {agent.name}",
-        origin=SPAN_ORIGIN,
+        attributes={
+            "sentry.op": OP.GEN_AI_INVOKE_AGENT,
+            "sentry.origin": SPAN_ORIGIN,
+            SPANDATA.GEN_AI_OPERATION_NAME: "invoke_agent",
+        },
     )
-    span.__enter__()
 
-    span.set_data(SPANDATA.GEN_AI_OPERATION_NAME, "invoke_agent")
-
-    if should_send_default_pii():
+    if client_options["data_collection"]["gen_ai"]["inputs"]:
         messages = []
         if agent.instructions:
             message = (
@@ -63,55 +62,28 @@ def invoke_agent_span(
 
         if len(messages) > 0:
             normalized_messages = normalize_message_roles(messages)
-            scope = sentry_sdk.get_current_scope()
-            messages_data = truncate_and_annotate_messages(
-                normalized_messages, span, scope
+            set_data_normalized(
+                span,
+                SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                normalized_messages,
+                unpack=False,
             )
-            if messages_data is not None:
-                set_data_normalized(
-                    span,
-                    SPANDATA.GEN_AI_REQUEST_MESSAGES,
-                    messages_data,
-                    unpack=False,
-                )
 
-    _set_agent_data(span, agent)
+    span.set_attribute(SPANDATA.GEN_AI_AGENT_NAME, agent.name)
 
     return span
 
 
 def update_invoke_agent_span(
-    context: "agents.RunContextWrapper", agent: "agents.Agent", output: "Any"
+    span: "Span",
+    agent: "Optional[agents.Agent]",
+    output: "Any" = None,
 ) -> None:
-    span = getattr(context, "_sentry_agent_span", None)
+    client = sentry_sdk.get_client()
+    if client.options["data_collection"]["gen_ai"]["outputs"]:
+        set_data_normalized(span, SPANDATA.GEN_AI_RESPONSE_TEXT, output, unpack=False)
 
-    if span:
-        # Add aggregated usage data from context_wrapper
-        if hasattr(context, "usage"):
-            _set_usage_data(span, context.usage)
-
-        if should_send_default_pii():
-            set_data_normalized(
-                span, SPANDATA.GEN_AI_RESPONSE_TEXT, output, unpack=False
-            )
-
-        # Add conversation ID from agent
-        conv_id = getattr(agent, "_sentry_conversation_id", None)
-        if conv_id:
-            span.set_data(SPANDATA.GEN_AI_CONVERSATION_ID, conv_id)
-
-        span.__exit__(None, None, None)
-        delattr(context, "_sentry_agent_span")
-
-
-def end_invoke_agent_span(
-    context_wrapper: "agents.RunContextWrapper",
-    agent: "agents.Agent",
-    output: "Optional[Any]" = None,
-) -> None:
-    """End the agent invocation span"""
-    # Clear the stored agent
-    if hasattr(context_wrapper, "_sentry_current_agent"):
-        delattr(context_wrapper, "_sentry_current_agent")
-
-    update_invoke_agent_span(context_wrapper, agent, output)
+    # Add conversation ID from agent
+    conv_id = getattr(agent, "_sentry_conversation_id", None)
+    if conv_id:
+        span.set_attribute(SPANDATA.GEN_AI_CONVERSATION_ID, conv_id)

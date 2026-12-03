@@ -4,7 +4,7 @@ This is a small script to split a tox.ini config file into multiple GitHub actio
 This way each group of frameworks defined in tox.ini will get its own GitHub actions configuration file
 which allows them to be run in parallel in GitHub actions.
 
-This will generate/update several configuration files, that need to be commited to Git afterwards.
+This will generate/update several configuration files, that need to be committed to Git afterwards.
 Whenever tox.ini is changed, this script needs to be run.
 
 Usage:
@@ -44,6 +44,10 @@ TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
 FRAMEWORKS_NEEDING_POSTGRES = {
     "django",
     "asyncpg",
+}
+
+FRAMEWORKS_NEEDING_MYSQL = {
+    "aiomysql",
 }
 
 FRAMEWORKS_NEEDING_REDIS = {
@@ -88,8 +92,10 @@ GROUPS = {
         "google_genai",
         "huggingface_hub",
         "litellm",
+        "mistral",
         "openai-base",
         "openai-notiktoken",
+        "typesafe",
     ],
     "Cloud": [
         "aws_lambda",
@@ -99,6 +105,7 @@ GROUPS = {
         "gcp",
     ],
     "DBs": [
+        "aiomysql",
         "asyncpg",
         "clickhouse_driver",
         "pymongo",
@@ -123,7 +130,9 @@ GROUPS = {
     ],
     "Network": [
         "grpc",
-        "httpx",
+        "httpx0",
+        "httpx2",
+        "pyreqwest",
         "requests",
     ],
     "Tasks": [
@@ -138,11 +147,13 @@ GROUPS = {
     ],
     "Web 1": [
         "django",
+    ],
+    "Web 2": [
         "flask",
         "starlette",
         "fastapi",
     ],
-    "Web 2": [
+    "Web 3": [
         "aiohttp",
         "asgi",
         "bottle",
@@ -156,13 +167,10 @@ GROUPS = {
     ],
     "Misc": [
         "loguru",
-        "opentelemetry",
         "otlp",
-        "potel",
         "pure_eval",
-        "trytond",
+        "trytond_wsgi",
         "typer",
-        "integration_deactivation",
         "shadowed_module",
     ],
 }
@@ -196,6 +204,10 @@ def main(fail_on_changes):
         contents = render_template(group, frameworks, py_versions)
         filename = write_file(contents, group)
         print(f"Created {filename}")
+
+    orchestrator = render_orchestrator()
+    orchestrator_file = write_orchestrator(orchestrator)
+    print(f"Created {orchestrator_file}")
 
     if fail_on_changes:
         new_hash = get_files_hash()
@@ -239,6 +251,11 @@ def parse_tox():
             groups = parsed.groupdict()
             raw_python_versions = groups["py_versions"]
             framework = groups["framework"]
+
+            # The -latest env is an alias for the highest version of the
+            # same framework, so merge it with the base framework.
+            if framework.endswith("-latest"):
+                framework = framework[: -len("-latest")]
 
             # collect python versions to test the framework in
             raw_python_versions = set(raw_python_versions.split(","))
@@ -293,8 +310,9 @@ def _normalize_py_versions(py_versions):
 def get_files_hash():
     """Calculate a hash of all the yaml configuration files"""
     hasher = hashlib.md5()
-    path_pattern = (OUT_DIR / "test-integrations-*.yml").as_posix()
-    for file in glob(path_pattern):
+    files = sorted(glob((OUT_DIR / "test-integrations-*.yml").as_posix()))
+    files.append((OUT_DIR / "test.yml").as_posix())
+    for file in files:
         with open(file, "rb") as f:
             buf = f.read()
             hasher.update(buf)
@@ -318,6 +336,7 @@ def render_template(group, frameworks, py_versions):
         "frameworks": frameworks,
         "needs_clickhouse": bool(set(frameworks) & FRAMEWORKS_NEEDING_CLICKHOUSE),
         "needs_docker": bool(set(frameworks) & FRAMEWORKS_NEEDING_DOCKER),
+        "needs_mysql": bool(set(frameworks) & FRAMEWORKS_NEEDING_MYSQL),
         "needs_postgres": bool(set(frameworks) & FRAMEWORKS_NEEDING_POSTGRES),
         "needs_redis": bool(set(frameworks) & FRAMEWORKS_NEEDING_REDIS),
         "needs_java": bool(set(frameworks) & FRAMEWORKS_NEEDING_JAVA),
@@ -331,6 +350,23 @@ def render_template(group, frameworks, py_versions):
     return rendered
 
 
+def render_orchestrator():
+    template = ENV.get_template("test_orchestrator.jinja")
+    context = {
+        "orchestrated_groups": [
+            {
+                "id": group.lower().replace(" ", "_"),
+                "name": group,
+                "slug": group.lower().replace(" ", "-"),
+            }
+            for group in GROUPS
+        ],
+    }
+    rendered = template.render(context)
+    rendered = postprocess_template(rendered)
+    return rendered
+
+
 def postprocess_template(rendered):
     return "\n".join([line for line in rendered.split("\n") if line.strip()]) + "\n"
 
@@ -338,6 +374,15 @@ def postprocess_template(rendered):
 def write_file(contents, group):
     group = group.lower().replace(" ", "-")
     outfile = OUT_DIR / f"test-integrations-{group}.yml"
+
+    with open(outfile, "w") as file:
+        file.write(contents)
+
+    return outfile
+
+
+def write_orchestrator(contents):
+    outfile = OUT_DIR / "test.yml"
 
     with open(outfile, "w") as file:
         file.write(contents)

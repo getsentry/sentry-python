@@ -1,28 +1,20 @@
+import os
 import threading
-import kombu
 from unittest import mock
 
+import kombu
 import pytest
-from celery import Celery, VERSION
+from celery import VERSION, Celery
 from celery.bin import worker
+from celery.exceptions import Ignore, Reject, Retry
 
 import sentry_sdk
-from sentry_sdk import start_transaction, get_current_span
+from sentry_sdk.consts import OP
 from sentry_sdk.integrations.celery import (
     CeleryIntegration,
     _wrap_task_run,
 )
 from sentry_sdk.integrations.celery.beat import _get_headers
-from tests.conftest import ApproxDict
-
-
-@pytest.fixture
-def connect_signal(request):
-    def inner(signal, f):
-        signal.connect(f)
-        request.addfinalizer(lambda: signal.disconnect(f))
-
-    return inner
 
 
 @pytest.fixture
@@ -54,11 +46,11 @@ def init_celery(sentry_init, request):
             if VERSION < (4,):
                 pytest.skip("Redis backend broken for some reason")
 
-            # this backend requires capture_events_forksafe
             celery.conf.worker_max_tasks_per_child = 1
             celery.conf.worker_concurrency = 1
-            celery.conf.broker_url = "redis://127.0.0.1:6379"
-            celery.conf.result_backend = "redis://127.0.0.1:6379"
+            redis_url = f"redis://{os.environ.get('SENTRY_PYTHON_TEST_REDIS_HOST', '127.0.0.1')}:6379"
+            celery.conf.broker_url = redis_url
+            celery.conf.result_backend = redis_url
             celery.conf.task_always_eager = False
 
             # Once we drop celery 3 we can use the celery_worker fixture
@@ -117,23 +109,33 @@ def celery_invocation(request):
     return request.param
 
 
-def test_simple_with_performance(capture_events, init_celery, celery_invocation):
-    celery = init_celery(traces_sample_rate=1.0)
-    events = capture_events()
+def test_simple_with_performance(
+    capture_items,
+    init_celery,
+    celery_invocation,
+):
+    celery = init_celery(
+        traces_sample_rate=1.0,
+    )
 
     @celery.task(name="dummy_task")
     def dummy_task(x, y):
         foo = 42  # noqa
         return x / y
 
-    with start_transaction(op="unit test transaction") as transaction:
+    items = capture_items("event", "span")
+
+    with sentry_sdk.start_span(name="span") as span:
         celery_invocation(dummy_task, 1, 2)
         _, expected_context = celery_invocation(dummy_task, 1, 0)
 
-    (_, error_event, _, _) = events
+    sentry_sdk.flush()
 
-    assert error_event["contexts"]["trace"]["trace_id"] == transaction.trace_id
-    assert error_event["contexts"]["trace"]["span_id"] != transaction.span_id
+    error_event = next(item.payload for item in items if item.type == "event")
+
+    assert error_event["contexts"]["trace"]["trace_id"] == span.trace_id
+    assert error_event["contexts"]["trace"]["span_id"] != span.span_id
+
     assert error_event["transaction"] == "dummy_task"
     assert "celery_task_id" in error_event["tags"]
     assert error_event["extra"]["celery-job"] == dict(
@@ -147,7 +149,9 @@ def test_simple_with_performance(capture_events, init_celery, celery_invocation)
 
 
 def test_simple_without_performance(capture_events, init_celery, celery_invocation):
-    celery = init_celery(traces_sample_rate=None)
+    celery = init_celery(
+        traces_sample_rate=None,
+    )
     events = capture_events()
 
     @celery.task(name="dummy_task")
@@ -182,9 +186,82 @@ def test_simple_without_performance(capture_events, init_celery, celery_invocati
     assert exception["stacktrace"]["frames"][0]["vars"]["foo"] == "42"
 
 
+@pytest.mark.parametrize(
+    "data_collection,expected_args,expected_kwargs",
+    [
+        pytest.param(
+            {},
+            "included",
+            "included",
+            id="data_collection_default",
+        ),
+        pytest.param(
+            {"queues": True},
+            "included",
+            "included",
+            id="data_collection_queues_on",
+        ),
+        pytest.param(
+            {"queues": False},
+            None,
+            None,
+            id="data_collection_queues_off",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "invocation_style,task_args,task_kwargs",
+    [
+        pytest.param("positional", [1, 0], {}, id="positional_args"),
+        pytest.param("keyword", [], {"x": 1, "y": 0}, id="keyword_args"),
+    ],
+)
+def test_task_args_kwargs_data_collection(
+    capture_items,
+    init_celery,
+    invocation_style,
+    task_args,
+    task_kwargs,
+    data_collection,
+    expected_args,
+    expected_kwargs,
+):
+    celery = init_celery(data_collection=data_collection)
+
+    @celery.task(name="dummy_task")
+    def dummy_task(x, y):
+        return x / y
+
+    if invocation_style == "positional":
+        invoke = lambda: dummy_task.apply_async((1, 0))
+    else:
+        invoke = lambda: dummy_task.apply_async(kwargs=dict(x=1, y=0))
+
+    items = capture_items("event")
+    invoke()
+    sentry_sdk.flush()
+    (error_event,) = (item.payload for item in items)
+
+    celery_job = error_event["extra"]["celery-job"]
+
+    if expected_args is None:
+        assert "args" not in celery_job
+        assert "kwargs" not in celery_job
+    elif expected_args == "included":
+        assert celery_job["args"] == task_args
+        assert celery_job["kwargs"] == task_kwargs
+
+
 @pytest.mark.parametrize("task_fails", [True, False], ids=["error", "success"])
-def test_transaction_events(capture_events, init_celery, celery_invocation, task_fails):
-    celery = init_celery(traces_sample_rate=1.0)
+def test_transaction_events(
+    capture_items,
+    init_celery,
+    celery_invocation,
+    task_fails,
+):
+    celery = init_celery(
+        traces_sample_rate=1.0,
+    )
 
     @celery.task(name="dummy_task")
     def dummy_task(x, y):
@@ -192,58 +269,46 @@ def test_transaction_events(capture_events, init_celery, celery_invocation, task
 
     # XXX: For some reason the first call does not get instrumented properly.
     celery_invocation(dummy_task, 1, 1)
+    sentry_sdk.flush()
 
-    events = capture_events()
+    items = capture_items("event", "span")
 
-    with start_transaction(name="submission") as transaction:
+    with sentry_sdk.start_span(name="submission") as span:
         celery_invocation(dummy_task, 1, 0 if task_fails else 1)
 
+    sentry_sdk.flush()
+
     if task_fails:
-        error_event = events.pop(0)
-        assert error_event["contexts"]["trace"]["trace_id"] == transaction.trace_id
+        error_event = items.pop(0).payload
+        assert error_event["contexts"]["trace"]["trace_id"] == span.trace_id
         assert error_event["exception"]["values"][0]["type"] == "ZeroDivisionError"
 
-    execution_event, submission_event = events
-    assert execution_event["transaction"] == "dummy_task"
-    assert execution_event["transaction_info"] == {"source": "task"}
-
-    assert submission_event["transaction"] == "submission"
-    assert submission_event["transaction_info"] == {"source": "custom"}
-
-    assert execution_event["type"] == submission_event["type"] == "transaction"
-    assert execution_event["contexts"]["trace"]["trace_id"] == transaction.trace_id
-    assert submission_event["contexts"]["trace"]["trace_id"] == transaction.trace_id
-
-    if task_fails:
-        assert execution_event["contexts"]["trace"]["status"] == "internal_error"
-    else:
-        assert execution_event["contexts"]["trace"]["status"] == "ok"
-
-    assert len(execution_event["spans"]) == 1
-    assert (
-        execution_event["spans"][0].items()
-        >= {
-            "trace_id": str(transaction.trace_id),
-            "same_process_as_parent": True,
-            "op": "queue.process",
-            "description": "dummy_task",
-            "data": ApproxDict(),
-        }.items()
-    )
-    assert submission_event["spans"] == [
-        {
-            "data": ApproxDict(),
-            "description": "dummy_task",
-            "op": "queue.submit.celery",
-            "origin": "auto.queue.celery",
-            "parent_span_id": submission_event["contexts"]["trace"]["span_id"],
-            "same_process_as_parent": True,
-            "span_id": submission_event["spans"][0]["span_id"],
-            "start_timestamp": submission_event["spans"][0]["start_timestamp"],
-            "timestamp": submission_event["spans"][0]["timestamp"],
-            "trace_id": str(transaction.trace_id),
-        }
+    process_span, execution_span, submit_span, submission_span = [
+        item.payload for item in items
     ]
+
+    assert execution_span["name"] == "dummy_task"
+    assert execution_span["is_segment"] is True
+    assert execution_span["attributes"]["sentry.segment.name.source"] == "task"
+    assert execution_span["trace_id"] == span.trace_id
+    if task_fails:
+        assert execution_span["status"] == "error"
+    else:
+        assert execution_span["status"] == "ok"
+
+    assert process_span["name"] == "dummy_task"
+    assert process_span["trace_id"] == span.trace_id
+    assert process_span["attributes"]["sentry.op"] == OP.QUEUE_PROCESS
+    assert process_span["parent_span_id"] == execution_span["span_id"]
+
+    assert submission_span["name"] == "submission"
+    assert submission_span["is_segment"] is True
+
+    assert submit_span["name"] == "dummy_task"
+    assert submit_span["attributes"]["sentry.op"] == OP.QUEUE_PUBLISH
+    assert submit_span["attributes"]["sentry.origin"] == "auto.queue.celery"
+    assert submit_span["parent_span_id"] == submission_span["span_id"] == span.span_id
+    assert submit_span["trace_id"] == span.trace_id
 
 
 def test_no_double_patching(celery):
@@ -284,11 +349,11 @@ def test_simple_no_propagation(capture_events, init_celery):
     def dummy_task():
         1 / 0
 
-    with start_transaction() as transaction:
+    with sentry_sdk.start_span(name="segment") as segment:
         dummy_task.delay()
 
     (event,) = events
-    assert event["contexts"]["trace"]["trace_id"] != transaction.trace_id
+    assert event["contexts"]["trace"]["trace_id"] != segment.trace_id
     assert event["transaction"] == "dummy_task"
     (exception,) = event["exception"]["values"]
     assert exception["type"] == "ZeroDivisionError"
@@ -343,59 +408,37 @@ def test_retry(celery, capture_events):
         assert e["type"] == "ZeroDivisionError"
 
 
-@pytest.mark.skip(
-    reason="This test is hanging when running test with `tox --parallel auto`. TODO: Figure out why and fix it!"
+@pytest.mark.parametrize(
+    "exception",
+    [Retry, Ignore, Reject],
+    ids=["retry", "ignore", "reject"],
 )
-@pytest.mark.forked
-def test_redis_backend_trace_propagation(init_celery, capture_events_forksafe):
-    celery = init_celery(traces_sample_rate=1.0, backend="redis")
+def test_control_flow_exceptions_not_errors(init_celery, capture_items, exception):
+    celery = init_celery(traces_sample_rate=1.0)
+    should_raise = [False]
 
-    events = capture_events_forksafe()
+    @celery.task(name="dummy_task")
+    def dummy_task():
+        if should_raise[0]:
+            raise exception()
 
-    runs = []
+    # XXX: For some reason the first call does not get instrumented properly.
+    dummy_task.delay()
+    sentry_sdk.flush()
 
-    @celery.task(name="dummy_task", bind=True)
-    def dummy_task(self):
-        runs.append(1)
-        1 / 0
+    items = capture_items("event", "span")
+    should_raise[0] = True
 
-    with start_transaction(name="submit_celery"):
-        # Curious: Cannot use delay() here or py2.7-celery-4.2 crashes
-        res = dummy_task.apply_async()
+    dummy_task.delay()
+    sentry_sdk.flush()
 
-    with pytest.raises(Exception):  # noqa: B017
-        # Celery 4.1 raises a gibberish exception
-        res.wait()
+    assert not [item for item in items if item.type == "event"]
 
-    # if this is nonempty, the worker never really forked
-    assert not runs
-
-    submit_transaction = events.read_event()
-    assert submit_transaction["type"] == "transaction"
-    assert submit_transaction["transaction"] == "submit_celery"
-
-    assert len(submit_transaction["spans"]), (
-        4
-    )  # Because redis integration was auto enabled
-    span = submit_transaction["spans"][0]
-    assert span["op"] == "queue.submit.celery"
-    assert span["description"] == "dummy_task"
-
-    event = events.read_event()
-    (exception,) = event["exception"]["values"]
-    assert exception["type"] == "ZeroDivisionError"
-
-    transaction = events.read_event()
-    assert (
-        transaction["contexts"]["trace"]["trace_id"]
-        == event["contexts"]["trace"]["trace_id"]
-        == submit_transaction["contexts"]["trace"]["trace_id"]
-    )
-
-    events.read_flush()
-
-    # if this is nonempty, the worker never really forked
-    assert not runs
+    process_span, execution_span = [item.payload for item in items]
+    assert process_span["attributes"]["sentry.op"] == OP.QUEUE_PROCESS
+    assert process_span["status"] == "ok"
+    assert execution_span["is_segment"] is True
+    assert execution_span["status"] == "ok"
 
 
 @pytest.mark.forked
@@ -404,18 +447,18 @@ def test_newrelic_interference(init_celery, newrelic_order, celery_invocation):
     def instrument_newrelic():
         try:
             # older newrelic versions
+            import celery.app.trace as celery_trace_module
             from newrelic.hooks.application_celery import (
                 instrument_celery_execute_trace,
             )
-            import celery.app.trace as celery_trace_module
 
             assert hasattr(celery_trace_module, "build_tracer")
             instrument_celery_execute_trace(celery_trace_module)
 
         except ImportError:
             # newer newrelic versions
-            from newrelic.hooks.application_celery import instrument_celery_app_base
             import celery.app as celery_app_module
+            from newrelic.hooks.application_celery import instrument_celery_app_base
 
             assert hasattr(celery_app_module, "Celery")
             assert hasattr(celery_app_module.Celery, "send_task")
@@ -441,9 +484,9 @@ def test_newrelic_interference(init_celery, newrelic_order, celery_invocation):
 def test_traces_sampler_gets_task_info_in_sampling_context(
     init_celery,
     celery_invocation,
-    DictionaryContaining,  # noqa:N803
+    DictionaryContaining,
 ):
-    traces_sampler = mock.Mock()
+    traces_sampler = mock.Mock(return_value=1.0)
     celery = init_celery(traces_sampler=traces_sampler)
 
     @celery.task(name="dog_walk")
@@ -463,7 +506,9 @@ def test_traces_sampler_gets_task_info_in_sampling_context(
     )
 
 
-def test_abstract_task(capture_events, celery, celery_invocation):
+def test_abstract_task(init_celery, capture_events, celery, celery_invocation):
+    init_celery()
+
     events = capture_events()
 
     class AbstractTask(celery.Task):
@@ -479,7 +524,7 @@ def test_abstract_task(capture_events, celery, celery_invocation):
     def dummy_task(x, y):
         return x / y
 
-    with start_transaction():
+    with sentry_sdk.start_span(name="task"):
         celery_invocation(dummy_task, 1, 0)
 
     assert not events
@@ -522,7 +567,7 @@ def test_baggage_propagation(init_celery):
 
     # patch random.randrange to return a predictable sample_rand value
     with mock.patch("sentry_sdk.tracing_utils.Random.randrange", return_value=500000):
-        with start_transaction() as transaction:
+        with sentry_sdk.start_span(name="segment") as segment:
             result = dummy_task.apply_async(
                 args=(1, 0),
                 headers={"baggage": "custom=value"},
@@ -531,12 +576,13 @@ def test_baggage_propagation(init_celery):
             assert sorted(result["baggage"].split(",")) == sorted(
                 [
                     "sentry-release=abcdef",
-                    "sentry-trace_id={}".format(transaction.trace_id),
+                    "sentry-trace_id={}".format(segment.trace_id),
                     "sentry-environment=production",
                     "sentry-sample_rand=0.500000",
                     "sentry-sample_rate=1.0",
                     "sentry-sampled=true",
                     "custom=value",
+                    "sentry-transaction=segment",
                 ]
             )
 
@@ -547,29 +593,31 @@ def test_sentry_propagate_traces_override(init_celery):
     overrides the `propagate_traces` parameter in the integration constructor.
     """
     celery = init_celery(
-        propagate_traces=True, traces_sample_rate=1.0, release="abcdef"
+        propagate_traces=True,
+        traces_sample_rate=1.0,
+        release="abcdef",
     )
 
     @celery.task(name="dummy_task", bind=True)
     def dummy_task(self, message):
-        trace_id = get_current_span().trace_id
+        trace_id = sentry_sdk.get_current_span().trace_id
         return trace_id
 
-    with start_transaction() as transaction:
-        transaction_trace_id = transaction.trace_id
+    with sentry_sdk.start_span(name="parent") as span:
+        parent_trace_id = span.trace_id
 
         # should propagate trace
-        task_transaction_id = dummy_task.apply_async(
+        task_trace_id = dummy_task.apply_async(
             args=("some message",),
         ).get()
-        assert transaction_trace_id == task_transaction_id
+        assert parent_trace_id == task_trace_id
 
-        # should NOT propagate trace (overrides `propagate_traces` parameter in integration constructor)
-        task_transaction_id = dummy_task.apply_async(
+        # should NOT propagate trace
+        task_trace_id = dummy_task.apply_async(
             args=("another message",),
             headers={"sentry-propagate-traces": False},
         ).get()
-        assert transaction_trace_id != task_transaction_id
+        assert parent_trace_id != task_trace_id
 
 
 def test_apply_async_manually_span(sentry_init):
@@ -604,25 +652,33 @@ def test_apply_async_no_args(init_celery):
 @pytest.mark.parametrize("routing_key", ("celery", "custom"))
 @mock.patch("celery.app.task.Task.request")
 def test_messaging_destination_name_default_exchange(
-    mock_request, routing_key, init_celery, capture_events
+    mock_request,
+    routing_key,
+    init_celery,
+    capture_items,
 ):
-    celery_app = init_celery(enable_tracing=True)
-    events = capture_events()
+    celery_app = init_celery(
+        traces_sample_rate=1.0,
+    )
     mock_request.delivery_info = {"routing_key": routing_key, "exchange": ""}
 
     @celery_app.task()
     def task(): ...
 
+    items = capture_items("span")
     task.apply_async()
 
-    (event,) = events
-    (span,) = event["spans"]
-    assert span["data"]["messaging.destination.name"] == routing_key
+    sentry_sdk.flush()
+
+    process_span, _execution_span = items
+    assert (
+        process_span.payload["attributes"]["messaging.destination.name"] == routing_key
+    )
 
 
 @mock.patch("celery.app.task.Task.request")
 def test_messaging_destination_name_nondefault_exchange(
-    mock_request, init_celery, capture_events
+    mock_request, init_celery, capture_items
 ):
     """
     Currently, we only capture the routing key as the messaging.destination.name when
@@ -630,85 +686,105 @@ def test_messaging_destination_name_nondefault_exchange(
     that the routing key is the queue name. Other exchanges may not guarantee this
     behavior.
     """
-    celery_app = init_celery(enable_tracing=True)
-    events = capture_events()
+    celery_app = init_celery(
+        traces_sample_rate=1.0,
+    )
     mock_request.delivery_info = {"routing_key": "celery", "exchange": "custom"}
 
     @celery_app.task()
     def task(): ...
 
+    items = capture_items("span")
+
     task.apply_async()
 
-    (event,) = events
-    (span,) = event["spans"]
-    assert "messaging.destination.name" not in span["data"]
+    sentry_sdk.flush()
+
+    process_span, _execution_span = items
+    assert "messaging.destination.name" not in process_span.payload["attributes"]
 
 
-def test_messaging_id(init_celery, capture_events):
-    celery = init_celery(enable_tracing=True)
-    events = capture_events()
+def test_messaging_id(init_celery, capture_items):
+    celery = init_celery(
+        traces_sample_rate=1.0,
+    )
 
     @celery.task
     def example_task(): ...
 
+    items = capture_items("span")
+
     example_task.apply_async()
 
-    (event,) = events
-    (span,) = event["spans"]
-    assert "messaging.message.id" in span["data"]
+    sentry_sdk.flush()
+
+    process_span, _execution_span = items
+    assert "messaging.message.id" in process_span.payload["attributes"]
 
 
-def test_retry_count_zero(init_celery, capture_events):
-    celery = init_celery(enable_tracing=True)
-    events = capture_events()
+def test_retry_count_zero(init_celery, capture_items):
+    celery = init_celery(
+        traces_sample_rate=1.0,
+    )
 
     @celery.task()
     def task(): ...
 
+    items = capture_items("span")
+
     task.apply_async()
 
-    (event,) = events
-    (span,) = event["spans"]
-    assert span["data"]["messaging.message.retry.count"] == 0
+    sentry_sdk.flush()
+
+    process_span, _execution_span = items
+    assert process_span.payload["attributes"]["messaging.message.retry.count"] == 0
 
 
 @mock.patch("celery.app.task.Task.request")
-def test_retry_count_nonzero(mock_request, init_celery, capture_events):
+def test_retry_count_nonzero(mock_request, init_celery, capture_items):
     mock_request.retries = 3
 
-    celery = init_celery(enable_tracing=True)
-    events = capture_events()
+    celery = init_celery(
+        traces_sample_rate=1.0,
+    )
 
     @celery.task()
     def task(): ...
 
+    items = capture_items("span")
+
     task.apply_async()
 
-    (event,) = events
-    (span,) = event["spans"]
-    assert span["data"]["messaging.message.retry.count"] == 3
+    sentry_sdk.flush()
+
+    process_span, _execution_span = items
+    assert process_span.payload["attributes"]["messaging.message.retry.count"] == 3
 
 
 @pytest.mark.parametrize("system", ("redis", "amqp"))
-def test_messaging_system(system, init_celery, capture_events):
-    celery = init_celery(enable_tracing=True)
-    events = capture_events()
+def test_messaging_system(system, init_celery, capture_items):
+    celery = init_celery(
+        traces_sample_rate=1.0,
+    )
 
     # Does not need to be a real URL, since we use always eager
-    celery.conf.broker_url = f"{system}://example.com"  # noqa: E231
+    celery.conf.broker_url = f"{system}://example.com"
 
     @celery.task()
     def task(): ...
 
+    items = capture_items("span")
+
     task.apply_async()
 
-    (event,) = events
-    (span,) = event["spans"]
-    assert span["data"]["messaging.system"] == system
+    sentry_sdk.flush()
+
+    process_span, _execution_span = items
+    assert process_span.payload["attributes"]["messaging.system"] == system
 
 
 @pytest.mark.parametrize("system", ("amqp", "redis"))
-def test_producer_span_data(system, monkeypatch, sentry_init, capture_events):
+def test_producer_span_data(system, monkeypatch, sentry_init, capture_items):
     old_publish = kombu.messaging.Producer._publish
 
     def publish(*args, **kwargs):
@@ -716,61 +792,75 @@ def test_producer_span_data(system, monkeypatch, sentry_init, capture_events):
 
     monkeypatch.setattr(kombu.messaging.Producer, "_publish", publish)
 
-    sentry_init(integrations=[CeleryIntegration()], enable_tracing=True)
-    celery = Celery(__name__, broker=f"{system}://example.com")  # noqa: E231
-    events = capture_events()
+    sentry_init(
+        integrations=[CeleryIntegration()],
+        traces_sample_rate=1.0,
+    )
+    celery = Celery(__name__, broker=f"{system}://example.com")
 
     @celery.task()
     def task(): ...
 
-    with start_transaction():
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name="producer test"):
         task.apply_async()
 
-    (event,) = events
-    span = next(span for span in event["spans"] if span["op"] == "queue.publish")
+    sentry_sdk.flush()
 
-    assert span["data"]["messaging.system"] == system
+    span_items = [item.payload for item in items]
+    publish_span = next(
+        s for s in span_items if s["attributes"].get("sentry.op") == OP.QUEUE_PUBLISH
+    )
 
-    assert span["data"]["messaging.destination.name"] == "celery"
-    assert "messaging.message.id" in span["data"]
-    assert span["data"]["messaging.message.retry.count"] == 0
+    assert publish_span["attributes"]["messaging.system"] == system
+    assert publish_span["attributes"]["messaging.destination.name"] == "celery"
+    assert "messaging.message.id" in publish_span["attributes"]
+    assert publish_span["attributes"]["messaging.message.retry.count"] == 0
 
     monkeypatch.setattr(kombu.messaging.Producer, "_publish", old_publish)
 
 
-def test_receive_latency(init_celery, capture_events):
-    celery = init_celery(traces_sample_rate=1.0)
-    events = capture_events()
+def test_receive_latency(init_celery, capture_items):
+    celery = init_celery(
+        traces_sample_rate=1.0,
+    )
 
     @celery.task()
     def task(): ...
 
+    items = capture_items("span")
+
     task.apply_async()
 
-    (event,) = events
-    (span,) = event["spans"]
-    assert "messaging.message.receive.latency" in span["data"]
-    assert span["data"]["messaging.message.receive.latency"] > 0
+    sentry_sdk.flush()
+
+    process_span, _execution_span = items
+    assert "messaging.message.receive.latency" in process_span.payload["attributes"]
+    assert process_span.payload["attributes"]["messaging.message.receive.latency"] > 0
 
 
-def tests_span_origin_consumer(init_celery, capture_events):
-    celery = init_celery(enable_tracing=True)
-    celery.conf.broker_url = "redis://example.com"  # noqa: E231
-
-    events = capture_events()
+def tests_span_origin_consumer(init_celery, capture_items):
+    celery = init_celery(
+        traces_sample_rate=1.0,
+    )
+    celery.conf.broker_url = "redis://example.com"
 
     @celery.task()
     def task(): ...
 
+    items = capture_items("span")
+
     task.apply_async()
 
-    (event,) = events
+    sentry_sdk.flush()
 
-    assert event["contexts"]["trace"]["origin"] == "auto.queue.celery"
-    assert event["spans"][0]["origin"] == "auto.queue.celery"
+    process_span, execution_span = items
+    assert execution_span.payload["attributes"]["sentry.origin"] == "auto.queue.celery"
+    assert process_span.payload["attributes"]["sentry.origin"] == "auto.queue.celery"
 
 
-def tests_span_origin_producer(monkeypatch, sentry_init, capture_events):
+def tests_span_origin_producer(monkeypatch, sentry_init, capture_items):
     old_publish = kombu.messaging.Producer._publish
 
     def publish(*args, **kwargs):
@@ -778,23 +868,28 @@ def tests_span_origin_producer(monkeypatch, sentry_init, capture_events):
 
     monkeypatch.setattr(kombu.messaging.Producer, "_publish", publish)
 
-    sentry_init(integrations=[CeleryIntegration()], enable_tracing=True)
-    celery = Celery(__name__, broker="redis://example.com")  # noqa: E231
-
-    events = capture_events()
+    sentry_init(
+        integrations=[CeleryIntegration()],
+        traces_sample_rate=1.0,
+    )
+    celery = Celery(__name__, broker="redis://example.com")
 
     @celery.task()
     def task(): ...
 
-    with start_transaction(name="custom_transaction"):
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name="custom parent"):
         task.apply_async()
 
-    (event,) = events
+    sentry_sdk.flush()
 
-    assert event["contexts"]["trace"]["origin"] == "manual"
+    parent = items.pop(-1).payload
+    assert parent["name"] == "custom parent"
+    assert parent["attributes"]["sentry.origin"] == "manual"
 
-    for span in event["spans"]:
-        assert span["origin"] == "auto.queue.celery"
+    for item in items:
+        assert item.payload["attributes"]["sentry.origin"] == "auto.queue.celery"
 
     monkeypatch.setattr(kombu.messaging.Producer, "_publish", old_publish)
 
@@ -804,16 +899,20 @@ def tests_span_origin_producer(monkeypatch, sentry_init, capture_events):
 def test_send_task_wrapped(
     patched_send_task,
     sentry_init,
-    capture_events,
+    capture_items,
     reset_integrations,
 ):
-    sentry_init(integrations=[CeleryIntegration()], enable_tracing=True)
-    celery = Celery(__name__, broker="redis://example.com")  # noqa: E231
+    sentry_init(
+        integrations=[CeleryIntegration()],
+        traces_sample_rate=1.0,
+    )
+    celery = Celery(__name__, broker="redis://example.com")
 
-    events = capture_events()
-
-    with sentry_sdk.start_transaction(name="custom_transaction"):
+    items = capture_items("span")
+    with sentry_sdk.start_span(name="custom parent") as outer_span:
         celery.send_task("very_creative_task_name", args=(1, 2), kwargs={"foo": "bar"})
+
+    sentry_sdk.flush()
 
     (call,) = patched_send_task.call_args_list  # We should have exactly one call
     (args, kwargs) = call
@@ -837,14 +936,46 @@ def test_send_task_wrapped(
         == kwargs["headers"]["headers"]["sentry-trace"]
     )
 
-    (event,) = events  # We should have exactly one event (the transaction)
-    assert event["type"] == "transaction"
-    assert event["transaction"] == "custom_transaction"
+    submit_span, outer = [item.payload for item in items]
 
-    (span,) = event["spans"]  # We should have exactly one span
-    assert span["description"] == "very_creative_task_name"
-    assert span["op"] == "queue.submit.celery"
-    assert span["trace_id"] == kwargs["headers"]["sentry-trace"].split("-")[0]
+    assert outer["name"] == "custom parent"
+    assert outer["is_segment"] is True
+
+    assert submit_span["name"] == "very_creative_task_name"
+    assert submit_span["attributes"]["sentry.op"] == OP.QUEUE_PUBLISH
+    assert submit_span["trace_id"] == outer_span.trace_id
+    assert submit_span["trace_id"] == kwargs["headers"]["sentry-trace"].split("-")[0]
+
+
+def test_user_custom_headers_accessible_in_task(init_celery):
+    """
+    Regression test for https://github.com/getsentry/sentry-python/issues/5566
+
+    User-provided custom headers passed to apply_async() must be accessible
+    via task.request.headers on the worker side.
+    """
+    celery = init_celery(
+        traces_sample_rate=1.0,
+    )
+
+    @celery.task(name="custom_headers_task", bind=True)
+    def custom_headers_task(self):
+        return dict(self.request.headers or {})
+
+    custom_headers = {
+        "my_custom_key": "my_value",
+        "correlation_id": "abc-123",
+        "tenant_id": "tenant-42",
+    }
+
+    with sentry_sdk.start_span(name="test"):
+        result = custom_headers_task.apply_async(headers=custom_headers)
+
+    received_headers = result.get()
+    for key, value in custom_headers.items():
+        assert received_headers.get(key) == value, (
+            f"Custom header {key!r} not found in task.request.headers"
+        )
 
 
 @pytest.mark.skip(reason="placeholder so that forked test does not come last")

@@ -1,23 +1,20 @@
 import functools
 from typing import TYPE_CHECKING
-from sentry_sdk.integrations.redis.utils import _get_safe_key, _key_as_string
-from urllib3.util import parse_url as urlparse
 
 from django import VERSION as DJANGO_VERSION
 from django.core.cache import CacheHandler
+from urllib3.util import parse_url as urlparse
 
 import sentry_sdk
 from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.integrations.redis.utils import _get_safe_key, _key_as_string
 from sentry_sdk.utils import (
     capture_internal_exceptions,
     ensure_integration_enabled,
 )
 
-
 if TYPE_CHECKING:
-    from typing import Any
-    from typing import Callable
-    from typing import Optional
+    from typing import Any, Callable, Optional
 
 
 METHODS_TO_INSTRUMENT = [
@@ -40,7 +37,7 @@ def _patch_cache_method(
     address: "Optional[str]",
     port: "Optional[int]",
 ) -> None:
-    from sentry_sdk.integrations.django import DjangoIntegration
+    from sentry_sdk.integrations.django import DjangoIntegration  # noqa: PLC0415
 
     original_method = getattr(cache, method_name)
 
@@ -61,31 +58,36 @@ def _patch_cache_method(
         op = OP.CACHE_PUT if is_set_operation else OP.CACHE_GET
         description = _get_span_description(method_name, args, kwargs)
 
+        if sentry_sdk.get_current_span() is None:
+            return original_method(*args, **kwargs)
+
         with sentry_sdk.start_span(
-            op=op,
             name=description,
-            origin=DjangoIntegration.origin,
+            attributes={
+                "sentry.op": op,
+                "sentry.origin": DjangoIntegration.origin,
+            },
         ) as span:
             value = original_method(*args, **kwargs)
 
             with capture_internal_exceptions():
                 if address is not None:
-                    span.set_data(SPANDATA.NETWORK_PEER_ADDRESS, address)
+                    span.set_attribute(SPANDATA.NETWORK_PEER_ADDRESS, address)
 
                 if port is not None:
-                    span.set_data(SPANDATA.NETWORK_PEER_PORT, port)
+                    span.set_attribute(SPANDATA.NETWORK_PEER_PORT, port)
 
                 key = _get_safe_key(method_name, args, kwargs)
                 if key is not None:
-                    span.set_data(SPANDATA.CACHE_KEY, key)
+                    span.set_attribute(SPANDATA.CACHE_KEY, key)
 
                 item_size = None
                 if is_get_many_method:
                     if value != {}:
                         item_size = len(str(value))
-                        span.set_data(SPANDATA.CACHE_HIT, True)
+                        span.set_attribute(SPANDATA.CACHE_HIT, True)
                     else:
-                        span.set_data(SPANDATA.CACHE_HIT, False)
+                        span.set_attribute(SPANDATA.CACHE_HIT, False)
                 elif is_get_method:
                     default_value = None
                     if len(args) >= 2:
@@ -95,9 +97,9 @@ def _patch_cache_method(
 
                     if value != default_value:
                         item_size = len(str(value))
-                        span.set_data(SPANDATA.CACHE_HIT, True)
+                        span.set_attribute(SPANDATA.CACHE_HIT, True)
                     else:
-                        span.set_data(SPANDATA.CACHE_HIT, False)
+                        span.set_attribute(SPANDATA.CACHE_HIT, False)
                 else:  # TODO: We don't handle `get_or_set` which we should
                     arg_count = len(args)
                     if arg_count >= 2:
@@ -108,7 +110,7 @@ def _patch_cache_method(
                         item_size = len(str(args[0]))
 
                 if item_size is not None:
-                    span.set_data(SPANDATA.CACHE_ITEM_SIZE, item_size)
+                    span.set_attribute(SPANDATA.CACHE_ITEM_SIZE, item_size)
 
             return value
 
@@ -158,16 +160,11 @@ def _get_address_port(
 
 
 def should_enable_cache_spans() -> bool:
-    from sentry_sdk.integrations.django import DjangoIntegration
+    from sentry_sdk.integrations.django import DjangoIntegration  # noqa: PLC0415
 
-    client = sentry_sdk.get_client()
-    integration = client.get_integration(DjangoIntegration)
-    from django.conf import settings
+    integration = sentry_sdk.get_client().get_integration(DjangoIntegration)
 
-    return integration is not None and (
-        (client.spotlight is not None and settings.DEBUG is True)
-        or integration.cache_spans is True
-    )
+    return integration is not None and integration.cache_spans is True
 
 
 def patch_caching() -> None:
@@ -180,7 +177,7 @@ def patch_caching() -> None:
                 cache = original_get_item(self, alias)
 
                 if should_enable_cache_spans():
-                    from django.conf import settings
+                    from django.conf import settings  # noqa: PLC0415
 
                     address, port = _get_address_port(
                         settings.CACHES[alias or "default"]

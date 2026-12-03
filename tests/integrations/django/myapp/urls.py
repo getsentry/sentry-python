@@ -23,8 +23,9 @@ except ImportError:
         return url("^{}$".format(path), *args, **kwargs)
 
 
-from . import views
 from django_helpers import views as helper_views
+
+from . import views
 
 urlpatterns = [
     path("view-exc", views.view_exc, name="view_exc"),
@@ -46,6 +47,11 @@ urlpatterns = [
     path("nomessage", views.nomessage, name="nomessage"),
     path("view-with-signal", views.view_with_signal, name="view_with_signal"),
     path("mylogin", views.mylogin, name="mylogin"),
+    path(
+        "mylogin-with-exception",
+        views.mylogin_with_exception,
+        name="mylogin_with_exception",
+    ),
     path("classbased", views.ClassBasedView.as_view(), name="classbased"),
     path("sentryclass", views.SentryClassBasedView(), name="sentryclass"),
     path(
@@ -97,6 +103,11 @@ urlpatterns = [
         name="permission_denied_exc",
     ),
     path(
+        "http404-exc",
+        views.http404_exc,
+        name="http404_exc",
+    ),
+    path(
         "csrf-hello-not-exempt",
         views.csrf_hello_not_exempt,
         name="csrf_hello_not_exempt",
@@ -143,7 +154,20 @@ try:
             name="rest_framework_read_body_and_exc",
         )
     )
-    urlpatterns.append(path("rest-hello", views.rest_hello, name="rest_hello"))
+    urlpatterns.append(
+        path(
+            "rest-authenticated-hello",
+            views.rest_authenticated_hello,
+            name="rest_authenticated_hello",
+        )
+    )
+    urlpatterns.append(
+        path(
+            "rest-unauthenticated-hello",
+            views.rest_unauthenticated_hello,
+            name="rest_unauthenticated_hello",
+        )
+    )
     urlpatterns.append(
         path("rest-json-response", views.rest_json_response, name="rest_json_response")
     )

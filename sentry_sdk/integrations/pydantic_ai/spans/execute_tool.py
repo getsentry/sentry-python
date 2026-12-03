@@ -1,49 +1,72 @@
+from typing import TYPE_CHECKING
+
 import sentry_sdk
 from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.traces import Span
 from sentry_sdk.utils import safe_serialize
 
 from ..consts import SPAN_ORIGIN
-from ..utils import _set_agent_data, _should_send_prompts
-
-from typing import TYPE_CHECKING
+from ..utils import _set_agent_data
 
 if TYPE_CHECKING:
     from typing import Any, Optional
 
+    from pydantic_ai import Agent
+    from pydantic_ai._tool_manager import ToolDefinition  # type: ignore
+
 
 def execute_tool_span(
-    tool_name: str, tool_args: "Any", agent: "Any", tool_type: str = "function"
-) -> "sentry_sdk.tracing.Span":
+    tool_name: str,
+    tool_args: "dict[str, Any]",
+    agent: "Optional[Agent[Any, Any]]",
+    tool_definition: "ToolDefinition",
+) -> "Span":
     """Create a span for tool execution.
 
     Args:
         tool_name: The name of the tool being executed
         tool_args: The arguments passed to the tool
         agent: The agent executing the tool
-        tool_type: The type of tool ("function" for regular tools, "mcp" for MCP services)
+        tool_definition: The definition of the tool, if available
     """
     span = sentry_sdk.start_span(
-        op=OP.GEN_AI_EXECUTE_TOOL,
         name=f"execute_tool {tool_name}",
-        origin=SPAN_ORIGIN,
+        attributes={
+            "sentry.op": OP.GEN_AI_EXECUTE_TOOL,
+            "sentry.origin": SPAN_ORIGIN,
+            SPANDATA.GEN_AI_OPERATION_NAME: "execute_tool",
+            SPANDATA.GEN_AI_TOOL_NAME: tool_name,
+        },
     )
 
-    span.set_data(SPANDATA.GEN_AI_OPERATION_NAME, "execute_tool")
-    span.set_data(SPANDATA.GEN_AI_TOOL_TYPE, tool_type)
-    span.set_data(SPANDATA.GEN_AI_TOOL_NAME, tool_name)
+    if tool_definition is not None and hasattr(tool_definition, "description"):
+        span.set_attribute(
+            SPANDATA.GEN_AI_TOOL_DESCRIPTION,
+            tool_definition.description,
+        )
 
     _set_agent_data(span, agent)
 
-    if _should_send_prompts() and tool_args is not None:
-        span.set_data(SPANDATA.GEN_AI_TOOL_INPUT, safe_serialize(tool_args))
+    if (
+        not sentry_sdk.get_client().options["data_collection"]["gen_ai"]["inputs"]
+        or tool_args is None
+    ):
+        return span
+
+    span.set_attribute(SPANDATA.GEN_AI_TOOL_CALL_ARGUMENTS, safe_serialize(tool_args))
 
     return span
 
 
-def update_execute_tool_span(span: "sentry_sdk.tracing.Span", result: "Any") -> None:
+def update_execute_tool_span(span: "Span", result: "Any") -> None:
     """Update the execute tool span with the result."""
     if not span:
         return
 
-    if _should_send_prompts() and result is not None:
-        span.set_data(SPANDATA.GEN_AI_TOOL_OUTPUT, safe_serialize(result))
+    if (
+        not sentry_sdk.get_client().options["data_collection"]["gen_ai"]["outputs"]
+        or result is None
+    ):
+        return
+
+    span.set_attribute(SPANDATA.GEN_AI_TOOL_CALL_RESULT, safe_serialize(result))

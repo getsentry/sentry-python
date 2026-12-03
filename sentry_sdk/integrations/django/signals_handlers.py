@@ -1,12 +1,11 @@
 from functools import wraps
+from typing import TYPE_CHECKING
 
 from django.dispatch import Signal
 
 import sentry_sdk
-from sentry_sdk.consts import OP
+from sentry_sdk.consts import OP, SPANDATA
 from sentry_sdk.integrations.django import DJANGO_VERSION
-
-from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -22,7 +21,7 @@ def _get_receiver_name(receiver: "Callable[..., Any]") -> str:
         name = receiver.__name__
     elif hasattr(
         receiver, "func"
-    ):  # certain functions (like partials) dont have a name
+    ):  # certain functions (like partials) don't have a name
         if hasattr(receiver, "func") and hasattr(receiver.func, "__name__"):
             name = "partial(<function " + receiver.func.__name__ + ">)"
 
@@ -44,7 +43,7 @@ def patch_signals() -> None:
     This only wraps sync receivers. Django>=5.0 introduced async receivers, but
     since we don't create transactions for ASGI Django, we don't wrap them.
     """
-    from sentry_sdk.integrations.django import DjangoIntegration
+    from sentry_sdk.integrations.django import DjangoIntegration  # noqa: PLC0415
 
     old_live_receivers = Signal._live_receivers
 
@@ -63,12 +62,18 @@ def patch_signals() -> None:
             @wraps(receiver)
             def wrapper(*args: "Any", **kwargs: "Any") -> "Any":
                 signal_name = _get_receiver_name(receiver)
+
+                if sentry_sdk.get_current_span() is None:
+                    return receiver(*args, **kwargs)
+
                 with sentry_sdk.start_span(
-                    op=OP.EVENT_DJANGO,
                     name=signal_name,
-                    origin=DjangoIntegration.origin,
-                ) as span:
-                    span.set_data("signal", signal_name)
+                    attributes={
+                        "sentry.op": OP.FUNCTION,
+                        "sentry.origin": DjangoIntegration.origin,
+                        SPANDATA.CODE_FUNCTION_NAME: signal_name,
+                    },
+                ):
                     return receiver(*args, **kwargs)
 
             return wrapper

@@ -8,25 +8,14 @@ from pyramid.authorization import ACLAuthorizationPolicy
 from pyramid.response import Response
 from werkzeug.test import Client
 
-from sentry_sdk import capture_message, add_breadcrumb
-from sentry_sdk.consts import DEFAULT_MAX_VALUE_LENGTH
+import sentry_sdk
+from sentry_sdk import add_breadcrumb, capture_message
+from sentry_sdk.consts import SPANDATA
 from sentry_sdk.integrations.pyramid import PyramidIntegration
 from sentry_sdk.serializer import MAX_DATABAG_BREADTH
+from sentry_sdk.traces import SpanStatus
 from tests.conftest import unpack_werkzeug_response
-
-
-try:
-    from importlib.metadata import version
-
-    PYRAMID_VERSION = tuple(map(int, version("pyramid").split(".")))
-
-except ImportError:
-    # < py3.8
-    import pkg_resources
-
-    PYRAMID_VERSION = tuple(
-        map(int, pkg_resources.get_distribution("pyramid").version.split("."))
-    )
+from tests.integrations.utils import DATA_COLLECTION_USER_INFO_CASES
 
 
 def hi(request):
@@ -121,45 +110,77 @@ def test_has_context(route, get_client, sentry_init, capture_events):
         "env": {"SERVER_NAME": "localhost", "SERVER_PORT": "80"},
         "headers": {"Host": "localhost"},
         "method": "GET",
-        "query_string": "",
         "url": "http://localhost/context_message/yoo",
     }
-    assert event["transaction"] == "hi2"
+    assert event["transaction"] == "/context_message/{msg}"
 
 
 @pytest.mark.parametrize(
-    "url,transaction_style,expected_transaction,expected_source",
+    "url,expected_transaction,expected_source",
     [
-        ("/message", "route_name", "hi", "component"),
-        ("/message", "route_pattern", "/message", "route"),
-        ("/message/123456", "route_name", "hi_with_id", "component"),
-        ("/message/123456", "route_pattern", "/message/{message_id}", "route"),
+        ("/message", "/message", "route"),
+        ("/message/123456", "/message/{message_id}", "route"),
     ],
 )
-def test_transaction_style(
+def test_segment_name_and_source(
     sentry_init,
     get_client,
-    capture_events,
+    capture_items,
     url,
-    transaction_style,
     expected_transaction,
     expected_source,
 ):
-    sentry_init(integrations=[PyramidIntegration(transaction_style=transaction_style)])
+    sentry_init(
+        integrations=[PyramidIntegration()],
+        traces_sample_rate=1.0,
+    )
 
-    events = capture_events()
+    items = capture_items("event", "span")
+
     client = get_client()
     client.get(url)
 
-    (event,) = events
-    assert event["transaction"] == expected_transaction
-    assert event["transaction_info"] == {"source": expected_source}
+    sentry_sdk.flush()
+
+    spans = [i.payload for i in items if i.type == "span"]
+    assert len(spans) == 1
+    (segment,) = spans
+    assert segment["name"] == expected_transaction
+    assert segment["attributes"]["sentry.segment.name.source"] == expected_source
 
 
-def test_large_json_request(sentry_init, capture_events, route, get_client):
-    sentry_init(integrations=[PyramidIntegration()], max_request_body_size="always")
+def test_http_route(
+    sentry_init,
+    get_client,
+    capture_items,
+):
+    sentry_init(
+        integrations=[PyramidIntegration()],
+        traces_sample_rate=1.0,
+    )
 
-    data = {"foo": {"bar": "a" * (DEFAULT_MAX_VALUE_LENGTH + 10)}}
+    items = capture_items("span")
+
+    client = get_client()
+    client.get("/message/123456")
+
+    sentry_sdk.flush()
+
+    (segment,) = [item.payload for item in items if item.payload.get("is_segment")]
+    assert segment["attributes"][SPANDATA.HTTP_ROUTE] == "/message/{message_id}"
+
+
+@pytest.mark.parametrize("max_value_length", [1024, None])
+def test_large_json_request(
+    sentry_init, capture_events, route, get_client, max_value_length
+):
+    sentry_init(
+        integrations=[PyramidIntegration()],
+        max_request_body_size="always",
+        max_value_length=max_value_length,
+    )
+
+    data = {"foo": {"bar": "a" * (1034)}}
 
     @route("/")
     def index(request):
@@ -175,15 +196,17 @@ def test_large_json_request(sentry_init, capture_events, route, get_client):
     client.post("/", content_type="application/json", data=json.dumps(data))
 
     (event,) = events
-    assert event["_meta"]["request"]["data"]["foo"]["bar"] == {
-        "": {
-            "len": DEFAULT_MAX_VALUE_LENGTH + 10,
-            "rem": [
-                ["!limit", "x", DEFAULT_MAX_VALUE_LENGTH - 3, DEFAULT_MAX_VALUE_LENGTH]
-            ],
+
+    if max_value_length:
+        assert event["_meta"]["request"]["data"]["foo"]["bar"] == {
+            "": {
+                "len": 1034,
+                "rem": [["!limit", "x", 1021, 1024]],
+            }
         }
-    }
-    assert len(event["request"]["data"]["foo"]["bar"]) == DEFAULT_MAX_VALUE_LENGTH
+        assert len(event["request"]["data"]["foo"]["bar"]) == 1024
+    else:
+        assert len(event["request"]["data"]["foo"]["bar"]) == 1034
 
 
 @pytest.mark.parametrize("data", [{}, []], ids=["empty-dict", "empty-list"])
@@ -211,7 +234,10 @@ def test_flask_empty_json_request(sentry_init, capture_events, route, get_client
 def test_json_not_truncated_if_max_request_body_size_is_always(
     sentry_init, capture_events, route, get_client
 ):
-    sentry_init(integrations=[PyramidIntegration()], max_request_body_size="always")
+    sentry_init(
+        integrations=[PyramidIntegration()],
+        max_request_body_size="always",
+    )
 
     data = {
         "key{}".format(i): "value{}".format(i) for i in range(MAX_DATABAG_BREADTH + 10)
@@ -233,11 +259,18 @@ def test_json_not_truncated_if_max_request_body_size_is_always(
     assert event["request"]["data"] == data
 
 
-def test_files_and_form(sentry_init, capture_events, route, get_client):
-    sentry_init(integrations=[PyramidIntegration()], max_request_body_size="always")
+@pytest.mark.parametrize("max_value_length", [1024, None])
+def test_files_and_form(
+    sentry_init, capture_events, route, get_client, max_value_length
+):
+    sentry_init(
+        integrations=[PyramidIntegration()],
+        max_request_body_size="always",
+        max_value_length=max_value_length,
+    )
 
     data = {
-        "foo": "a" * (DEFAULT_MAX_VALUE_LENGTH + 10),
+        "foo": "a" * (1034),
         "file": (BytesIO(b"hello"), "hello.txt"),
     }
 
@@ -252,15 +285,16 @@ def test_files_and_form(sentry_init, capture_events, route, get_client):
     client.post("/", data=data)
 
     (event,) = events
-    assert event["_meta"]["request"]["data"]["foo"] == {
-        "": {
-            "len": DEFAULT_MAX_VALUE_LENGTH + 10,
-            "rem": [
-                ["!limit", "x", DEFAULT_MAX_VALUE_LENGTH - 3, DEFAULT_MAX_VALUE_LENGTH]
-            ],
+    if max_value_length:
+        assert event["_meta"]["request"]["data"]["foo"] == {
+            "": {
+                "len": 1034,
+                "rem": [["!limit", "x", 1021, 1024]],
+            }
         }
-    }
-    assert len(event["request"]["data"]["foo"]) == DEFAULT_MAX_VALUE_LENGTH
+        assert len(event["request"]["data"]["foo"]) == 1024
+    else:
+        assert len(event["request"]["data"]["foo"]) == 1034
 
     assert event["_meta"]["request"]["data"]["file"] == {"": {"rem": [["!raw", "x"]]}}
     assert not event["request"]["data"]["file"]
@@ -310,10 +344,6 @@ def test_errorhandler_ok(
     assert not errors
 
 
-@pytest.mark.skipif(
-    PYRAMID_VERSION < (1, 9),
-    reason="We don't have the right hooks in older Pyramid versions",
-)
 def test_errorhandler_500(
     sentry_init, pyramid_config, capture_exceptions, route, get_client
 ):
@@ -367,12 +397,11 @@ def test_error_in_errorhandler(
 
 
 def test_error_in_authenticated_userid(
-    sentry_init, pyramid_config, capture_events, route, get_client
+    sentry_init, pyramid_config, capture_events, get_client
 ):
     from sentry_sdk.integrations.logging import LoggingIntegration
 
     sentry_init(
-        send_default_pii=True,
         integrations=[
             PyramidIntegration(),
             LoggingIntegration(event_level=logging.ERROR),
@@ -437,16 +466,251 @@ def test_tween_ok(sentry_init, pyramid_config, capture_exceptions, route, get_cl
     assert not errors
 
 
-def test_span_origin(sentry_init, capture_events, get_client):
+def test_tracing_error(
+    sentry_init,
+    capture_items,
+    route,
+    get_client,
+):
     sentry_init(
         integrations=[PyramidIntegration()],
         traces_sample_rate=1.0,
     )
-    events = capture_events()
+
+    items = capture_items("event", "span")
+
+    @route("/tracing-error")
+    def tracing_error(request):
+        1 / 0
+
+    client = get_client()
+    with pytest.raises(ZeroDivisionError):
+        client.get("/tracing-error")
+
+    sentry_sdk.flush()
+    spans = [i.payload for i in items if i.type == "span"]
+    error_events = [i.payload for i in items if i.type == "event"]
+
+    assert len(spans) == 1
+    assert len(error_events) == 1
+
+    (segment,) = spans
+    (error_event,) = error_events
+
+    assert segment["name"] == "/tracing-error"
+    assert segment["status"] == SpanStatus.ERROR
+    assert segment["attributes"]["sentry.origin"] == "auto.http.pyramid"
+
+    assert error_event["exception"]["values"][-1]["type"] == "ZeroDivisionError"
+    assert error_event["exception"]["values"][-1]["mechanism"]["type"] == "pyramid"
+
+
+def test_span_origin(
+    sentry_init,
+    pyramid_config,
+    capture_items,
+    get_client,
+):
+    sentry_init(
+        integrations=[PyramidIntegration()],
+        traces_sample_rate=1.0,
+    )
+
+    items = capture_items("event", "span")
 
     client = get_client()
     client.get("/message")
 
-    (_, event) = events
+    sentry_sdk.flush()
 
-    assert event["contexts"]["trace"]["origin"] == "auto.http.pyramid"
+    spans = [i.payload for i in items if i.type == "span"]
+    assert len(spans) == 1
+    (segment,) = spans
+    assert segment["attributes"]["sentry.origin"] == "auto.http.pyramid"
+
+
+@pytest.mark.parametrize(
+    "data_collection, expect_user", DATA_COLLECTION_USER_INFO_CASES
+)
+def test_span_sets_user_id_on_segment(
+    sentry_init,
+    pyramid_config,
+    capture_items,
+    get_client,
+    data_collection,
+    expect_user,
+):
+    sentry_init(
+        integrations=[PyramidIntegration()],
+        traces_sample_rate=1.0,
+        data_collection=data_collection,
+    )
+
+    class AuthenticationPolicy:
+        def authenticated_userid(self, request):
+            return "123-abc"
+
+    pyramid_config.set_authorization_policy(ACLAuthorizationPolicy())
+    pyramid_config.set_authentication_policy(AuthenticationPolicy())
+
+    items = capture_items("span")
+
+    client = get_client()
+    client.get("/message")
+
+    sentry_sdk.flush()
+    spans = [i.payload for i in items]
+
+    assert len(spans) == 1
+    (segment,) = spans
+
+    if expect_user:
+        assert segment["attributes"]["user.id"] == "123-abc"
+    else:
+        assert "user.id" not in segment["attributes"]
+
+
+@pytest.mark.parametrize(
+    "data_collection, expect_user", DATA_COLLECTION_USER_INFO_CASES
+)
+def test_user_id_error_event_data_collection(
+    sentry_init,
+    pyramid_config,
+    capture_events,
+    route,
+    get_client,
+    data_collection,
+    expect_user,
+):
+    sentry_init(integrations=[PyramidIntegration()], data_collection=data_collection)
+    events = capture_events()
+
+    class AuthenticationPolicy:
+        def authenticated_userid(self, request):
+            return "123-abc"
+
+    pyramid_config.set_authorization_policy(ACLAuthorizationPolicy())
+    pyramid_config.set_authentication_policy(AuthenticationPolicy())
+
+    @route("/crash")
+    def crash(request):
+        1 / 0
+
+    client = get_client()
+    with pytest.raises(ZeroDivisionError):
+        client.get("/crash")
+
+    (event,) = events
+
+    if expect_user:
+        assert event["user"]["id"] == "123-abc"
+    else:
+        assert "id" not in event.get("user", {})
+
+
+@pytest.mark.parametrize(
+    "data_collection, expect_body",
+    [
+        pytest.param({}, True, id="data_collection_http_bodies_default"),
+        pytest.param(
+            {"http_bodies": ["incoming_request"]},
+            True,
+            id="data_collection_http_bodies_incoming_request",
+        ),
+        pytest.param(
+            {"http_bodies": ["outgoing_request"]},
+            False,
+            id="data_collection_http_bodies_outgoing_request_only",
+        ),
+        pytest.param(
+            {"http_bodies": []}, False, id="data_collection_http_bodies_empty"
+        ),
+    ],
+)
+def test_request_body_data_collection(
+    sentry_init, capture_events, route, get_client, data_collection, expect_body
+):
+    sentry_init(
+        integrations=[PyramidIntegration()],
+        data_collection=data_collection,
+    )
+
+    data = {"foo": "bar"}
+
+    @route("/")
+    def index(request):
+        capture_message("hi")
+        return Response("ok")
+
+    events = capture_events()
+
+    client = get_client()
+    response = client.post("/", content_type="application/json", data=json.dumps(data))
+    assert response[1] == "200 OK"
+
+    (event,) = events
+    if expect_body:
+        assert event["request"]["data"] == data
+    else:
+        assert "data" not in event["request"]
+
+
+def test_request_body_dropped_with_form_and_files_data_collection(
+    sentry_init, capture_events, route, get_client
+):
+    sentry_init(
+        integrations=[PyramidIntegration()],
+        max_request_body_size="always",
+        data_collection={"http_bodies": []},
+    )
+
+    data = {
+        "foo": "bar",
+        "file": (BytesIO(b"hello"), "hello.txt"),
+    }
+
+    @route("/")
+    def index(request):
+        capture_message("hi")
+        return Response("ok")
+
+    events = capture_events()
+
+    client = get_client()
+    response = client.post("/", data=data)
+    assert response[1] == "200 OK"
+
+    (event,) = events
+    assert "data" not in event["request"]
+    assert "data" not in event.get("_meta", {}).get("request", {})
+
+
+def test_oversized_request_body_not_annotated_data_collection(
+    sentry_init, capture_events, route, get_client
+):
+    """
+    The gating happens before the size check, so an oversized body is dropped
+    outright instead of being reported as removed because of the size limit.
+    """
+    sentry_init(
+        integrations=[PyramidIntegration()],
+        max_request_body_size="small",
+        data_collection={"http_bodies": []},
+    )
+
+    data = "a" * 2000
+
+    @route("/")
+    def index(request):
+        capture_message("hi")
+        return Response("ok")
+
+    events = capture_events()
+
+    client = get_client()
+    response = client.post("/", data=data)
+    assert response[1] == "200 OK"
+
+    (event,) = events
+    assert "data" not in event["request"]
+    assert "data" not in event.get("_meta", {}).get("request", {})

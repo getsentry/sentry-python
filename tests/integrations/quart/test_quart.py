@@ -1,19 +1,29 @@
-import importlib
-import json
+import importlib.util
+import logging
 import sys
 import threading
-from unittest import mock
 
 import pytest
 
 import sentry_sdk
-from sentry_sdk import (
-    set_tag,
-    capture_message,
-    capture_exception,
-)
-from sentry_sdk.integrations.logging import LoggingIntegration
 import sentry_sdk.integrations.quart as quart_sentry
+from sentry_sdk import (
+    capture_exception,
+    capture_message,
+    set_tag,
+)
+from sentry_sdk.consts import SPANDATA
+from sentry_sdk.integrations.logging import LoggingIntegration
+from sentry_sdk.utils import parse_version
+from tests.integrations.utils import DATA_COLLECTION_USER_INFO_CASES
+
+try:
+    from importlib.metadata import version
+except ImportError:
+    from importlib_metadata import version
+
+QUART_VERSION = parse_version(version("quart"))
+assert QUART_VERSION is not None
 
 
 def quart_app_factory():
@@ -65,6 +75,12 @@ def quart_app_factory():
     return app
 
 
+QUART_USER_INFO_CASES = [
+    pytest.param({}, True, id="data_collection_default"),
+    *DATA_COLLECTION_USER_INFO_CASES,
+]
+
+
 @pytest.fixture(params=("manual",))
 def integration_enabled_params(request):
     if request.param == "manual":
@@ -82,6 +98,10 @@ def integration_enabled_params(request):
 @pytest.mark.skipif(
     sys.version_info >= (3, 14),
     reason="quart_flask_patch not working on 3.14 (yet?)",
+)
+@pytest.mark.skipif(
+    QUART_VERSION >= (0, 23),
+    reason="quart_flask_patch is incompatible with quart>=0.23 RequestContext changes",
 )
 async def test_quart_flask_patch(sentry_init, capture_events, reset_integrations):
     # This testcase is forked because `import quart_flask_patch` needs to run
@@ -124,43 +144,31 @@ async def test_has_context(sentry_init, capture_events):
     assert response.status_code == 200
 
     (event,) = events
-    assert event["transaction"] == "hi"
+    assert event["transaction"] == "/message"
     assert "data" not in event["request"]
     assert event["request"]["url"] == "http://localhost/message"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "url,transaction_style,expected_transaction,expected_source",
-    [
-        ("/message", "endpoint", "hi", "component"),
-        ("/message", "url", "/message", "route"),
-        ("/message/123456", "endpoint", "hi_with_id", "component"),
-        ("/message/123456", "url", "/message/<message_id>", "route"),
-    ],
-)
-async def test_transaction_style(
+async def test_http_route(
     sentry_init,
-    capture_events,
-    url,
-    transaction_style,
-    expected_transaction,
-    expected_source,
+    capture_items,
 ):
     sentry_init(
-        integrations=[
-            quart_sentry.QuartIntegration(transaction_style=transaction_style)
-        ]
+        integrations=[quart_sentry.QuartIntegration()],
+        traces_sample_rate=1.0,
     )
+
     app = quart_app_factory()
-    events = capture_events()
+    items = capture_items("span")
 
     client = app.test_client()
-    response = await client.get(url)
-    assert response.status_code == 200
+    await client.get("/message/123456")
 
-    (event,) = events
-    assert event["transaction"] == expected_transaction
+    sentry_sdk.flush()
+
+    (segment,) = [item.payload for item in items if item.payload.get("is_segment")]
+    assert segment["attributes"][SPANDATA.HTTP_ROUTE] == "/message/<message_id>"
 
 
 @pytest.mark.asyncio
@@ -212,52 +220,19 @@ async def test_quart_auth_not_installed(
 
 
 @pytest.mark.asyncio
-async def test_quart_auth_not_configured(
-    sentry_init, capture_events, monkeypatch, integration_enabled_params
-):
-    sentry_init(**integration_enabled_params)
-    app = quart_app_factory()
-
-    assert quart_sentry.quart_auth
-
-    events = capture_events()
-    client = app.test_client()
-    await client.get("/message")
-
-    (event,) = events
-    assert event.get("user", {}).get("id") is None
-
-
-@pytest.mark.asyncio
-async def test_quart_auth_partially_configured(
-    sentry_init, capture_events, monkeypatch, integration_enabled_params
-):
-    sentry_init(**integration_enabled_params)
-    app = quart_app_factory()
-
-    events = capture_events()
-
-    client = app.test_client()
-    await client.get("/message")
-
-    (event,) = events
-    assert event.get("user", {}).get("id") is None
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("send_default_pii", [True, False])
-@pytest.mark.parametrize("user_id", [None, "42", "3"])
+@pytest.mark.parametrize("data_collection, expect_user_info", QUART_USER_INFO_CASES)
+@pytest.mark.parametrize("user_id", [None, "42"])
 async def test_quart_auth_configured(
-    send_default_pii,
+    data_collection,
+    expect_user_info,
     sentry_init,
     user_id,
     capture_events,
-    monkeypatch,
     integration_enabled_params,
 ):
     from quart_auth import AuthUser, login_user
 
-    sentry_init(send_default_pii=send_default_pii, **integration_enabled_params)
+    sentry_init(data_collection=data_collection, **integration_enabled_params)
     app = quart_app_factory()
 
     @app.route("/login")
@@ -275,10 +250,15 @@ async def test_quart_auth_configured(
     assert (await client.get("/message")).status_code == 200
 
     (event,) = events
-    if user_id is None or not send_default_pii:
-        assert event.get("user", {}).get("id") is None
+    if expect_user_info and user_id is not None:
+        assert event["user"]["id"] == user_id
     else:
-        assert event["user"]["id"] == str(user_id)
+        assert event.get("user", {}).get("id") is None
+
+    if expect_user_info:
+        assert "REMOTE_ADDR" in event["request"]["env"]
+    else:
+        assert "env" not in event["request"]
 
 
 @pytest.mark.asyncio
@@ -286,7 +266,10 @@ async def test_quart_auth_configured(
     "integrations",
     [
         [quart_sentry.QuartIntegration()],
-        [quart_sentry.QuartIntegration(), LoggingIntegration(event_level="ERROR")],
+        [
+            quart_sentry.QuartIntegration(),
+            LoggingIntegration(event_level=logging.ERROR),
+        ],
     ],
 )
 async def test_errors_not_reported_twice(sentry_init, integrations, capture_events):
@@ -316,8 +299,8 @@ async def test_logging(sentry_init, capture_events):
     sentry_init(
         integrations=[
             quart_sentry.QuartIntegration(),
-            LoggingIntegration(event_level="ERROR"),
-        ]
+            LoggingIntegration(event_level=logging.ERROR),
+        ],
     )
     app = quart_app_factory()
 
@@ -398,16 +381,49 @@ async def test_error_in_errorhandler(sentry_init, capture_events):
 
     client = app.test_client()
 
-    with pytest.raises(ZeroDivisionError):
+    if QUART_VERSION >= (0, 21, 0) and QUART_VERSION < (0, 22, 0):
+        # Exception propagation behavior changed in 0.21.0, and was reverted
+        # back in 0.22.0
         await client.get("/")
 
-    event1, event2 = events
+        (event,) = events
 
-    (exception,) = event1["exception"]["values"]
-    assert exception["type"] == "ValueError"
+        (exception,) = event["exception"]["values"]
+        assert exception["type"] == "ValueError"
 
-    exception = event2["exception"]["values"][-1]
-    assert exception["type"] == "ZeroDivisionError"
+    elif QUART_VERSION >= (0, 23):
+        # Starting in 0.23 (db05772), Quart runs request handling inside an
+        # asyncio.TaskGroup, so the ZeroDivisionError propagates wrapped
+        # in an ExceptionGroup instead of bare.
+        with pytest.raises(ExceptionGroup) as exc_info:  # noqa: F821
+            await client.get("/")
+
+        (exception,) = exc_info.value.exceptions
+        assert isinstance(exception, ZeroDivisionError)
+
+        event1, event2 = events
+
+        (exception,) = event1["exception"]["values"]
+        assert exception["type"] == "ValueError"
+
+        # event2's exception chain is [ValueError, ZeroDivisionError,
+        # ExceptionGroup]: the ValueError that triggered the errorhandler,
+        # the ZeroDivisionError raised inside it, and the ExceptionGroup
+        # Quart's TaskGroup wraps them in.
+        exception_types = [e["type"] for e in event2["exception"]["values"]]
+        assert exception_types == ["ValueError", "ZeroDivisionError", "ExceptionGroup"]
+
+    else:
+        with pytest.raises(ZeroDivisionError):
+            await client.get("/")
+
+        event1, event2 = events
+
+        (exception,) = event1["exception"]["values"]
+        assert exception["type"] == "ValueError"
+
+        exception = event2["exception"]["values"][-1]
+        assert exception["type"] == "ZeroDivisionError"
 
 
 @pytest.mark.asyncio
@@ -502,8 +518,11 @@ async def test_errorhandler_for_exception_swallows_exception(
 
 
 @pytest.mark.asyncio
-async def test_tracing_success(sentry_init, capture_events):
-    sentry_init(traces_sample_rate=1.0, integrations=[quart_sentry.QuartIntegration()])
+async def test_tracing_success(sentry_init, capture_items):
+    sentry_init(
+        traces_sample_rate=1.0,
+        integrations=[quart_sentry.QuartIntegration()],
+    )
     app = quart_app_factory()
 
     @app.before_request
@@ -516,31 +535,33 @@ async def test_tracing_success(sentry_init, capture_events):
         capture_message("hi")
         return "ok"
 
-    events = capture_events()
+    items = capture_items("span", "event")
 
     async with app.test_client() as client:
         response = await client.get("/message_tx")
         assert response.status_code == 200
 
-    message_event, transaction_event = events
+    sentry_sdk.flush()
 
-    assert transaction_event["type"] == "transaction"
-    assert transaction_event["transaction"] == "hi_tx"
-    assert transaction_event["tags"]["view"] == "yes"
-    assert transaction_event["tags"]["before_request"] == "yes"
+    message, span = [item.payload for item in items]
 
-    assert message_event["message"] == "hi"
-    assert message_event["transaction"] == "hi_tx"
-    assert message_event["tags"]["view"] == "yes"
-    assert message_event["tags"]["before_request"] == "yes"
+    assert span["name"] == "/message_tx"
+
+    assert message["message"] == "hi"
+    assert message["transaction"] == "/message_tx"
+    assert message["tags"]["view"] == "yes"
+    assert message["tags"]["before_request"] == "yes"
 
 
 @pytest.mark.asyncio
-async def test_tracing_error(sentry_init, capture_events):
-    sentry_init(traces_sample_rate=1.0, integrations=[quart_sentry.QuartIntegration()])
+async def test_tracing_error(sentry_init, capture_items):
+    sentry_init(
+        traces_sample_rate=1.0,
+        integrations=[quart_sentry.QuartIntegration()],
+    )
     app = quart_app_factory()
 
-    events = capture_events()
+    items = capture_items("span", "event")
 
     @app.route("/error")
     async def error():
@@ -550,12 +571,13 @@ async def test_tracing_error(sentry_init, capture_events):
         response = await client.get("/error")
         assert response.status_code == 500
 
-    error_event, transaction_event = events
+    sentry_sdk.flush()
 
-    assert transaction_event["type"] == "transaction"
-    assert transaction_event["transaction"] == "error"
+    error_event, span = [item.payload for item in items]
 
-    assert error_event["transaction"] == "error"
+    assert span["name"] == "/error"
+
+    assert error_event["transaction"] == "/error"
     (exception,) = error_event["exception"]["values"]
     assert exception["type"] == "ZeroDivisionError"
 
@@ -585,65 +607,418 @@ async def test_class_based_views(sentry_init, capture_events):
     (event,) = events
 
     assert event["message"] == "hi"
-    assert event["transaction"] == "hello_class"
-
-
-@pytest.mark.parametrize("endpoint", ["/sync/thread_ids", "/async/thread_ids"])
-@pytest.mark.asyncio
-async def test_active_thread_id(
-    sentry_init, capture_envelopes, teardown_profiling, endpoint
-):
-    with mock.patch(
-        "sentry_sdk.profiler.transaction_profiler.PROFILE_MINIMUM_SAMPLES", 0
-    ):
-        sentry_init(
-            traces_sample_rate=1.0,
-            profiles_sample_rate=1.0,
-        )
-        app = quart_app_factory()
-
-        envelopes = capture_envelopes()
-
-        async with app.test_client() as client:
-            response = await client.get(endpoint)
-            assert response.status_code == 200
-
-        data = json.loads(await response.get_data(as_text=True))
-
-        envelopes = [envelope for envelope in envelopes]
-        assert len(envelopes) == 1
-
-        profiles = [item for item in envelopes[0].items if item.type == "profile"]
-        assert len(profiles) == 1, envelopes[0].items
-
-        for item in profiles:
-            transactions = item.payload.json["transactions"]
-            assert len(transactions) == 1
-            assert str(data["active"]) == transactions[0]["active_thread_id"]
-
-        transactions = [
-            item for item in envelopes[0].items if item.type == "transaction"
-        ]
-        assert len(transactions) == 1
-
-        for item in transactions:
-            transaction = item.payload.json
-            trace_context = transaction["contexts"]["trace"]
-            assert str(data["active"]) == trace_context["data"]["thread.id"]
+    assert event["transaction"] == "/hello-class/"
 
 
 @pytest.mark.asyncio
-async def test_span_origin(sentry_init, capture_events):
+async def test_span_origin(sentry_init, capture_items):
     sentry_init(
         integrations=[quart_sentry.QuartIntegration()],
         traces_sample_rate=1.0,
     )
     app = quart_app_factory()
-    events = capture_events()
+    items = capture_items("span")
 
     client = app.test_client()
     await client.get("/message")
 
-    (_, event) = events
+    sentry_sdk.flush()
 
-    assert event["contexts"]["trace"]["origin"] == "auto.http.quart"
+    (span,) = [item.payload for item in items]
+
+    assert span["attributes"]["sentry.origin"] == "auto.http.quart"
+
+
+@pytest.mark.asyncio
+async def test_basic(sentry_init, capture_items):
+    sentry_init(
+        integrations=[quart_sentry.QuartIntegration()],
+        traces_sample_rate=1.0,
+    )
+    items = capture_items("span")
+
+    app = quart_app_factory()
+    client = app.test_client()
+    response = await client.get("/message")
+    assert response.status_code == 200
+
+    sentry_sdk.flush()
+
+    spans = [item.payload for item in items]
+    assert len(spans) == 1
+
+    segment = spans[0]
+    assert segment["is_segment"] is True
+    assert "parent_span_id" not in segment
+    assert segment["status"] == "ok"
+    assert segment["attributes"]["sentry.op"] == "http.server"
+    assert segment["attributes"]["sentry.origin"] == "auto.http.quart"
+    assert segment["attributes"]["http.request.method"] == "GET"
+    assert segment["name"] == "/message"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "url,expected_name,expected_source",
+    [
+        ("/message", "/message", "route"),
+        ("/message/123456", "/message/<message_id>", "route"),
+    ],
+)
+async def test_segment_name_and_source(
+    sentry_init,
+    capture_items,
+    url,
+    expected_name,
+    expected_source,
+):
+    sentry_init(
+        integrations=[quart_sentry.QuartIntegration()],
+        traces_sample_rate=1.0,
+    )
+    items = capture_items("span")
+
+    app = quart_app_factory()
+    client = app.test_client()
+    response = await client.get(url)
+    assert response.status_code == 200
+
+    sentry_sdk.flush()
+
+    spans = [item.payload for item in items]
+    assert len(spans) == 1
+
+    segment = spans[0]
+    assert segment["is_segment"] is True
+    assert segment["name"] == expected_name
+    assert segment["attributes"]["sentry.segment.name.source"] == expected_source
+
+
+@pytest.mark.asyncio
+async def test_with_error(sentry_init, capture_items):
+    sentry_init(
+        integrations=[quart_sentry.QuartIntegration()],
+        traces_sample_rate=1.0,
+    )
+    items = capture_items("event", "span")
+
+    app = quart_app_factory()
+
+    @app.route("/error")
+    async def error():
+        1 / 0
+
+    client = app.test_client()
+    try:
+        await client.get("/error")
+    except ZeroDivisionError:
+        pass
+
+    sentry_sdk.flush()
+
+    events = [item.payload for item in items if item.type == "event"]
+    spans = [item.payload for item in items if item.type == "span"]
+
+    assert len(events) == 1
+    assert len(spans) == 1
+
+    error_event = events[0]
+    segment = spans[0]
+
+    assert segment["trace_id"] == error_event["contexts"]["trace"]["trace_id"]
+    assert segment["is_segment"] is True
+    assert segment["status"] == "error"
+
+    assert "parent_span_id" not in segment
+
+    assert error_event["contexts"]["trace"]["span_id"] == segment["span_id"]
+    assert error_event["exception"]["values"][0]["mechanism"]["type"] == "quart"
+    assert error_event["exception"]["values"][0]["mechanism"]["handled"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("data_collection, expect_user_info", QUART_USER_INFO_CASES)
+async def test_request_attributes(
+    sentry_init, capture_items, data_collection, expect_user_info
+):
+    sentry_init(
+        integrations=[quart_sentry.QuartIntegration()],
+        traces_sample_rate=1.0,
+        data_collection=data_collection,
+    )
+    items = capture_items("span")
+
+    app = quart_app_factory()
+    client = app.test_client()
+    response = await client.get("/message?foo=bar&baz=qux")
+    assert response.status_code == 200
+
+    sentry_sdk.flush()
+
+    spans = [item.payload for item in items]
+    assert len(spans) == 1
+
+    segment = spans[0]
+    assert segment["attributes"]["http.request.method"] == "GET"
+    assert "http.request.header.host" in segment["attributes"]
+
+    assert (
+        segment["attributes"]["url.full"] == "http://localhost/message?foo=bar&baz=qux"
+    )
+    assert segment["attributes"]["url.path"] == "/message"
+    assert segment["attributes"]["url.query"] == "foo=bar&baz=qux"
+
+    if expect_user_info:
+        assert "client.address" in segment["attributes"]
+        assert "user.ip_address" in segment["attributes"]
+    else:
+        assert "client.address" not in segment["attributes"]
+        assert "user.ip_address" not in segment["attributes"]
+
+
+@pytest.mark.parametrize(
+    "data_collection,expected",
+    [
+        pytest.param(
+            {},
+            {
+                "authorization": ["[Filtered]"],
+                "custom": ["passthrough"],
+                "cookie": ["[Filtered]"],
+            },
+            id="data_collection_default_redacts_auth_header",
+        ),
+        pytest.param(
+            {"http_headers": {"request": {"mode": "off"}}},
+            None,
+            id="data_collection_off_does_not_add_headers",
+        ),
+        pytest.param(
+            {"http_headers": {"request": {"mode": "allowlist"}}},
+            {
+                "authorization": ["[Filtered]"],
+                "custom": ["[Filtered]"],
+                "cookie": ["[Filtered]"],
+            },
+            id="data_collection_allow_list_redacts_terms_that_do_not_appear",
+        ),
+        pytest.param(
+            {
+                "http_headers": {
+                    "request": {"mode": "allowlist", "terms": ["Authorization"]}
+                }
+            },
+            {
+                "authorization": ["[Filtered]"],
+                "custom": ["[Filtered]"],
+                "cookie": ["[Filtered]"],
+            },
+            id="data_collection_allow_list_redacts_sensitive_terms_even_when_provided_by_user",
+        ),
+        pytest.param(
+            {"http_headers": {"request": {"mode": "allowlist", "terms": ["custom"]}}},
+            {
+                "authorization": ["[Filtered]"],
+                "custom": ["passthrough"],
+                "cookie": ["[Filtered]"],
+            },
+            id="data_collection_allow_list_does_not_redact_provided_term",
+        ),
+        pytest.param(
+            {"http_headers": {"request": {"mode": "denylist", "terms": ["custom"]}}},
+            {
+                "authorization": ["[Filtered]"],
+                "custom": ["[Filtered]"],
+                "cookie": ["[Filtered]"],
+            },
+            id="data_collection_deny_list_redacts_sensitive_terms_when_provided_by_user",
+        ),
+        pytest.param(
+            {"http_headers": {"request": {"mode": "allowlist", "terms": ["cookie"]}}},
+            {
+                "authorization": ["[Filtered]"],
+                "custom": ["[Filtered]"],
+                "cookie": ["[Filtered]"],
+            },
+            id="data_collection_cookie_is_always_redacted_even_when_allow_listed",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_sensitive_header_scrubbing(
+    sentry_init, capture_items, data_collection, expected
+):
+    sentry_init(
+        integrations=[quart_sentry.QuartIntegration()],
+        traces_sample_rate=1.0,
+        data_collection=data_collection,
+    )
+    items = capture_items("span")
+
+    app = quart_app_factory()
+    client = app.test_client()
+    response = await client.get(
+        "/message",
+        headers={
+            "Authorization": "Bearer secret-token",
+            "X-Custom-Header": "passthrough",
+            "Cookie": "sessionid=secret",
+        },
+    )
+    assert response.status_code == 200
+
+    sentry_sdk.flush()
+
+    spans = [item.payload for item in items]
+    assert len(spans) == 1
+
+    segment = spans[0]
+    if expected is None:
+        assert "http.request.header.authorization" not in segment["attributes"]
+        assert "http.request.header.cookie" not in segment["attributes"]
+    else:
+        assert (
+            segment["attributes"]["http.request.header.authorization"]
+            == expected["authorization"]
+        )
+        assert (
+            segment["attributes"]["http.request.header.x-custom-header"]
+            == expected["custom"]
+        )
+        assert segment["attributes"]["http.request.header.cookie"] == expected["cookie"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("data_collection, expect_user_info", QUART_USER_INFO_CASES)
+@pytest.mark.parametrize("user_id", [None, "42"])
+async def test_quart_auth_user_id(
+    data_collection,
+    expect_user_info,
+    sentry_init,
+    user_id,
+    capture_items,
+):
+    from quart_auth import AuthUser, login_user
+
+    sentry_init(
+        integrations=[quart_sentry.QuartIntegration()],
+        traces_sample_rate=1.0,
+        data_collection=data_collection,
+    )
+    items = capture_items("span")
+
+    app = quart_app_factory()
+
+    @app.route("/login")
+    async def login():
+        if user_id is not None:
+            login_user(AuthUser(user_id))
+        return "ok"
+
+    client = app.test_client()
+    assert (await client.get("/login")).status_code == 200
+    assert (await client.get("/message")).status_code == 200
+
+    sentry_sdk.flush()
+
+    spans = [item.payload for item in items]
+    assert len(spans) == 2
+
+    segment = next(s for s in spans if s["name"] == "/message")
+    if expect_user_info and user_id is not None:
+        assert segment["attributes"]["user.id"] == user_id
+    else:
+        assert "user.id" not in segment.get("attributes", {})
+
+
+_QUERY_PARAM_DATA_COLLECTION_CASES = [
+    pytest.param(
+        {},
+        "toy=tennisball&color=red&auth=%5BFiltered%5D",
+        id="data_collection_denylist_default",
+    ),
+    pytest.param(
+        {"url_query_params": {"mode": "denylist", "terms": ["toy"]}},
+        "toy=%5BFiltered%5D&color=red&auth=%5BFiltered%5D",
+        id="data_collection_denylist_custom_terms",
+    ),
+    pytest.param(
+        {"url_query_params": {"mode": "allowlist", "terms": ["toy"]}},
+        "toy=tennisball&color=%5BFiltered%5D&auth=%5BFiltered%5D",
+        id="data_collection_allowlist",
+    ),
+    pytest.param(
+        {"url_query_params": {"mode": "allowlist", "terms": ["auth"]}},
+        "toy=%5BFiltered%5D&color=%5BFiltered%5D&auth=%5BFiltered%5D",
+        id="data_collection_allowlist_sensitive_term",
+    ),
+    pytest.param(
+        {"url_query_params": {"mode": "off"}},
+        None,
+        id="data_collection_off",
+    ),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "data_collection, expected_query", _QUERY_PARAM_DATA_COLLECTION_CASES
+)
+async def test_url_query(sentry_init, capture_items, data_collection, expected_query):
+    sentry_init(
+        integrations=[quart_sentry.QuartIntegration()],
+        traces_sample_rate=1.0,
+        data_collection=data_collection,
+    )
+    items = capture_items("span")
+
+    app = quart_app_factory()
+    client = app.test_client()
+    response = await client.get("/message?toy=tennisball&color=red&auth=secret")
+    assert response.status_code == 200
+
+    sentry_sdk.flush()
+
+    spans = [item.payload for item in items]
+    assert len(spans) == 1
+
+    segment = spans[0]
+
+    if expected_query is None:
+        assert "url.query" not in segment["attributes"]
+        # When the filtered query string is empty, url.full carries the
+        # base URL only (no query).
+        assert segment["attributes"]["url.full"] == "http://localhost/message"
+    else:
+        assert segment["attributes"]["url.query"] == expected_query
+        assert segment["attributes"]["url.full"] == (
+            f"http://localhost/message?{expected_query}"
+        )
+
+
+@pytest.mark.asyncio
+async def test_url_query_multi_and_blank_values(sentry_init, capture_items):
+    sentry_init(
+        integrations=[quart_sentry.QuartIntegration()],
+        traces_sample_rate=1.0,
+    )
+    items = capture_items("span")
+
+    app = quart_app_factory()
+    client = app.test_client()
+    response = await client.get("/message?foo=1&foo=2&empty=")
+    assert response.status_code == 200
+
+    sentry_sdk.flush()
+
+    spans = [item.payload for item in items]
+    assert len(spans) == 1
+
+    segment = spans[0]
+    query = segment["attributes"]["url.query"]
+    # Repeated keys are preserved and blank values are kept.
+    assert "foo=1" in query
+    assert "foo=2" in query
+    assert "empty=" in query
+    # url.full carries the same filtered query string.
+    assert segment["attributes"]["url.full"] == f"http://localhost/message?{query}"

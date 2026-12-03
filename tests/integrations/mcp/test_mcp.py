@@ -11,45 +11,99 @@ This test suite covers:
 - Span data validation
 - Origin tracking
 
-The tests mock the MCP server components and request context to verify
-that the integration properly instruments MCP handlers with Sentry spans.
+The tests drive real MCP servers over the stdio, StreamableHTTP, and SSE
+transports to verify that the integration properly instruments MCP handlers
+with Sentry spans.
 """
 
-import anyio
 import asyncio
-
-import pytest
 import json
 from unittest import mock
+
+import anyio
+import pytest
+
+from sentry_sdk.utils import package_version
 
 try:
     from unittest.mock import AsyncMock
 except ImportError:
 
-    class AsyncMock(mock.MagicMock):
+    class AsyncMock(mock.MagicMock):  # type: ignore[no-redef]
         async def __call__(self, *args, **kwargs):
             return super(AsyncMock, self).__call__(*args, **kwargs)
 
 
 from mcp.server.lowlevel import Server
-from mcp.server.lowlevel.server import request_ctx
-from mcp.types import GetPromptResult, PromptMessage, TextContent
-from mcp.server.lowlevel.helper_types import ReadResourceContents
+
+MCP_PACKAGE_VERSION = package_version("mcp")
 
 try:
-    from mcp.server.lowlevel.server import request_ctx
+    from mcp.server.lowlevel.server import (  # type: ignore[attr-defined]
+        request_ctx,
+    )
 except ImportError:
     request_ctx = None
 
-from sentry_sdk import start_transaction
-from sentry_sdk.consts import SPANDATA, OP
-from sentry_sdk.integrations.mcp import MCPIntegration
-
 from mcp.server.sse import SseServerTransport
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
-from starlette.routing import Mount, Route
+from mcp_types import (
+    CallToolRequestParams,
+    CallToolResult,
+    GetPromptRequestParams,
+    GetPromptResult,
+    PromptMessage,
+    ReadResourceRequestParams,
+    ReadResourceResult,
+    TextContent,
+    TextResourceContents,
+)
 from starlette.applications import Starlette
 from starlette.responses import Response
+from starlette.routing import Mount, Route
+from starlette.testclient import TestClient
+
+import sentry_sdk
+from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.integrations.mcp import MCPIntegration
+
+
+def _get_response(session_message):
+    """Extract the JSON-RPC response from a SessionMessage (v1 or v2)."""
+    msg = session_message.message
+    if hasattr(msg, "root"):
+        return msg.root
+    return msg
+
+
+def _find_mcp_span(items, method_name=None):
+    """Return the first captured MCP span item payload matching method_name."""
+    for item in items:
+        if item.type != "span":
+            continue
+        attrs = item.payload.get("attributes", {})
+        if attrs.get("sentry.op") != OP.MCP_SERVER:
+            continue
+        if (
+            method_name is not None
+            and attrs.get(SPANDATA.MCP_METHOD_NAME) != method_name
+        ):
+            continue
+        return item.payload
+    return None
+
+
+def _streamable_http_app(server, *, stateless=False):
+    """Mount a server on the StreamableHTTP transport, stateful or stateless."""
+    session_manager = StreamableHTTPSessionManager(
+        app=server,
+        json_response=True,
+        stateless=stateless,
+    )
+    return Starlette(
+        routes=[Mount("/mcp", app=session_manager.handle_request)],
+        lifespan=lambda app: session_manager.run(),
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -78,115 +132,288 @@ class MockTextContent:
         self.text = text
 
 
-def test_integration_patches_server(sentry_init):
-    """Test that MCPIntegration patches the Server class"""
-    # Get original methods before integration
-    original_call_tool = Server.call_tool
-    original_get_prompt = Server.get_prompt
-    original_read_resource = Server.read_resource
+@pytest.mark.asyncio
+async def test_tool_handler_constructor_registration(sentry_init, capture_items, stdio):
+    """v2 handlers registered via the Server(...) constructor are instrumented.
+
+    This is the dominant v2 registration path (used by lowlevel examples and by
+    the in-tree MCPServer), distinct from add_request_handler.
+    """
+    sentry_init(
+        integrations=[MCPIntegration()],
+        traces_sample_rate=1.0,
+    )
+
+    async def test_tool(ctx, params):
+        return CallToolResult(
+            content=[
+                TextContent(
+                    type="text",
+                    text=json.dumps({"result": "success"}),
+                )
+            ],
+            structured_content={"result": "success"},
+        )
+
+    server = Server("test-server", on_call_tool=test_tool)
+    items = capture_items("span")
+    await stdio(
+        server,
+        method="tools/call",
+        params={"name": "calculate", "arguments": {"x": 10}},
+        request_id="req-ctor",
+    )
+    sentry_sdk.flush()
+    span = _find_mcp_span(items, method_name="tools/call")
+    assert span is not None
+    data = span["attributes"]
+
+    assert data[SPANDATA.GEN_AI_TOOL_NAME] == "calculate"
+    assert data[SPANDATA.MCP_METHOD_NAME] == "tools/call"
+    assert data[SPANDATA.MCP_REQUEST_ID] == "req-ctor"
+
+
+@pytest.mark.asyncio
+async def test_mcpserver_high_level_tool_instrumented(
+    sentry_init, capture_items, stdio
+):
+    """The in-tree high-level MCPServer wires its handlers through the lowlevel
+    Server(...) constructor, so its tool calls are instrumented too."""
+    from mcp.server import MCPServer
 
     sentry_init(
         integrations=[MCPIntegration()],
         traces_sample_rate=1.0,
     )
 
-    # After initialization, the methods should be patched
-    assert Server.call_tool is not original_call_tool
-    assert Server.get_prompt is not original_get_prompt
-    assert Server.read_resource is not original_read_resource
+    mcp_server = MCPServer("test-server")
+
+    @mcp_server.tool()
+    def add(a: int, b: int) -> int:
+        return a + b
+
+    items = capture_items("span")
+    await stdio(
+        mcp_server._lowlevel_server,
+        method="tools/call",
+        params={"name": "add", "arguments": {"a": 2, "b": 3}},
+        request_id="req-mcpserver",
+    )
+
+    sentry_sdk.flush()
+    span = _find_mcp_span(items, method_name="tools/call")
+    assert span is not None
+    assert span["attributes"]["sentry.op"] == OP.MCP_SERVER
+    assert span["name"] == "tools/call add"
+    assert span["attributes"][SPANDATA.MCP_METHOD_NAME] == "tools/call"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "send_default_pii, include_prompts",
-    [(True, True), (True, False), (False, True), (False, False)],
-)
+async def test_wrapping_handler_is_idempotent(sentry_init, capture_items, stdio):
+    """Re-registering an already-wrapped handler via add_request_handler must
+    not double-wrap — invoking it should produce exactly one MCP span."""
+    sentry_init(
+        integrations=[MCPIntegration()],
+        traces_sample_rate=1.0,
+    )
+
+    async def test_tool(ctx, params):
+        return CallToolResult(
+            content=[TextContent(type="text", text="ok")],
+            structured_content={"result": "ok"},
+        )
+
+    server = Server("test-server", on_call_tool=test_tool)
+    entry = server.get_request_handler("tools/call")
+    server.add_request_handler("tools/call", CallToolRequestParams, entry.handler)
+    items = capture_items("span")
+    await stdio(
+        server,
+        method="tools/call",
+        params={"name": "add", "arguments": {}},
+        request_id="req-idempotent",
+    )
+    sentry_sdk.flush()
+    mcp_spans = [
+        item.payload
+        for item in items
+        if item.type == "span"
+        and item.payload.get("attributes", {}).get("sentry.op") == OP.MCP_SERVER
+    ]
+
+    assert len(mcp_spans) == 1
+
+
+@pytest.mark.asyncio
 async def test_tool_handler_stdio(
-    sentry_init, capture_events, send_default_pii, include_prompts, stdio
+    sentry_init,
+    capture_items,
+    stdio,
 ):
     """Test that synchronous tool handlers create proper spans"""
     sentry_init(
-        integrations=[MCPIntegration(include_prompts=include_prompts)],
+        integrations=[MCPIntegration()],
         traces_sample_rate=1.0,
-        send_default_pii=send_default_pii,
+        data_collection={
+            "mcp": {
+                "inputs": True,
+                "outputs": True,
+            }
+        },
     )
-    events = capture_events()
 
     server = Server("test-server")
 
-    @server.call_tool()
-    async def test_tool(tool_name, arguments):
-        return {"result": "success", "value": 42}
-
-    with start_transaction(name="mcp tx"):
-        result = await stdio(
-            server,
-            method="tools/call",
-            params={
-                "name": "calculate",
-                "arguments": {"x": 10, "y": 5},
-            },
-            request_id="req-123",
+    async def test_tool(ctx, params):
+        return CallToolResult(
+            content=[
+                TextContent(
+                    type="text",
+                    text=json.dumps({"result": "success", "value": 42}),
+                )
+            ],
+            structured_content={"result": "success", "value": 42},
         )
 
-    assert result.message.root.result["content"][0]["text"] == json.dumps(
-        {"result": "success", "value": 42},
-        indent=2,
+    server.add_request_handler("tools/call", CallToolRequestParams, test_tool)
+
+    items = capture_items("span")
+    result = await stdio(
+        server,
+        method="tools/call",
+        params={
+            "name": "calculate",
+            "arguments": {"x": 10, "y": 5},
+        },
+        request_id="req-123",
     )
+    sentry_sdk.flush()
 
-    (tx,) = events
-    assert tx["type"] == "transaction"
-    assert len(tx["spans"]) == 1
+    assert _get_response(result).result["structuredContent"] == {
+        "result": "success",
+        "value": 42,
+    }
 
-    span = tx["spans"][0]
-    assert span["op"] == OP.MCP_SERVER
-    assert span["description"] == "tools/call calculate"
-    assert span["origin"] == "auto.ai.mcp"
+    span = _find_mcp_span(items, method_name="tools/call")
+    assert span is not None
+    assert span["name"] == "tools/call calculate"
+    data = span["attributes"]
+    assert data["sentry.op"] == OP.MCP_SERVER
+    assert data["sentry.origin"] == "auto.ai.mcp"
 
     # Check span data
-    assert span["data"][SPANDATA.MCP_TOOL_NAME] == "calculate"
-    assert span["data"][SPANDATA.MCP_METHOD_NAME] == "tools/call"
-    assert span["data"][SPANDATA.MCP_TRANSPORT] == "stdio"
-    assert span["data"][SPANDATA.MCP_REQUEST_ID] == "req-123"
-    assert span["data"]["mcp.request.argument.x"] == "10"
-    assert span["data"]["mcp.request.argument.y"] == "5"
+    assert data[SPANDATA.GEN_AI_TOOL_NAME] == "calculate"
+    assert data[SPANDATA.MCP_METHOD_NAME] == "tools/call"
+    assert data[SPANDATA.MCP_TRANSPORT] == "stdio"
+    assert data[SPANDATA.NETWORK_TRANSPORT] == "pipe"
+    assert data[SPANDATA.MCP_REQUEST_ID] == "req-123"
+    assert SPANDATA.MCP_SESSION_ID not in data
+    assert data["mcp.request.argument.x"] == "10"
+    assert data["mcp.request.argument.y"] == "5"
 
-    # Check PII-sensitive data is only present when both flags are True
-    if send_default_pii and include_prompts:
-        assert span["data"][SPANDATA.MCP_TOOL_RESULT_CONTENT] == json.dumps(
-            {
-                "result": "success",
-                "value": 42,
-            }
-        )
-        assert span["data"][SPANDATA.MCP_TOOL_RESULT_CONTENT_COUNT] == 2
-    else:
-        assert SPANDATA.MCP_TOOL_RESULT_CONTENT not in span["data"]
-        assert SPANDATA.MCP_TOOL_RESULT_CONTENT_COUNT not in span["data"]
+    assert data[SPANDATA.GEN_AI_TOOL_CALL_RESULT] == json.dumps(
+        {
+            "result": "success",
+            "value": 42,
+        }
+    )
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "send_default_pii, include_prompts",
-    [(True, True), (True, False), (False, True), (False, False)],
-)
-async def test_tool_handler_streamable_http(
+async def test_tool_handler_stdio_no_sensitive_data(
     sentry_init,
-    capture_events,
-    send_default_pii,
-    include_prompts,
-    json_rpc,
-    select_transactions_with_mcp_spans,
+    capture_items,
+    stdio,
 ):
-    """Test that async tool handlers create proper spans"""
+    """Test that synchronous tool handlers create proper spans"""
     sentry_init(
-        integrations=[MCPIntegration(include_prompts=include_prompts)],
+        integrations=[MCPIntegration()],
         traces_sample_rate=1.0,
-        send_default_pii=send_default_pii,
+        data_collection={
+            "mcp": {
+                "inputs": False,
+                "outputs": False,
+            }
+        },
     )
-    events = capture_events()
 
     server = Server("test-server")
+
+    async def test_tool(ctx, params):
+        return CallToolResult(
+            content=[
+                TextContent(
+                    type="text",
+                    text=json.dumps({"result": "success", "value": 42}),
+                )
+            ],
+            structured_content={"result": "success", "value": 42},
+        )
+
+    server.add_request_handler("tools/call", CallToolRequestParams, test_tool)
+
+    items = capture_items("span")
+    result = await stdio(
+        server,
+        method="tools/call",
+        params={
+            "name": "calculate",
+            "arguments": {"x": 10, "y": 5},
+        },
+        request_id="req-123",
+    )
+    sentry_sdk.flush()
+
+    assert _get_response(result).result["structuredContent"] == {
+        "result": "success",
+        "value": 42,
+    }
+
+    span = _find_mcp_span(items, method_name="tools/call")
+    assert span is not None
+    assert span["name"] == "tools/call calculate"
+    data = span["attributes"]
+    assert data["sentry.op"] == OP.MCP_SERVER
+    assert data["sentry.origin"] == "auto.ai.mcp"
+
+    # Check span data
+    assert data[SPANDATA.GEN_AI_TOOL_NAME] == "calculate"
+    assert data[SPANDATA.MCP_METHOD_NAME] == "tools/call"
+    assert data[SPANDATA.MCP_TRANSPORT] == "stdio"
+    assert data[SPANDATA.NETWORK_TRANSPORT] == "pipe"
+    assert data[SPANDATA.MCP_REQUEST_ID] == "req-123"
+    assert SPANDATA.MCP_SESSION_ID not in data
+
+    assert SPANDATA.GEN_AI_TOOL_CALL_RESULT not in data
+
+
+@pytest.mark.asyncio
+async def test_tool_handler_streamable_http(sentry_init, capture_items, json_rpc):
+    """Test that async tool handlers create proper spans"""
+    sentry_init(
+        integrations=[MCPIntegration()],
+        traces_sample_rate=1.0,
+        data_collection={
+            "mcp": {
+                "inputs": True,
+                "outputs": True,
+            }
+        },
+    )
+
+    server = Server("test-server")
+
+    async def test_tool_async(ctx, params):
+        return CallToolResult(
+            content=[
+                TextContent(
+                    type="text",
+                    text=json.dumps({"status": "completed"}),
+                )
+            ]
+        )
+
+    server.add_request_handler("tools/call", CallToolRequestParams, test_tool_async)
 
     session_manager = StreamableHTTPSessionManager(
         app=server,
@@ -199,16 +426,7 @@ async def test_tool_handler_streamable_http(
         ],
         lifespan=lambda app: session_manager.run(),
     )
-
-    @server.call_tool()
-    async def test_tool_async(tool_name, arguments):
-        return [
-            TextContent(
-                type="text",
-                text=json.dumps({"status": "completed"}),
-            )
-        ]
-
+    items = capture_items("span")
     session_id, result = json_rpc(
         app,
         method="tools/call",
@@ -220,192 +438,59 @@ async def test_tool_handler_streamable_http(
         },
         request_id="req-456",
     )
+    sentry_sdk.flush()
+
     assert result.json()["result"]["content"][0]["text"] == json.dumps(
         {"status": "completed"}
     )
-
-    transactions = select_transactions_with_mcp_spans(events, method_name="tools/call")
-    assert len(transactions) == 1
-    tx = transactions[0]
-    assert tx["type"] == "transaction"
-    assert len(tx["spans"]) == 1
-    span = tx["spans"][0]
-
-    assert span["op"] == OP.MCP_SERVER
-    assert span["description"] == "tools/call process"
-    assert span["origin"] == "auto.ai.mcp"
+    span = _find_mcp_span(items, method_name="tools/call")
+    assert span is not None
+    assert span["name"] == "tools/call process"
+    data = span["attributes"]
+    assert data["sentry.op"] == OP.MCP_SERVER
+    assert data["sentry.origin"] == "auto.ai.mcp"
 
     # Check span data
-    assert span["data"][SPANDATA.MCP_TOOL_NAME] == "process"
-    assert span["data"][SPANDATA.MCP_METHOD_NAME] == "tools/call"
-    assert span["data"][SPANDATA.MCP_TRANSPORT] == "http"
-    assert span["data"][SPANDATA.MCP_REQUEST_ID] == "req-456"
-    assert span["data"][SPANDATA.MCP_SESSION_ID] == session_id
-    assert span["data"]["mcp.request.argument.data"] == '"test"'
+    assert data[SPANDATA.GEN_AI_TOOL_NAME] == "process"
+    assert data[SPANDATA.MCP_METHOD_NAME] == "tools/call"
+    assert data[SPANDATA.MCP_TRANSPORT] == "http"
+    assert data[SPANDATA.NETWORK_TRANSPORT] == "tcp"
+    assert data[SPANDATA.MCP_REQUEST_ID] == "req-456"
+    assert data[SPANDATA.MCP_SESSION_ID] == session_id
+    assert data["mcp.request.argument.data"] == "test"
 
-    # Check PII-sensitive data
-    if send_default_pii and include_prompts:
-        # TODO: Investigate why tool result is double-serialized.
-        assert span["data"][SPANDATA.MCP_TOOL_RESULT_CONTENT] == json.dumps(
-            json.dumps(
-                {"status": "completed"},
-            )
-        )
-    else:
-        assert SPANDATA.MCP_TOOL_RESULT_CONTENT not in span["data"]
+    assert data[SPANDATA.GEN_AI_TOOL_CALL_RESULT] == json.dumps({"status": "completed"})
 
 
 @pytest.mark.asyncio
-async def test_tool_handler_with_error(sentry_init, capture_events, stdio):
-    """Test that tool handler errors are captured properly"""
+async def test_tool_handler_streamable_http_no_sensitive_data(
+    sentry_init, capture_items, json_rpc
+):
+    """Test that async tool handlers create proper spans"""
     sentry_init(
         integrations=[MCPIntegration()],
         traces_sample_rate=1.0,
+        data_collection={
+            "mcp": {
+                "inputs": False,
+                "outputs": False,
+            }
+        },
     )
-    events = capture_events()
 
     server = Server("test-server")
 
-    @server.call_tool()
-    def failing_tool(tool_name, arguments):
-        raise ValueError("Tool execution failed")
-
-    with start_transaction(name="mcp tx"):
-        result = await stdio(
-            server,
-            method="tools/call",
-            params={
-                "name": "bad_tool",
-                "arguments": {},
-            },
-            request_id="req-error",
+    async def test_tool_async(ctx, params):
+        return CallToolResult(
+            content=[
+                TextContent(
+                    type="text",
+                    text=json.dumps({"status": "completed"}),
+                )
+            ]
         )
 
-        assert (
-            result.message.root.result["content"][0]["text"] == "Tool execution failed"
-        )
-
-    # Should have error event and transaction
-    assert len(events) == 2
-    error_event, tx = events
-
-    # Check error event
-    assert error_event["level"] == "error"
-    assert error_event["exception"]["values"][0]["type"] == "ValueError"
-    assert error_event["exception"]["values"][0]["value"] == "Tool execution failed"
-
-    # Check transaction and span
-    assert tx["type"] == "transaction"
-    assert len(tx["spans"]) == 1
-    span = tx["spans"][0]
-
-    # Error flag should be set for tools
-    assert span["data"][SPANDATA.MCP_TOOL_RESULT_IS_ERROR] is True
-    assert span["status"] == "internal_error"
-    assert span["tags"]["status"] == "internal_error"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "send_default_pii, include_prompts",
-    [(True, True), (True, False), (False, True), (False, False)],
-)
-async def test_prompt_handler_stdio(
-    sentry_init, capture_events, send_default_pii, include_prompts, stdio
-):
-    """Test that synchronous prompt handlers create proper spans"""
-    sentry_init(
-        integrations=[MCPIntegration(include_prompts=include_prompts)],
-        traces_sample_rate=1.0,
-        send_default_pii=send_default_pii,
-    )
-    events = capture_events()
-
-    server = Server("test-server")
-
-    @server.get_prompt()
-    async def test_prompt(name, arguments):
-        return GetPromptResult(
-            description="A helpful test prompt",
-            messages=[
-                PromptMessage(
-                    role="user",
-                    content=TextContent(type="text", text="Tell me about Python"),
-                ),
-            ],
-        )
-
-    with start_transaction(name="mcp tx"):
-        result = await stdio(
-            server,
-            method="prompts/get",
-            params={
-                "name": "code_help",
-                "arguments": {"language": "python"},
-            },
-            request_id="req-prompt",
-        )
-
-    assert result.message.root.result["messages"][0]["role"] == "user"
-    assert (
-        result.message.root.result["messages"][0]["content"]["text"]
-        == "Tell me about Python"
-    )
-
-    (tx,) = events
-    assert tx["type"] == "transaction"
-    assert len(tx["spans"]) == 1
-
-    span = tx["spans"][0]
-    assert span["op"] == OP.MCP_SERVER
-    assert span["description"] == "prompts/get code_help"
-    assert span["origin"] == "auto.ai.mcp"
-
-    # Check span data
-    assert span["data"][SPANDATA.MCP_PROMPT_NAME] == "code_help"
-    assert span["data"][SPANDATA.MCP_METHOD_NAME] == "prompts/get"
-    assert span["data"][SPANDATA.MCP_TRANSPORT] == "stdio"
-    assert span["data"][SPANDATA.MCP_REQUEST_ID] == "req-prompt"
-    assert span["data"]["mcp.request.argument.name"] == '"code_help"'
-    assert span["data"]["mcp.request.argument.language"] == '"python"'
-
-    # Message count is always captured
-    assert span["data"][SPANDATA.MCP_PROMPT_RESULT_MESSAGE_COUNT] == 1
-
-    # For single message prompts, role and content should be captured only with PII
-    if send_default_pii and include_prompts:
-        assert span["data"][SPANDATA.MCP_PROMPT_RESULT_MESSAGE_ROLE] == "user"
-        assert (
-            span["data"][SPANDATA.MCP_PROMPT_RESULT_MESSAGE_CONTENT]
-            == "Tell me about Python"
-        )
-    else:
-        assert SPANDATA.MCP_PROMPT_RESULT_MESSAGE_ROLE not in span["data"]
-        assert SPANDATA.MCP_PROMPT_RESULT_MESSAGE_CONTENT not in span["data"]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "send_default_pii, include_prompts",
-    [(True, True), (True, False), (False, True), (False, False)],
-)
-async def test_prompt_handler_streamable_http(
-    sentry_init,
-    capture_events,
-    send_default_pii,
-    include_prompts,
-    json_rpc,
-    select_transactions_with_mcp_spans,
-):
-    """Test that async prompt handlers create proper spans"""
-    sentry_init(
-        integrations=[MCPIntegration(include_prompts=include_prompts)],
-        traces_sample_rate=1.0,
-        send_default_pii=send_default_pii,
-    )
-    events = capture_events()
-
-    server = Server("test-server")
+    server.add_request_handler("tools/call", CallToolRequestParams, test_tool_async)
 
     session_manager = StreamableHTTPSessionManager(
         app=server,
@@ -418,24 +503,330 @@ async def test_prompt_handler_streamable_http(
         ],
         lifespan=lambda app: session_manager.run(),
     )
+    items = capture_items("span")
+    session_id, result = json_rpc(
+        app,
+        method="tools/call",
+        params={
+            "name": "process",
+            "arguments": {
+                "data": "test",
+            },
+        },
+        request_id="req-456",
+    )
+    sentry_sdk.flush()
 
-    @server.get_prompt()
-    async def test_prompt_async(name, arguments):
-        return GetPromptResult(
-            description="A helpful test prompt",
-            messages=[
-                PromptMessage(
-                    role="user",
-                    content=TextContent(
-                        type="text", text="You are a helpful assistant"
-                    ),
-                ),
-                PromptMessage(
-                    role="user", content=TextContent(type="text", text="What is MCP?")
-                ),
-            ],
+    assert result.json()["result"]["content"][0]["text"] == json.dumps(
+        {"status": "completed"}
+    )
+    span = _find_mcp_span(items, method_name="tools/call")
+    assert span is not None
+    assert span["name"] == "tools/call process"
+    data = span["attributes"]
+    assert data["sentry.op"] == OP.MCP_SERVER
+    assert data["sentry.origin"] == "auto.ai.mcp"
+
+    # Check span data
+    assert data[SPANDATA.GEN_AI_TOOL_NAME] == "process"
+    assert data[SPANDATA.MCP_METHOD_NAME] == "tools/call"
+    assert data[SPANDATA.MCP_TRANSPORT] == "http"
+    assert data[SPANDATA.NETWORK_TRANSPORT] == "tcp"
+    assert data[SPANDATA.MCP_REQUEST_ID] == "req-456"
+    assert data[SPANDATA.MCP_SESSION_ID] == session_id
+
+    assert SPANDATA.GEN_AI_TOOL_CALL_RESULT not in data
+
+
+@pytest.mark.asyncio
+async def test_tool_handler_stateless_streamable_http(
+    sentry_init,
+    capture_items,
+):
+    """A stateless StreamableHTTP server is still reported as the http transport.
+
+    Such a server issues no session id, so the client sends no
+    `mcp-session-id` header. That says nothing about the transport.
+    """
+    sentry_init(
+        integrations=[MCPIntegration()],
+        traces_sample_rate=1.0,
+    )
+
+    server = Server("test-server")
+
+    async def test_tool_async(ctx, params):
+        return CallToolResult(content=[TextContent(type="text", text="ok")])
+
+    server.add_request_handler("tools/call", CallToolRequestParams, test_tool_async)
+
+    items = capture_items("span")
+
+    # A stateless server accepts each request on its own, so there is no
+    # handshake to replay and no session id to echo back.
+    with TestClient(_streamable_http_app(server, stateless=True)) as client:
+        response = client.post(
+            "/mcp/",
+            headers={
+                "Accept": "application/json, text/event-stream",
+                "Content-Type": "application/json",
+            },
+            json={
+                "jsonrpc": "2.0",
+                "method": "tools/call",
+                "params": {"name": "process", "arguments": {}},
+                "id": "req-789",
+            },
         )
 
+    assert "mcp-session-id" not in response.headers
+
+    sentry_sdk.flush()
+    span = _find_mcp_span(items, method_name="tools/call")
+    assert span is not None
+    data = span["attributes"]
+
+    assert data[SPANDATA.MCP_TRANSPORT] == "http"
+    assert data[SPANDATA.NETWORK_TRANSPORT] == "tcp"
+    assert data[SPANDATA.MCP_REQUEST_ID] == "req-789"
+    assert SPANDATA.MCP_SESSION_ID not in data
+
+
+@pytest.mark.asyncio
+async def test_tool_handler_with_error(sentry_init, capture_items, stdio):
+    """Test that tool handler errors are captured properly"""
+    sentry_init(
+        integrations=[MCPIntegration()],
+        traces_sample_rate=1.0,
+    )
+
+    server = Server("test-server")
+
+    async def failing_tool(ctx, params):
+        raise ValueError("Tool execution failed")
+
+    server.add_request_handler("tools/call", CallToolRequestParams, failing_tool)
+
+    items = capture_items("event", "span")
+    result = await stdio(
+        server,
+        method="tools/call",
+        params={
+            "name": "bad_tool",
+            "arguments": {},
+        },
+        request_id="req-error",
+    )
+    sentry_sdk.flush()
+
+    resp = _get_response(result)
+
+    assert "Tool execution failed" in resp.error.message
+
+    error_payload = next(item.payload for item in items if item.type == "event")
+    span = _find_mcp_span(items, method_name="tools/call")
+    assert span is not None
+
+    assert error_payload["level"] == "error"
+    assert error_payload["exception"]["values"][0]["type"] == "ValueError"
+    assert error_payload["exception"]["values"][0]["value"] == "Tool execution failed"
+    assert error_payload["exception"]["values"][0]["mechanism"]["type"] == "mcp"
+    assert not error_payload["exception"]["values"][0]["mechanism"]["handled"]
+
+    assert span["status"] == "error"
+
+
+@pytest.mark.asyncio
+async def test_prompt_handler_stdio(
+    sentry_init,
+    capture_items,
+    stdio,
+):
+    """Test that synchronous prompt handlers create proper spans"""
+    sentry_init(
+        integrations=[MCPIntegration()],
+        traces_sample_rate=1.0,
+        data_collection={
+            "mcp": {
+                "inputs": True,
+                "outputs": True,
+            }
+        },
+    )
+
+    server = Server("test-server")
+
+    prompt_result = GetPromptResult(
+        description="A helpful test prompt",
+        messages=[
+            PromptMessage(
+                role="user",
+                content=TextContent(type="text", text="Tell me about Python"),
+            ),
+        ],
+    )
+
+    async def test_prompt(ctx, params):
+        return prompt_result
+
+    server.add_request_handler("prompts/get", GetPromptRequestParams, test_prompt)
+
+    items = capture_items("span")
+    result = await stdio(
+        server,
+        method="prompts/get",
+        params={
+            "name": "code_help",
+            "arguments": {"language": "python"},
+        },
+        request_id="req-prompt",
+    )
+    sentry_sdk.flush()
+
+    assert _get_response(result).result["messages"][0]["role"] == "user"
+    assert (
+        _get_response(result).result["messages"][0]["content"]["text"]
+        == "Tell me about Python"
+    )
+    span = _find_mcp_span(items, method_name="prompts/get")
+    assert span is not None
+    assert span["name"] == "prompts/get code_help"
+    data = span["attributes"]
+    assert data["sentry.op"] == OP.MCP_SERVER
+    assert data["sentry.origin"] == "auto.ai.mcp"
+
+    # Check span data
+    assert data[SPANDATA.GEN_AI_PROMPT_NAME] == "code_help"
+    assert data[SPANDATA.MCP_METHOD_NAME] == "prompts/get"
+    assert data[SPANDATA.MCP_TRANSPORT] == "stdio"
+    assert data[SPANDATA.MCP_REQUEST_ID] == "req-prompt"
+    assert data["mcp.request.argument.language"] == "python"
+
+    # Message count is always captured
+    assert data[SPANDATA.MCP_PROMPT_RESULT_MESSAGE_COUNT] == 1
+
+    assert data[SPANDATA.MCP_PROMPT_RESULT_MESSAGE_ROLE] == "user"
+    assert data[SPANDATA.MCP_PROMPT_RESULT_MESSAGE_CONTENT] == "Tell me about Python"
+
+
+@pytest.mark.asyncio
+async def test_prompt_handler_stdio_no_sensitive_data(
+    sentry_init,
+    capture_items,
+    stdio,
+):
+    """Test that synchronous prompt handlers create proper spans"""
+    sentry_init(
+        integrations=[MCPIntegration()],
+        traces_sample_rate=1.0,
+        data_collection={
+            "mcp": {
+                "inputs": False,
+                "outputs": False,
+            }
+        },
+    )
+
+    server = Server("test-server")
+
+    prompt_result = GetPromptResult(
+        description="A helpful test prompt",
+        messages=[
+            PromptMessage(
+                role="user",
+                content=TextContent(type="text", text="Tell me about Python"),
+            ),
+        ],
+    )
+
+    async def test_prompt(ctx, params):
+        return prompt_result
+
+    server.add_request_handler("prompts/get", GetPromptRequestParams, test_prompt)
+
+    items = capture_items("span")
+    result = await stdio(
+        server,
+        method="prompts/get",
+        params={
+            "name": "code_help",
+            "arguments": {"language": "python"},
+        },
+        request_id="req-prompt",
+    )
+    sentry_sdk.flush()
+
+    assert _get_response(result).result["messages"][0]["role"] == "user"
+    assert (
+        _get_response(result).result["messages"][0]["content"]["text"]
+        == "Tell me about Python"
+    )
+    span = _find_mcp_span(items, method_name="prompts/get")
+    assert span is not None
+    assert span["name"] == "prompts/get code_help"
+    data = span["attributes"]
+    assert data["sentry.op"] == OP.MCP_SERVER
+    assert data["sentry.origin"] == "auto.ai.mcp"
+
+    # Check span data
+    assert data[SPANDATA.GEN_AI_PROMPT_NAME] == "code_help"
+    assert data[SPANDATA.MCP_METHOD_NAME] == "prompts/get"
+    assert data[SPANDATA.MCP_TRANSPORT] == "stdio"
+    assert data[SPANDATA.MCP_REQUEST_ID] == "req-prompt"
+
+    # Message count is always captured
+    assert data[SPANDATA.MCP_PROMPT_RESULT_MESSAGE_COUNT] == 1
+
+    assert SPANDATA.MCP_PROMPT_RESULT_MESSAGE_ROLE not in data
+    assert SPANDATA.MCP_PROMPT_RESULT_MESSAGE_CONTENT not in data
+
+
+@pytest.mark.asyncio
+async def test_prompt_handler_streamable_http(sentry_init, capture_items, json_rpc):
+    """Test that async prompt handlers create proper spans"""
+    sentry_init(
+        integrations=[MCPIntegration()],
+        traces_sample_rate=1.0,
+        data_collection={
+            "mcp": {
+                "inputs": True,
+                "outputs": True,
+            }
+        },
+    )
+
+    server = Server("test-server")
+
+    prompt_result = GetPromptResult(
+        description="A helpful test prompt",
+        messages=[
+            PromptMessage(
+                role="user",
+                content=TextContent(type="text", text="You are a helpful assistant"),
+            ),
+            PromptMessage(
+                role="user", content=TextContent(type="text", text="What is MCP?")
+            ),
+        ],
+    )
+
+    async def test_prompt_async(ctx, params):
+        return prompt_result
+
+    server.add_request_handler("prompts/get", GetPromptRequestParams, test_prompt_async)
+
+    session_manager = StreamableHTTPSessionManager(
+        app=server,
+        json_response=True,
+    )
+
+    app = Starlette(
+        routes=[
+            Mount("/mcp", app=session_manager.handle_request),
+        ],
+        lifespan=lambda app: session_manager.run(),
+    )
+    items = capture_items("span")
     _, result = json_rpc(
         app,
         method="prompts/get",
@@ -445,133 +836,57 @@ async def test_prompt_handler_streamable_http(
         },
         request_id="req-async-prompt",
     )
+    sentry_sdk.flush()
+
     assert len(result.json()["result"]["messages"]) == 2
-
-    transactions = select_transactions_with_mcp_spans(events, method_name="prompts/get")
-    assert len(transactions) == 1
-    tx = transactions[0]
-    assert tx["type"] == "transaction"
-    assert len(tx["spans"]) == 1
-    span = tx["spans"][0]
-
-    assert span["op"] == OP.MCP_SERVER
-    assert span["description"] == "prompts/get mcp_info"
+    span = _find_mcp_span(items, method_name="prompts/get")
+    assert span is not None
+    assert span["name"] == "prompts/get mcp_info"
+    data = span["attributes"]
+    assert data["sentry.op"] == OP.MCP_SERVER
+    assert data["sentry.origin"] == "auto.ai.mcp"
 
     # For multi-message prompts, count is always captured
-    assert span["data"][SPANDATA.MCP_PROMPT_RESULT_MESSAGE_COUNT] == 2
-    # Role/content are never captured for multi-message prompts (even with PII)
-    assert (
-        SPANDATA.MCP_PROMPT_RESULT_MESSAGE_ROLE not in tx["contexts"]["trace"]["data"]
-    )
-    assert (
-        SPANDATA.MCP_PROMPT_RESULT_MESSAGE_CONTENT
-        not in tx["contexts"]["trace"]["data"]
-    )
+    assert data[SPANDATA.MCP_PROMPT_RESULT_MESSAGE_COUNT] == 2
+    assert SPANDATA.MCP_PROMPT_RESULT_MESSAGE_ROLE not in data
+    assert SPANDATA.MCP_PROMPT_RESULT_MESSAGE_CONTENT not in data
 
 
 @pytest.mark.asyncio
-async def test_prompt_handler_with_error(sentry_init, capture_events, stdio):
-    """Test that prompt handler errors are captured"""
-    sentry_init(
-        integrations=[MCPIntegration()],
-        traces_sample_rate=1.0,
-    )
-    events = capture_events()
-
-    server = Server("test-server")
-
-    @server.get_prompt()
-    async def failing_prompt(name, arguments):
-        raise RuntimeError("Prompt not found")
-
-    with start_transaction(name="mcp tx"):
-        response = await stdio(
-            server,
-            method="prompts/get",
-            params={
-                "name": "code_help",
-                "arguments": {"language": "python"},
-            },
-            request_id="req-error-prompt",
-        )
-
-    assert response.message.root.error.message == "Prompt not found"
-
-    # Should have error event and transaction
-    assert len(events) == 2
-    error_event, tx = events
-
-    assert error_event["level"] == "error"
-    assert error_event["exception"]["values"][0]["type"] == "RuntimeError"
-
-
-@pytest.mark.asyncio
-async def test_resource_handler_stdio(sentry_init, capture_events, stdio):
-    """Test that synchronous resource handlers create proper spans"""
-    sentry_init(
-        integrations=[MCPIntegration()],
-        traces_sample_rate=1.0,
-    )
-    events = capture_events()
-
-    server = Server("test-server")
-
-    @server.read_resource()
-    async def test_resource(uri):
-        return [
-            ReadResourceContents(
-                content=json.dumps({"content": "file contents"}), mime_type="text/plain"
-            )
-        ]
-
-    with start_transaction(name="mcp tx"):
-        result = await stdio(
-            server,
-            method="resources/read",
-            params={
-                "uri": "file:///path/to/file.txt",
-            },
-            request_id="req-resource",
-        )
-
-    assert result.message.root.result["contents"][0]["text"] == json.dumps(
-        {"content": "file contents"},
-    )
-
-    (tx,) = events
-    assert tx["type"] == "transaction"
-    assert len(tx["spans"]) == 1
-
-    span = tx["spans"][0]
-    assert span["op"] == OP.MCP_SERVER
-    assert span["description"] == "resources/read file:///path/to/file.txt"
-    assert span["origin"] == "auto.ai.mcp"
-
-    # Check span data
-    assert span["data"][SPANDATA.MCP_RESOURCE_URI] == "file:///path/to/file.txt"
-    assert span["data"][SPANDATA.MCP_METHOD_NAME] == "resources/read"
-    assert span["data"][SPANDATA.MCP_TRANSPORT] == "stdio"
-    assert span["data"][SPANDATA.MCP_REQUEST_ID] == "req-resource"
-    assert span["data"][SPANDATA.MCP_RESOURCE_PROTOCOL] == "file"
-    # Resources don't capture result content
-    assert SPANDATA.MCP_TOOL_RESULT_CONTENT not in span["data"]
-
-
-@pytest.mark.asyncio
-async def test_resource_handler_streamble_http(
-    sentry_init,
-    capture_events,
-    json_rpc,
-    select_transactions_with_mcp_spans,
+async def test_prompt_handler_streamable_http_no_sensitive_data(
+    sentry_init, capture_items, json_rpc
 ):
-    """Test that async resource handlers create proper spans"""
+    """Test that async prompt handlers create proper spans"""
     sentry_init(
         integrations=[MCPIntegration()],
         traces_sample_rate=1.0,
+        data_collection={
+            "mcp": {
+                "inputs": False,
+                "outputs": False,
+            }
+        },
     )
-    events = capture_events()
 
     server = Server("test-server")
+
+    prompt_result = GetPromptResult(
+        description="A helpful test prompt",
+        messages=[
+            PromptMessage(
+                role="user",
+                content=TextContent(type="text", text="You are a helpful assistant"),
+            ),
+            PromptMessage(
+                role="user", content=TextContent(type="text", text="What is MCP?")
+            ),
+        ],
+    )
+
+    async def test_prompt_async(ctx, params):
+        return prompt_result
+
+    server.add_request_handler("prompts/get", GetPromptRequestParams, test_prompt_async)
 
     session_manager = StreamableHTTPSessionManager(
         app=server,
@@ -584,15 +899,165 @@ async def test_resource_handler_streamble_http(
         ],
         lifespan=lambda app: session_manager.run(),
     )
+    items = capture_items("span")
+    _, result = json_rpc(
+        app,
+        method="prompts/get",
+        params={
+            "name": "mcp_info",
+            "arguments": {},
+        },
+        request_id="req-async-prompt",
+    )
+    sentry_sdk.flush()
 
-    @server.read_resource()
-    async def test_resource_async(uri):
-        return [
-            ReadResourceContents(
-                content=json.dumps({"data": "resource data"}), mime_type="text/plain"
-            )
-        ]
+    assert len(result.json()["result"]["messages"]) == 2
+    span = _find_mcp_span(items, method_name="prompts/get")
+    assert span is not None
+    assert span["name"] == "prompts/get mcp_info"
+    data = span["attributes"]
+    assert data["sentry.op"] == OP.MCP_SERVER
+    assert data["sentry.origin"] == "auto.ai.mcp"
 
+    # For multi-message prompts, count is always captured
+    assert data[SPANDATA.MCP_PROMPT_RESULT_MESSAGE_COUNT] == 2
+    assert SPANDATA.MCP_PROMPT_RESULT_MESSAGE_ROLE not in data
+    assert SPANDATA.MCP_PROMPT_RESULT_MESSAGE_CONTENT not in data
+
+
+@pytest.mark.asyncio
+async def test_prompt_handler_with_error(sentry_init, capture_items, stdio):
+    """Test that prompt handler errors are captured"""
+    sentry_init(
+        integrations=[MCPIntegration()],
+        traces_sample_rate=1.0,
+    )
+
+    server = Server("test-server")
+
+    async def failing_prompt(ctx, params):
+        raise RuntimeError("Prompt not found")
+
+    server.add_request_handler("prompts/get", GetPromptRequestParams, failing_prompt)
+
+    items = capture_items("event", "span")
+    response = await stdio(
+        server,
+        method="prompts/get",
+        params={
+            "name": "code_help",
+            "arguments": {"language": "python"},
+        },
+        request_id="req-error-prompt",
+    )
+    sentry_sdk.flush()
+
+    assert _get_response(response).error.message == "Prompt not found"
+
+    error_payload = next(item.payload for item in items if item.type == "event")
+    span = _find_mcp_span(items, method_name="prompts/get")
+    assert span is not None
+
+    assert error_payload["level"] == "error"
+    assert error_payload["exception"]["values"][0]["type"] == "RuntimeError"
+    assert error_payload["exception"]["values"][0]["mechanism"]["type"] == "mcp"
+    assert not error_payload["exception"]["values"][0]["mechanism"]["handled"]
+    assert span["status"] == "error"
+
+
+@pytest.mark.asyncio
+async def test_resource_handler_stdio(sentry_init, capture_items, stdio):
+    """Test that synchronous resource handlers create proper spans"""
+    sentry_init(
+        integrations=[MCPIntegration()],
+        traces_sample_rate=1.0,
+    )
+
+    server = Server("test-server")
+
+    async def test_resource(ctx, params):
+        return ReadResourceResult(
+            contents=[
+                TextResourceContents(
+                    uri=str(params.uri),
+                    text=json.dumps({"content": "file contents"}),
+                    mime_type="text/plain",
+                )
+            ]
+        )
+
+    server.add_request_handler(
+        "resources/read", ReadResourceRequestParams, test_resource
+    )
+
+    items = capture_items("span")
+    result = await stdio(
+        server,
+        method="resources/read",
+        params={
+            "uri": "file:///path/to/file.txt",
+        },
+        request_id="req-resource",
+    )
+    sentry_sdk.flush()
+
+    assert _get_response(result).result["contents"][0]["text"] == json.dumps(
+        {"content": "file contents"},
+    )
+    span = _find_mcp_span(items, method_name="resources/read")
+    assert span is not None
+    assert span["name"] == "resources/read file:///path/to/file.txt"
+    data = span["attributes"]
+    assert data["sentry.op"] == OP.MCP_SERVER
+    assert data["sentry.origin"] == "auto.ai.mcp"
+
+    # Check span data
+    assert data[SPANDATA.MCP_RESOURCE_URI] == "file:///path/to/file.txt"
+    assert data[SPANDATA.MCP_METHOD_NAME] == "resources/read"
+    assert data[SPANDATA.MCP_TRANSPORT] == "stdio"
+    assert data[SPANDATA.MCP_REQUEST_ID] == "req-resource"
+    assert data[SPANDATA.MCP_RESOURCE_PROTOCOL] == "file"
+    # Resources don't capture result content
+    assert SPANDATA.GEN_AI_TOOL_CALL_RESULT not in data
+
+
+@pytest.mark.asyncio
+async def test_resource_handler_streamable_http(sentry_init, capture_items, json_rpc):
+    """Test that async resource handlers create proper spans"""
+    sentry_init(
+        integrations=[MCPIntegration()],
+        traces_sample_rate=1.0,
+    )
+
+    server = Server("test-server")
+
+    async def test_resource_async(ctx, params):
+        return ReadResourceResult(
+            contents=[
+                TextResourceContents(
+                    uri=str(params.uri),
+                    text=json.dumps({"data": "resource data"}),
+                    mime_type="text/plain",
+                )
+            ]
+        )
+
+    server.add_request_handler(
+        "resources/read", ReadResourceRequestParams, test_resource_async
+    )
+
+    session_manager = StreamableHTTPSessionManager(
+        app=server,
+        json_response=True,
+    )
+
+    app = Starlette(
+        routes=[
+            Mount("/mcp", app=session_manager.handle_request),
+        ],
+        lifespan=lambda app: session_manager.run(),
+    )
+    items = capture_items("span")
     session_id, result = json_rpc(
         app,
         method="resources/read",
@@ -601,226 +1066,301 @@ async def test_resource_handler_streamble_http(
         },
         request_id="req-async-resource",
     )
+    sentry_sdk.flush()
 
     assert result.json()["result"]["contents"][0]["text"] == json.dumps(
         {"data": "resource data"}
     )
+    span = _find_mcp_span(items, method_name="resources/read")
+    assert span is not None
+    assert span["name"] == "resources/read https://example.com/resource"
+    data = span["attributes"]
+    assert data["sentry.op"] == OP.MCP_SERVER
+    assert data["sentry.origin"] == "auto.ai.mcp"
 
-    transactions = select_transactions_with_mcp_spans(
-        events, method_name="resources/read"
-    )
-    assert len(transactions) == 1
-    tx = transactions[0]
-    assert tx["type"] == "transaction"
-    assert len(tx["spans"]) == 1
-    span = tx["spans"][0]
-
-    assert span["op"] == OP.MCP_SERVER
-    assert span["description"] == "resources/read https://example.com/resource"
-
-    assert span["data"][SPANDATA.MCP_RESOURCE_URI] == "https://example.com/resource"
-    assert span["data"][SPANDATA.MCP_RESOURCE_PROTOCOL] == "https"
-    assert span["data"][SPANDATA.MCP_SESSION_ID] == session_id
+    assert data[SPANDATA.MCP_RESOURCE_URI] == "https://example.com/resource"
+    assert data[SPANDATA.MCP_RESOURCE_PROTOCOL] == "https"
+    assert data[SPANDATA.MCP_SESSION_ID] == session_id
 
 
 @pytest.mark.asyncio
-async def test_resource_handler_with_error(sentry_init, capture_events, stdio):
+async def test_resource_handler_with_error(sentry_init, capture_items, stdio):
     """Test that resource handler errors are captured"""
     sentry_init(
         integrations=[MCPIntegration()],
         traces_sample_rate=1.0,
     )
-    events = capture_events()
 
     server = Server("test-server")
 
-    @server.read_resource()
-    def failing_resource(uri):
+    async def failing_resource(ctx, params):
         raise FileNotFoundError("Resource not found")
 
-    with start_transaction(name="mcp tx"):
-        await stdio(
-            server,
-            method="resources/read",
-            params={
-                "uri": "file:///missing.txt",
-            },
-            request_id="req-error-resource",
-        )
+    server.add_request_handler(
+        "resources/read", ReadResourceRequestParams, failing_resource
+    )
 
-    # Should have error event and transaction
-    assert len(events) == 2
-    error_event, tx = events
+    items = capture_items("event", "span")
+    await stdio(
+        server,
+        method="resources/read",
+        params={
+            "uri": "file:///missing.txt",
+        },
+        request_id="req-error-resource",
+    )
+    sentry_sdk.flush()
 
-    assert error_event["level"] == "error"
-    assert error_event["exception"]["values"][0]["type"] == "FileNotFoundError"
+    error_payload = next(item.payload for item in items if item.type == "event")
+    span = _find_mcp_span(items, method_name="resources/read")
+    assert span is not None
+
+    assert error_payload["level"] == "error"
+    assert error_payload["exception"]["values"][0]["type"] == "FileNotFoundError"
+    assert error_payload["exception"]["values"][0]["mechanism"]["type"] == "mcp"
+    assert not error_payload["exception"]["values"][0]["mechanism"]["handled"]
+    assert span["status"] == "error"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "send_default_pii, include_prompts",
-    [(True, True), (False, False)],
-)
 async def test_tool_result_extraction_tuple(
-    sentry_init, capture_events, send_default_pii, include_prompts, stdio
+    sentry_init,
+    capture_items,
+    stdio,
 ):
     """Test extraction of tool results from tuple format (UnstructuredContent, StructuredContent)"""
     sentry_init(
-        integrations=[MCPIntegration(include_prompts=include_prompts)],
+        integrations=[MCPIntegration()],
         traces_sample_rate=1.0,
-        send_default_pii=send_default_pii,
-    )
-    events = capture_events()
-
-    server = Server("test-server")
-
-    @server.call_tool()
-    def test_tool_tuple(tool_name, arguments):
-        # Return CombinationContent: (UnstructuredContent, StructuredContent)
-        unstructured = [MockTextContent("Result text")]
-        structured = {"key": "value", "count": 5}
-        return (unstructured, structured)
-
-    with start_transaction(name="mcp tx"):
-        await stdio(
-            server,
-            method="tools/call",
-            params={
-                "name": "calculate",
-                "arguments": {},
-            },
-            request_id="req-tuple",
-        )
-
-    (tx,) = events
-    span = tx["spans"][0]
-
-    # Should extract the structured content (second element of tuple) only with PII
-    if send_default_pii and include_prompts:
-        assert span["data"][SPANDATA.MCP_TOOL_RESULT_CONTENT] == json.dumps(
-            {
-                "key": "value",
-                "count": 5,
+        data_collection={
+            "mcp": {
+                "inputs": True,
+                "outputs": True,
             }
-        )
-        assert span["data"][SPANDATA.MCP_TOOL_RESULT_CONTENT_COUNT] == 2
-    else:
-        assert SPANDATA.MCP_TOOL_RESULT_CONTENT not in span["data"]
-        assert SPANDATA.MCP_TOOL_RESULT_CONTENT_COUNT not in span["data"]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "send_default_pii, include_prompts",
-    [(True, True), (False, False)],
-)
-async def test_tool_result_extraction_unstructured(
-    sentry_init, capture_events, send_default_pii, include_prompts, stdio
-):
-    """Test extraction of tool results from UnstructuredContent (list of content blocks)"""
-    sentry_init(
-        integrations=[MCPIntegration(include_prompts=include_prompts)],
-        traces_sample_rate=1.0,
-        send_default_pii=send_default_pii,
+        },
     )
-    events = capture_events()
 
     server = Server("test-server")
 
-    @server.call_tool()
-    def test_tool_unstructured(tool_name, arguments):
-        # Return UnstructuredContent as list of content blocks
-        return [
-            MockTextContent("First part"),
-            MockTextContent("Second part"),
-        ]
-
-    with start_transaction(name="mcp tx"):
-        await stdio(
-            server,
-            method="tools/call",
-            params={
-                "name": "text_tool",
-                "arguments": {},
-            },
-            request_id="req-unstructured",
+    async def test_tool_tuple(ctx, params):
+        return CallToolResult(
+            content=[TextContent(type="text", text="Result text")],
+            structured_content={"key": "value", "count": 5},
         )
 
-    (tx,) = events
-    span = tx["spans"][0]
+    server.add_request_handler("tools/call", CallToolRequestParams, test_tool_tuple)
 
-    # Should extract and join text from content blocks only with PII
-    if send_default_pii and include_prompts:
-        assert (
-            span["data"][SPANDATA.MCP_TOOL_RESULT_CONTENT] == '"First part Second part"'
-        )
-    else:
-        assert SPANDATA.MCP_TOOL_RESULT_CONTENT not in span["data"]
+    items = capture_items("span")
+    await stdio(
+        server,
+        method="tools/call",
+        params={
+            "name": "calculate",
+            "arguments": {},
+        },
+        request_id="req-tuple",
+    )
+    sentry_sdk.flush()
+
+    span = _find_mcp_span(items, method_name="tools/call")
+    assert span is not None
+    data = span["attributes"]
+
+    assert data[SPANDATA.GEN_AI_TOOL_CALL_RESULT] == json.dumps(
+        {
+            "key": "value",
+            "count": 5,
+        }
+    )
 
 
 @pytest.mark.asyncio
-async def test_span_origin(sentry_init, capture_events, stdio):
-    """Test that span origin is set correctly"""
+async def test_tool_result_extraction_tuple_no_sensitive_data(
+    sentry_init,
+    capture_items,
+    stdio,
+):
+    """Test extraction of tool results from tuple format (UnstructuredContent, StructuredContent)"""
     sentry_init(
         integrations=[MCPIntegration()],
         traces_sample_rate=1.0,
+        data_collection={
+            "mcp": {
+                "inputs": False,
+                "outputs": False,
+            }
+        },
     )
-    events = capture_events()
 
     server = Server("test-server")
 
-    @server.call_tool()
-    def test_tool(tool_name, arguments):
-        return {"result": "test"}
-
-    with start_transaction(name="mcp tx"):
-        await stdio(
-            server,
-            method="tools/call",
-            params={
-                "name": "calculate",
-                "arguments": {"x": 10, "y": 5},
-            },
-            request_id="req-origin",
+    async def test_tool_tuple(ctx, params):
+        return CallToolResult(
+            content=[TextContent(type="text", text="Result text")],
+            structured_content={"key": "value", "count": 5},
         )
 
-    (tx,) = events
+    server.add_request_handler("tools/call", CallToolRequestParams, test_tool_tuple)
 
-    assert tx["contexts"]["trace"]["origin"] == "manual"
-    assert tx["spans"][0]["origin"] == "auto.ai.mcp"
+    items = capture_items("span")
+    await stdio(
+        server,
+        method="tools/call",
+        params={
+            "name": "calculate",
+            "arguments": {},
+        },
+        request_id="req-tuple",
+    )
+    sentry_sdk.flush()
+
+    span = _find_mcp_span(items, method_name="tools/call")
+    assert span is not None
+    data = span["attributes"]
+
+    assert SPANDATA.GEN_AI_TOOL_CALL_RESULT not in data
 
 
 @pytest.mark.asyncio
-async def test_multiple_handlers(sentry_init, capture_events, stdio):
+async def test_tool_result_extraction_unstructured(
+    sentry_init,
+    capture_items,
+    stdio,
+):
+    """Test extraction of tool results from UnstructuredContent (list of content blocks)"""
+    sentry_init(
+        integrations=[MCPIntegration()],
+        traces_sample_rate=1.0,
+        data_collection={
+            "mcp": {
+                "inputs": True,
+                "outputs": True,
+            }
+        },
+    )
+
+    server = Server("test-server")
+
+    async def test_tool_unstructured(ctx, params):
+        return CallToolResult(
+            content=[
+                TextContent(type="text", text="First part"),
+                TextContent(type="text", text="Second part"),
+            ]
+        )
+
+    server.add_request_handler(
+        "tools/call", CallToolRequestParams, test_tool_unstructured
+    )
+
+    items = capture_items("span")
+    await stdio(
+        server,
+        method="tools/call",
+        params={
+            "name": "text_tool",
+            "arguments": {},
+        },
+        request_id="req-unstructured",
+    )
+    sentry_sdk.flush()
+
+    span = _find_mcp_span(items, method_name="tools/call")
+    assert span is not None
+    data = span["attributes"]
+
+    assert data[SPANDATA.GEN_AI_TOOL_CALL_RESULT] == "First part Second part"
+
+
+@pytest.mark.asyncio
+async def test_tool_result_extraction_unstructured_no_sensitive_data(
+    sentry_init,
+    capture_items,
+    stdio,
+):
+    """Test extraction of tool results from UnstructuredContent (list of content blocks)"""
+    sentry_init(
+        integrations=[MCPIntegration()],
+        traces_sample_rate=1.0,
+        data_collection={
+            "mcp": {
+                "inputs": False,
+                "outputs": False,
+            }
+        },
+    )
+
+    server = Server("test-server")
+
+    async def test_tool_unstructured(ctx, params):
+        return CallToolResult(
+            content=[
+                TextContent(type="text", text="First part"),
+                TextContent(type="text", text="Second part"),
+            ]
+        )
+
+    server.add_request_handler(
+        "tools/call", CallToolRequestParams, test_tool_unstructured
+    )
+
+    items = capture_items("span")
+    await stdio(
+        server,
+        method="tools/call",
+        params={
+            "name": "text_tool",
+            "arguments": {},
+        },
+        request_id="req-unstructured",
+    )
+    sentry_sdk.flush()
+
+    span = _find_mcp_span(items, method_name="tools/call")
+    assert span is not None
+    data = span["attributes"]
+
+    assert SPANDATA.GEN_AI_TOOL_CALL_RESULT not in data
+
+
+@pytest.mark.asyncio
+async def test_multiple_handlers(sentry_init, capture_items, stdio):
     """Test that multiple handler calls create multiple spans"""
     sentry_init(
         integrations=[MCPIntegration()],
         traces_sample_rate=1.0,
     )
-    events = capture_events()
 
     server = Server("test-server")
 
-    @server.call_tool()
-    def tool1(tool_name, arguments):
-        return {"result": "tool1"}
+    async def tool_handler(ctx, params):
+        return CallToolResult(
+            content=[
+                TextContent(
+                    type="text",
+                    text=json.dumps({"result": params.name}),
+                )
+            ]
+        )
 
-    @server.call_tool()
-    def tool2(tool_name, arguments):
-        return {"result": "tool2"}
-
-    @server.get_prompt()
-    def prompt1(name, arguments):
+    async def prompt_handler(ctx, params):
         return GetPromptResult(
             description="A test prompt",
             messages=[
                 PromptMessage(
-                    role="user", content=TextContent(type="text", text="Test prompt")
+                    role="user",
+                    content=TextContent(type="text", text="Test prompt"),
                 )
             ],
         )
 
-    with start_transaction(name="mcp tx"):
+    server.add_request_handler("tools/call", CallToolRequestParams, tool_handler)
+    server.add_request_handler("prompts/get", GetPromptRequestParams, prompt_handler)
+
+    items = capture_items("span")
+    tx_ctx = sentry_sdk.start_span(name="mcp tx")
+
+    with tx_ctx:
         await stdio(
             server,
             method="tools/call",
@@ -850,127 +1390,197 @@ async def test_multiple_handlers(sentry_init, capture_events, stdio):
             },
             request_id="req-multi",
         )
-
-    (tx,) = events
-    assert tx["type"] == "transaction"
-    assert len(tx["spans"]) == 3
-
-    # Check that we have different span types
-    span_ops = [span["op"] for span in tx["spans"]]
-    assert all(op == OP.MCP_SERVER for op in span_ops)
-
-    span_descriptions = [span["description"] for span in tx["spans"]]
-    assert "tools/call tool_a" in span_descriptions
-    assert "tools/call tool_b" in span_descriptions
-    assert "prompts/get prompt_a" in span_descriptions
+    sentry_sdk.flush()
+    mcp_spans = [
+        item.payload
+        for item in items
+        if item.type == "span"
+        and item.payload.get("attributes", {}).get("sentry.op") == OP.MCP_SERVER
+    ]
+    assert len(mcp_spans) == 3
+    assert all(s["attributes"]["sentry.op"] == OP.MCP_SERVER for s in mcp_spans)
+    span_names = [s["name"] for s in mcp_spans]
+    assert "tools/call tool_a" in span_names
+    assert "tools/call tool_b" in span_names
+    assert "prompts/get prompt_a" in span_names
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "send_default_pii, include_prompts",
-    [(True, True), (False, False)],
-)
 async def test_prompt_with_dict_result(
-    sentry_init, capture_events, send_default_pii, include_prompts, stdio
+    sentry_init,
+    capture_items,
+    stdio,
 ):
     """Test prompt handler with dict result instead of GetPromptResult object"""
     sentry_init(
-        integrations=[MCPIntegration(include_prompts=include_prompts)],
+        integrations=[MCPIntegration()],
         traces_sample_rate=1.0,
-        send_default_pii=send_default_pii,
+        data_collection={
+            "mcp": {
+                "inputs": True,
+                "outputs": True,
+            }
+        },
     )
-    events = capture_events()
 
     server = Server("test-server")
 
-    @server.get_prompt()
-    def test_prompt_dict(name, arguments):
-        # Return dict format instead of GetPromptResult object
-        return {
-            "messages": [
-                {"role": "user", "content": {"text": "Hello from dict"}},
+    async def test_prompt_dict(ctx, params):
+        return GetPromptResult(
+            messages=[
+                PromptMessage(
+                    role="user",
+                    content=TextContent(type="text", text="Hello from dict"),
+                )
             ]
-        }
-
-    with start_transaction(name="mcp tx"):
-        await stdio(
-            server,
-            method="prompts/get",
-            params={
-                "name": "dict_prompt",
-                "arguments": {},
-            },
-            request_id="req-dict-prompt",
         )
 
-    (tx,) = events
-    span = tx["spans"][0]
+    server.add_request_handler("prompts/get", GetPromptRequestParams, test_prompt_dict)
+
+    items = capture_items("span")
+    await stdio(
+        server,
+        method="prompts/get",
+        params={
+            "name": "dict_prompt",
+            "arguments": {},
+        },
+        request_id="req-dict-prompt",
+    )
+    sentry_sdk.flush()
+
+    span = _find_mcp_span(items, method_name="prompts/get")
+    assert span is not None
+    data = span["attributes"]
 
     # Message count is always captured
-    assert span["data"][SPANDATA.MCP_PROMPT_RESULT_MESSAGE_COUNT] == 1
+    assert data[SPANDATA.MCP_PROMPT_RESULT_MESSAGE_COUNT] == 1
 
-    # Role and content only captured with PII
-    if send_default_pii and include_prompts:
-        assert span["data"][SPANDATA.MCP_PROMPT_RESULT_MESSAGE_ROLE] == "user"
-        assert (
-            span["data"][SPANDATA.MCP_PROMPT_RESULT_MESSAGE_CONTENT]
-            == "Hello from dict"
-        )
-    else:
-        assert SPANDATA.MCP_PROMPT_RESULT_MESSAGE_ROLE not in span["data"]
-        assert SPANDATA.MCP_PROMPT_RESULT_MESSAGE_CONTENT not in span["data"]
+    assert data[SPANDATA.MCP_PROMPT_RESULT_MESSAGE_ROLE] == "user"
+    assert data[SPANDATA.MCP_PROMPT_RESULT_MESSAGE_CONTENT] == "Hello from dict"
 
 
 @pytest.mark.asyncio
-async def test_tool_with_complex_arguments(sentry_init, capture_events, stdio):
+async def test_prompt_with_dict_result_no_sensitive_data(
+    sentry_init,
+    capture_items,
+    stdio,
+):
+    """Test prompt handler with dict result instead of GetPromptResult object"""
+    sentry_init(
+        integrations=[MCPIntegration()],
+        traces_sample_rate=1.0,
+        data_collection={
+            "mcp": {
+                "inputs": False,
+                "outputs": False,
+            }
+        },
+    )
+
+    server = Server("test-server")
+
+    async def test_prompt_dict(ctx, params):
+        return GetPromptResult(
+            messages=[
+                PromptMessage(
+                    role="user",
+                    content=TextContent(type="text", text="Hello from dict"),
+                )
+            ]
+        )
+
+    server.add_request_handler("prompts/get", GetPromptRequestParams, test_prompt_dict)
+
+    items = capture_items("span")
+    await stdio(
+        server,
+        method="prompts/get",
+        params={
+            "name": "dict_prompt",
+            "arguments": {},
+        },
+        request_id="req-dict-prompt",
+    )
+    sentry_sdk.flush()
+
+    span = _find_mcp_span(items, method_name="prompts/get")
+    assert span is not None
+    data = span["attributes"]
+
+    # Message count is always captured
+    assert data[SPANDATA.MCP_PROMPT_RESULT_MESSAGE_COUNT] == 1
+
+    assert SPANDATA.MCP_PROMPT_RESULT_MESSAGE_ROLE not in data
+    assert SPANDATA.MCP_PROMPT_RESULT_MESSAGE_CONTENT not in data
+
+
+@pytest.mark.asyncio
+async def test_tool_with_complex_arguments(sentry_init, capture_items, stdio):
     """Test tool handler with complex nested arguments"""
     sentry_init(
         integrations=[MCPIntegration()],
         traces_sample_rate=1.0,
+        data_collection={
+            "mcp": {
+                "inputs": True,
+                "outputs": True,
+            },
+        },
     )
-    events = capture_events()
 
     server = Server("test-server")
 
-    @server.call_tool()
-    def test_tool_complex(tool_name, arguments):
-        return {"processed": True}
+    async def test_tool_complex(ctx, params):
+        return CallToolResult(content=[TextContent(type="text", text="processed")])
 
-    with start_transaction(name="mcp tx"):
-        complex_args = {
-            "nested": {"key": "value", "list": [1, 2, 3]},
-            "string": "test",
-            "number": 42,
-        }
-        await stdio(
-            server,
-            method="tools/call",
-            params={
-                "name": "complex_tool",
-                "arguments": complex_args,
-            },
-            request_id="req-complex",
-        )
+    server.add_request_handler("tools/call", CallToolRequestParams, test_tool_complex)
 
-    (tx,) = events
-    span = tx["spans"][0]
+    complex_args = {
+        "nested": {"key": "value", "list": [1, 2, 3]},
+        "string": "test",
+        "number": 42,
+    }
+    items = capture_items("span")
+    await stdio(
+        server,
+        method="tools/call",
+        params={
+            "name": "complex_tool",
+            "arguments": complex_args,
+        },
+        request_id="req-complex",
+    )
+    sentry_sdk.flush()
+
+    span = _find_mcp_span(items, method_name="tools/call")
+    assert span is not None
+    data = span["attributes"]
 
     # Complex arguments should be serialized
-    assert span["data"]["mcp.request.argument.nested"] == json.dumps(
+    assert data["mcp.request.argument.nested"] == json.dumps(
         {"key": "value", "list": [1, 2, 3]}
     )
-    assert span["data"]["mcp.request.argument.string"] == '"test"'
-    assert span["data"]["mcp.request.argument.number"] == "42"
+    assert data["mcp.request.argument.string"] == "test"
+    assert data["mcp.request.argument.number"] == "42"
 
 
 @pytest.mark.asyncio
-async def test_sse_transport_detection(sentry_init, capture_events, json_rpc_sse):
-    """Test that SSE transport is correctly detected via query parameter"""
+async def test_sse_transport_detection_v2(sentry_init, capture_items, json_rpc_sse):
+    """Test that SSE transport is detected on MCP v2.
+
+    In v2 the request context is carried by the ServerRequestContext built per
+    request (request=metadata.request_context), and the SSE session id rides the
+    `?session_id=` query parameter.
+
+    Note: only transport/session detection is asserted. Sentry scope propagation
+    is wired through StreamableHTTPServerTransport.handle_request, not SSE, so the
+    SSE path does not get scope override.
+    """
     sentry_init(
         integrations=[MCPIntegration()],
         traces_sample_rate=1.0,
     )
-    events = capture_events()
 
     server = Server("test-server")
     sse = SseServerTransport("/messages/")
@@ -1000,9 +1610,14 @@ async def test_sse_transport_detection(sentry_init, capture_events, json_rpc_sse
         ],
     )
 
-    @server.call_tool()
-    async def test_tool(tool_name, arguments):
-        return {"result": "success"}
+    async def test_tool(ctx, params):
+        return CallToolResult(
+            content=[TextContent(type="text", text="success")],
+            structured_content={"result": "success"},
+        )
+
+    server.add_request_handler("tools/call", CallToolRequestParams, test_tool)
+    items = capture_items("span")
 
     keep_sse_alive = asyncio.Event()
     app_task, session_id, result = await json_rpc_sse(
@@ -1012,7 +1627,7 @@ async def test_sse_transport_detection(sentry_init, capture_events, json_rpc_sse
             "name": "sse_tool",
             "arguments": {},
         },
-        request_id="req-sse",
+        request_id="req-sse-v2",
         keep_sse_alive=keep_sse_alive,
     )
 
@@ -1020,36 +1635,36 @@ async def test_sse_transport_detection(sentry_init, capture_events, json_rpc_sse
     await app_task
 
     assert result["result"]["structuredContent"] == {"result": "success"}
+    sentry_sdk.flush()
+    span = _find_mcp_span(items, method_name="tools/call")
+    assert span is not None
+    data = span["attributes"]
 
-    transactions = [
-        event
-        for event in events
-        if event["type"] == "transaction" and event["transaction"] == "/sse"
-    ]
-    assert len(transactions) == 1
-    tx = transactions[0]
-    span = tx["spans"][0]
-
-    # Check that SSE transport is detected
-    assert span["data"][SPANDATA.MCP_TRANSPORT] == "sse"
-    assert span["data"][SPANDATA.NETWORK_TRANSPORT] == "tcp"
-    assert span["data"][SPANDATA.MCP_SESSION_ID] == session_id
+    assert data[SPANDATA.MCP_TRANSPORT] == "sse"
+    assert data[SPANDATA.NETWORK_TRANSPORT] == "tcp"
+    assert data[SPANDATA.MCP_SESSION_ID] == session_id
 
 
-def test_streamable_http_transport_detection(
-    sentry_init,
-    capture_events,
-    json_rpc,
-    select_transactions_with_mcp_spans,
-):
-    """Test that StreamableHTTP transport is correctly detected via header"""
+@pytest.mark.asyncio
+async def test_streamable_http_scope_propagation(sentry_init, capture_items, json_rpc):
+    """Errors raised inside an HTTP handler attach to the MCP transaction's trace.
+
+    StreamableHTTPServerTransport.handle_request stashes the active isolation and
+    current scopes in the ASGI scope state; the handler wrapper then re-activates
+    them so the span (and any captured error) belongs to the same trace as the
+    HTTP request.
+    """
     sentry_init(
         integrations=[MCPIntegration()],
         traces_sample_rate=1.0,
     )
-    events = capture_events()
 
     server = Server("test-server")
+
+    async def failing_tool(ctx, params):
+        raise ValueError("Tool execution failed")
+
+    server.add_request_handler("tools/call", CallToolRequestParams, failing_tool)
 
     session_manager = StreamableHTTPSessionManager(
         app=server,
@@ -1063,74 +1678,24 @@ def test_streamable_http_transport_detection(
         lifespan=lambda app: session_manager.run(),
     )
 
-    @server.call_tool()
-    async def test_tool(tool_name, arguments):
-        return [
-            TextContent(
-                type="text",
-                text=json.dumps({"status": "success"}),
-            )
-        ]
-
-    session_id, result = json_rpc(
+    items = capture_items("event", "span")
+    json_rpc(
         app,
         method="tools/call",
-        params={
-            "name": "http_tool",
-            "arguments": {},
-        },
-        request_id="req-http",
-    )
-    assert result.json()["result"]["content"][0]["text"] == json.dumps(
-        {"status": "success"}
+        params={"name": "bad_tool", "arguments": {}},
+        request_id="req-scope",
     )
 
-    transactions = select_transactions_with_mcp_spans(events, method_name="tools/call")
-    assert len(transactions) == 1
-    tx = transactions[0]
-    assert tx["type"] == "transaction"
-    assert len(tx["spans"]) == 1
-    span = tx["spans"][0]
+    (error_event,) = (item.payload for item in items if item.type == "event")
+    assert error_event["exception"]["values"][0]["type"] == "ValueError"
+    assert error_event["exception"]["values"][0]["mechanism"]["type"] == "mcp"
+    assert not error_event["exception"]["values"][0]["mechanism"]["handled"]
 
-    # Check that HTTP transport is detected
-    assert span["data"][SPANDATA.MCP_TRANSPORT] == "http"
-    assert span["data"][SPANDATA.NETWORK_TRANSPORT] == "tcp"
-    assert span["data"][SPANDATA.MCP_SESSION_ID] == session_id
+    sentry_sdk.flush()
 
+    span = _find_mcp_span(items, method_name="tools/call")
+    assert span is not None
 
-@pytest.mark.asyncio
-async def test_stdio_transport_detection(sentry_init, capture_events, stdio):
-    """Test that stdio transport is correctly detected when no HTTP request"""
-    sentry_init(
-        integrations=[MCPIntegration()],
-        traces_sample_rate=1.0,
-    )
-    events = capture_events()
-
-    server = Server("test-server")
-
-    @server.call_tool()
-    async def test_tool(tool_name, arguments):
-        return {"result": "success"}
-
-    with start_transaction(name="mcp tx"):
-        result = await stdio(
-            server,
-            method="tools/call",
-            params={
-                "name": "stdio_tool",
-                "arguments": {},
-            },
-            request_id="req-stdio",
-        )
-
-    assert result.message.root.result["structuredContent"] == {"result": "success"}
-
-    (tx,) = events
-    span = tx["spans"][0]
-
-    # Check that stdio transport is detected
-    assert span["data"][SPANDATA.MCP_TRANSPORT] == "stdio"
-    assert span["data"][SPANDATA.NETWORK_TRANSPORT] == "pipe"
-    # No session ID for stdio transport
-    assert SPANDATA.MCP_SESSION_ID not in span["data"]
+    # The captured error shares the trace of the MCP span, proving the
+    # handler executed under the propagated request scope.
+    assert error_event["contexts"]["trace"]["trace_id"] == span["trace_id"]

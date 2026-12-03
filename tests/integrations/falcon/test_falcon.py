@@ -1,15 +1,15 @@
 import logging
-
-import pytest
+from http import HTTPStatus
 
 import falcon
 import falcon.testing
+import pytest
+
 import sentry_sdk
-from sentry_sdk.consts import DEFAULT_MAX_VALUE_LENGTH
+from sentry_sdk.consts import SPANDATA
 from sentry_sdk.integrations.falcon import FalconIntegration
 from sentry_sdk.integrations.logging import LoggingIntegration
 from sentry_sdk.utils import parse_version
-
 
 try:
     import falcon.asgi
@@ -66,53 +66,96 @@ def make_client(make_app):
     return inner
 
 
-def test_has_context(sentry_init, capture_events, make_client):
-    sentry_init(integrations=[FalconIntegration()])
-    events = capture_events()
+def test_has_context(
+    sentry_init,
+    capture_items,
+    make_client,
+):
+    sentry_init(
+        integrations=[FalconIntegration()],
+    )
 
     client = make_client()
+    items = capture_items("event")
+
     response = client.simulate_get("/message")
     assert response.status == falcon.HTTP_200
 
-    (event,) = events
+    (event,) = (item.payload for item in items)
+
     assert event["transaction"] == "/message"  # Falcon URI template
     assert "data" not in event["request"]
     assert event["request"]["url"] == "http://falconframework.org/message"
 
 
 @pytest.mark.parametrize(
-    "url,transaction_style,expected_transaction,expected_source",
+    "url,expected_transaction,expected_source",
     [
-        ("/message", "uri_template", "/message", "route"),
-        ("/message", "path", "/message", "url"),
-        ("/message/123456", "uri_template", "/message/{message_id:int}", "route"),
-        ("/message/123456", "path", "/message/123456", "url"),
+        ("/message", "/message", "route"),
+        ("/message/123456", "/message/{message_id:int}", "route"),
     ],
 )
-def test_transaction_style(
+def test_segment_name_and_source(
     sentry_init,
     make_client,
-    capture_events,
+    capture_items,
     url,
-    transaction_style,
     expected_transaction,
     expected_source,
 ):
-    integration = FalconIntegration(transaction_style=transaction_style)
-    sentry_init(integrations=[integration])
-    events = capture_events()
+    integration = FalconIntegration()
+    sentry_init(
+        integrations=[integration],
+        traces_sample_rate=1.0,
+    )
 
     client = make_client()
+    items = capture_items("event", "span")
+
     response = client.simulate_get(url)
     assert response.status == falcon.HTTP_200
 
-    (event,) = events
+    (event,) = (item.payload for item in items if item.type == "event")
+
+    sentry_sdk.flush()
+
+    spans = [item.payload for item in items if item.type == "span"]
+    spans = [span for span in spans if span["name"] == expected_transaction]
+    assert len(spans) == 1
+    assert spans[0]["attributes"]["sentry.segment.name.source"] == expected_source
+
     assert event["transaction"] == expected_transaction
     assert event["transaction_info"] == {"source": expected_source}
 
 
-def test_unhandled_errors(sentry_init, capture_exceptions, capture_events):
-    sentry_init(integrations=[FalconIntegration()])
+def test_http_route(
+    sentry_init,
+    make_client,
+    capture_items,
+):
+    sentry_init(
+        integrations=[FalconIntegration()],
+        traces_sample_rate=1.0,
+    )
+
+    client = make_client()
+    items = capture_items("span")
+
+    client.simulate_get("/message/123456")
+
+    sentry_sdk.flush()
+    (segment,) = [item.payload for item in items if item.payload.get("is_segment")]
+    assert segment["attributes"][SPANDATA.HTTP_ROUTE] == "/message/{message_id:int}"
+
+
+def test_unhandled_errors(
+    sentry_init,
+    capture_exceptions,
+    capture_items,
+):
+    sentry_init(
+        integrations=[FalconIntegration()],
+    )
 
     class Resource:
         def on_get(self, req, resp):
@@ -121,10 +164,10 @@ def test_unhandled_errors(sentry_init, capture_exceptions, capture_events):
     app = falcon.API()
     app.add_route("/", Resource())
 
-    exceptions = capture_exceptions()
-    events = capture_events()
-
     client = falcon.testing.TestClient(app)
+
+    exceptions = capture_exceptions()
+    items = capture_items("event")
 
     try:
         client.simulate_get("/")
@@ -134,47 +177,108 @@ def test_unhandled_errors(sentry_init, capture_exceptions, capture_events):
     (exc,) = exceptions
     assert isinstance(exc, ZeroDivisionError)
 
-    (event,) = events
+    (event,) = (item.payload for item in items)
+
     assert event["exception"]["values"][0]["mechanism"]["type"] == "falcon"
     assert " by zero" in event["exception"]["values"][0]["value"]
 
 
-def test_raised_5xx_errors(sentry_init, capture_exceptions, capture_events):
-    sentry_init(integrations=[FalconIntegration()])
+@pytest.mark.parametrize(
+    "status",
+    [
+        falcon.HTTP_502,
+        pytest.param(
+            502,
+            marks=pytest.mark.skipif(
+                (FALCON_VERSION or ()) < (4,),
+                reason="Integer HTTPError statuses require Falcon 4+",
+            ),
+        ),
+        pytest.param(
+            HTTPStatus.BAD_GATEWAY,
+            id="HTTPStatus.BAD_GATEWAY",
+            marks=pytest.mark.skipif(
+                (FALCON_VERSION or ()) < (4,),
+                reason="Integer HTTPError statuses require Falcon 4+",
+            ),
+        ),
+    ],
+)
+def test_raised_5xx_errors(
+    sentry_init,
+    capture_exceptions,
+    capture_items,
+    status,
+):
+    """String, integer, and http.HTTPStatus 5xx HTTPError statuses should be captured."""
+    sentry_init(
+        integrations=[FalconIntegration()],
+    )
 
     class Resource:
         def on_get(self, req, resp):
-            raise falcon.HTTPError(falcon.HTTP_502)
+            raise falcon.HTTPError(status)
 
     app = falcon.API()
     app.add_route("/", Resource())
 
-    exceptions = capture_exceptions()
-    events = capture_events()
-
     client = falcon.testing.TestClient(app)
+
+    exceptions = capture_exceptions()
+    items = capture_items("event")
+
     client.simulate_get("/")
 
     (exc,) = exceptions
     assert isinstance(exc, falcon.HTTPError)
 
-    (event,) = events
+    (event,) = (item.payload for item in items)
+
     assert event["exception"]["values"][0]["mechanism"]["type"] == "falcon"
     assert event["exception"]["values"][0]["type"] == "HTTPError"
 
 
-def test_raised_4xx_errors(sentry_init, capture_exceptions, capture_events):
-    sentry_init(integrations=[FalconIntegration()])
+@pytest.mark.parametrize(
+    "status",
+    [
+        falcon.HTTP_400,
+        pytest.param(
+            400,
+            marks=pytest.mark.skipif(
+                (FALCON_VERSION or ()) < (4,),
+                reason="Integer HTTPError statuses require Falcon 4+",
+            ),
+        ),
+        pytest.param(
+            HTTPStatus.BAD_REQUEST,
+            id="HTTPStatus.BAD_REQUEST",
+            marks=pytest.mark.skipif(
+                (FALCON_VERSION or ()) < (4,),
+                reason="Integer HTTPError statuses require Falcon 4+",
+            ),
+        ),
+    ],
+)
+def test_raised_4xx_errors(
+    sentry_init,
+    capture_exceptions,
+    capture_items,
+    status,
+):
+    """String, integer, and http.HTTPStatus 4xx HTTPError statuses should not be captured."""
+    sentry_init(
+        integrations=[FalconIntegration()],
+    )
 
     class Resource:
         def on_get(self, req, resp):
-            raise falcon.HTTPError(falcon.HTTP_400)
+            raise falcon.HTTPError(status)
 
     app = falcon.API()
     app.add_route("/", Resource())
 
     exceptions = capture_exceptions()
-    events = capture_events()
+    events = capture_items("event")
 
     client = falcon.testing.TestClient(app)
     client.simulate_get("/")
@@ -183,34 +287,116 @@ def test_raised_4xx_errors(sentry_init, capture_exceptions, capture_events):
     assert len(events) == 0
 
 
-def test_http_status(sentry_init, capture_exceptions, capture_events):
-    """
-    This just demonstrates, that if Falcon raises a HTTPStatus with code 500
-    (instead of a HTTPError with code 500) Sentry will not capture it.
-    """
-    sentry_init(integrations=[FalconIntegration()])
+@pytest.mark.parametrize(
+    "status",
+    [
+        falcon.HTTP_508,
+        pytest.param(
+            508,
+            marks=pytest.mark.skipif(
+                (FALCON_VERSION or ()) < (4,),
+                reason="Integer HTTPStatus statuses require Falcon 4+",
+            ),
+        ),
+        pytest.param(
+            HTTPStatus.LOOP_DETECTED,
+            id="HTTPStatus.LOOP_DETECTED",
+            marks=pytest.mark.skipif(
+                (FALCON_VERSION or ()) < (4,),
+                reason="Integer HTTPStatus statuses require Falcon 4+",
+            ),
+        ),
+    ],
+)
+def test_http_status(
+    sentry_init,
+    capture_exceptions,
+    capture_items,
+    status,
+):
+    """String, integer, and http.HTTPStatus 5xx falcon.HTTPStatus exceptions are not captured."""
+    sentry_init(
+        integrations=[FalconIntegration()],
+    )
 
     class Resource:
         def on_get(self, req, resp):
-            raise falcon.http_status.HTTPStatus(falcon.HTTP_508)
+            raise falcon.http_status.HTTPStatus(status)
 
     app = falcon.API()
     app.add_route("/", Resource())
 
-    exceptions = capture_exceptions()
-    events = capture_events()
-
     client = falcon.testing.TestClient(app)
+
+    exceptions = capture_exceptions()
+    events = capture_items("event")
+
     client.simulate_get("/")
 
     assert len(exceptions) == 0
     assert len(events) == 0
 
 
-def test_falcon_large_json_request(sentry_init, capture_events):
-    sentry_init(integrations=[FalconIntegration()], max_request_body_size="always")
+@pytest.mark.parametrize(
+    "status",
+    [
+        400,
+        pytest.param(HTTPStatus.BAD_REQUEST, id="HTTPStatus.BAD_REQUEST"),
+        499,
+        500,
+        pytest.param(
+            HTTPStatus.INTERNAL_SERVER_ERROR, id="HTTPStatus.INTERNAL_SERVER_ERROR"
+        ),
+        599,
+        600,
+    ],
+)
+def test_integer_response_status(sentry_init, capture_items, status):
+    """A handler's integer or HTTPStatus response status should capture only 5xx errors."""
+    sentry_init(
+        integrations=[FalconIntegration()],
+    )
 
-    data = {"foo": {"bar": "a" * (DEFAULT_MAX_VALUE_LENGTH + 10)}}
+    class Resource:
+        def on_get(self, req, resp):
+            raise ValueError("handled error")
+
+    def error_handler(req, resp, ex, params):
+        resp.status = status
+
+    app = falcon.API()
+    app.add_route("/", Resource())
+    app.add_error_handler(ValueError, error_handler)
+    items = capture_items("event")
+
+    response = falcon.testing.TestClient(app).simulate_get("/")
+
+    # this exists in falcon >= 3
+    assert response.status_code == status
+    if 500 <= status < 600:
+        (event,) = (item.payload for item in items)
+        exception = event["exception"]["values"][-1]
+        assert exception["type"] == "ValueError"
+        assert exception["value"] == "handled error"
+        assert exception["mechanism"]["type"] == "falcon"
+        assert exception["mechanism"]["handled"] is False
+    else:
+        assert not items
+
+
+@pytest.mark.parametrize("max_value_length", [1024, None])
+def test_falcon_large_json_request(
+    sentry_init,
+    capture_items,
+    max_value_length,
+):
+    sentry_init(
+        integrations=[FalconIntegration()],
+        max_request_body_size="always",
+        max_value_length=max_value_length,
+    )
+
+    data = {"foo": {"bar": "a" * (1034)}}
 
     class Resource:
         def on_post(self, req, resp):
@@ -221,27 +407,45 @@ def test_falcon_large_json_request(sentry_init, capture_events):
     app = falcon.API()
     app.add_route("/", Resource())
 
-    events = capture_events()
-
     client = falcon.testing.TestClient(app)
+
+    items = capture_items("event")
+
     response = client.simulate_post("/", json=data)
     assert response.status == falcon.HTTP_200
 
-    (event,) = events
-    assert event["_meta"]["request"]["data"]["foo"]["bar"] == {
-        "": {
-            "len": DEFAULT_MAX_VALUE_LENGTH + 10,
-            "rem": [
-                ["!limit", "x", DEFAULT_MAX_VALUE_LENGTH - 3, DEFAULT_MAX_VALUE_LENGTH]
-            ],
+    (event,) = (item.payload for item in items)
+    if max_value_length:
+        assert event["_meta"]["request"]["data"]["foo"]["bar"] == {
+            "": {
+                "len": 1034,
+                "rem": [["!limit", "x", 1021, 1024]],
+            }
         }
-    }
-    assert len(event["request"]["data"]["foo"]["bar"]) == DEFAULT_MAX_VALUE_LENGTH
+        assert len(event["request"]["data"]["foo"]["bar"]) == 1024
+    else:
+        assert len(event["request"]["data"]["foo"]["bar"]) == 1034
 
 
 @pytest.mark.parametrize("data", [{}, []], ids=["empty-dict", "empty-list"])
-def test_falcon_empty_json_request(sentry_init, capture_events, data):
-    sentry_init(integrations=[FalconIntegration()])
+@pytest.mark.parametrize(
+    "data_collection, expect_body",
+    [
+        pytest.param({}, True, id="default-http-bodies"),
+        pytest.param({"http_bodies": []}, False, id="no-http-bodies"),
+    ],
+)
+def test_falcon_empty_json_request(
+    sentry_init,
+    capture_items,
+    data,
+    data_collection,
+    expect_body,
+):
+    sentry_init(
+        integrations=[FalconIntegration()],
+        data_collection=data_collection,
+    )
 
     class Resource:
         def on_post(self, req, resp):
@@ -252,18 +456,27 @@ def test_falcon_empty_json_request(sentry_init, capture_events, data):
     app = falcon.API()
     app.add_route("/", Resource())
 
-    events = capture_events()
-
     client = falcon.testing.TestClient(app)
+
+    items = capture_items("event")
+
     response = client.simulate_post("/", json=data)
     assert response.status == falcon.HTTP_200
 
-    (event,) = events
-    assert event["request"]["data"] == data
+    (event,) = (item.payload for item in items)
+    if expect_body:
+        assert event["request"]["data"] == data
+    else:
+        assert "data" not in event["request"]
 
 
-def test_falcon_raw_data_request(sentry_init, capture_events):
-    sentry_init(integrations=[FalconIntegration()])
+def test_falcon_raw_data_request(
+    sentry_init,
+    capture_items,
+):
+    sentry_init(
+        integrations=[FalconIntegration()],
+    )
 
     class Resource:
         def on_post(self, req, resp):
@@ -273,20 +486,24 @@ def test_falcon_raw_data_request(sentry_init, capture_events):
     app = falcon.API()
     app.add_route("/", Resource())
 
-    events = capture_events()
-
     client = falcon.testing.TestClient(app)
+
+    items = capture_items("event")
+
     response = client.simulate_post("/", body="hi")
     assert response.status == falcon.HTTP_200
 
-    (event,) = events
+    (event,) = (item.payload for item in items)
     assert event["request"]["headers"]["Content-Length"] == "2"
     assert event["request"]["data"] == ""
 
 
-def test_logging(sentry_init, capture_events):
+def test_logging(
+    sentry_init,
+    capture_items,
+):
     sentry_init(
-        integrations=[FalconIntegration(), LoggingIntegration(event_level="ERROR")]
+        integrations=[FalconIntegration(), LoggingIntegration(event_level="ERROR")],
     )
 
     logger = logging.getLogger()
@@ -300,12 +517,13 @@ def test_logging(sentry_init, capture_events):
 
     app.add_route("/", Resource())
 
-    events = capture_events()
-
     client = falcon.testing.TestClient(app)
+
+    items = capture_items("event")
+
     client.simulate_get("/")
 
-    (event,) = events
+    (event,) = (item.payload for item in items)
     assert event["level"] == "error"
 
 
@@ -332,8 +550,13 @@ def test_500(sentry_init):
     assert response.json == {"message": "Sentry error."}
 
 
-def test_error_in_errorhandler(sentry_init, capture_events):
-    sentry_init(integrations=[FalconIntegration()])
+def test_error_in_errorhandler(
+    sentry_init,
+    capture_items,
+):
+    sentry_init(
+        integrations=[FalconIntegration()],
+    )
 
     app = falcon.API()
 
@@ -347,24 +570,27 @@ def test_error_in_errorhandler(sentry_init, capture_events):
         1 / 0
 
     app.add_error_handler(Exception, http500_handler)
-
-    events = capture_events()
-
     client = falcon.testing.TestClient(app)
+
+    items = capture_items("event")
 
     with pytest.raises(ZeroDivisionError):
         client.simulate_get("/")
 
-    (event,) = events
+    (event,) = (item.payload for item in items)
 
     last_ex_values = event["exception"]["values"][-1]
     assert last_ex_values["type"] == "ZeroDivisionError"
     assert last_ex_values["stacktrace"]["frames"][-1]["vars"]["ex"] == "ValueError()"
 
 
-def test_bad_request_not_captured(sentry_init, capture_events):
-    sentry_init(integrations=[FalconIntegration()])
-    events = capture_events()
+def test_bad_request_not_captured(
+    sentry_init,
+    capture_items,
+):
+    sentry_init(
+        integrations=[FalconIntegration()],
+    )
 
     app = falcon.API()
 
@@ -376,16 +602,20 @@ def test_bad_request_not_captured(sentry_init, capture_events):
 
     client = falcon.testing.TestClient(app)
 
+    events = capture_items("event")
+
     client.simulate_get("/")
 
     assert not events
 
 
-def test_does_not_leak_scope(sentry_init, capture_events):
-    sentry_init(integrations=[FalconIntegration()])
-    events = capture_events()
-
-    sentry_sdk.get_isolation_scope().set_tag("request_data", False)
+def test_does_not_leak_scope(
+    sentry_init,
+    capture_items,
+):
+    sentry_init(
+        integrations=[FalconIntegration()],
+    )
 
     app = falcon.API()
 
@@ -404,6 +634,11 @@ def test_does_not_leak_scope(sentry_init, capture_events):
     app.add_route("/", Resource())
 
     client = falcon.testing.TestClient(app)
+
+    events = capture_items("event")
+
+    sentry_sdk.get_isolation_scope().set_tag("request_data", False)
+
     response = client.simulate_get("/")
 
     expected_response = "".join(str(row) + "\n" for row in range(1000))
@@ -412,9 +647,6 @@ def test_does_not_leak_scope(sentry_init, capture_events):
     assert not sentry_sdk.get_isolation_scope()._tags["request_data"]
 
 
-@pytest.mark.skipif(
-    not hasattr(falcon, "asgi"), reason="This Falcon version lacks ASGI support."
-)
 def test_falcon_not_breaking_asgi(sentry_init):
     """
     This test simply verifies that the Falcon integration does not break ASGI
@@ -423,7 +655,9 @@ def test_falcon_not_breaking_asgi(sentry_init):
     The test does not verify ASGI Falcon support, since our Falcon integration
     currently lacks support for ASGI Falcon apps.
     """
-    sentry_init(integrations=[FalconIntegration()])
+    sentry_init(
+        integrations=[FalconIntegration()],
+    )
 
     asgi_app = falcon.asgi.App()
 
@@ -433,39 +667,49 @@ def test_falcon_not_breaking_asgi(sentry_init):
         pytest.fail("Falcon integration causing errors in ASGI apps.")
 
 
-@pytest.mark.skipif(
-    (FALCON_VERSION or ()) < (3,),
-    reason="The Sentry Falcon integration only supports custom error handlers on Falcon 3+",
-)
-def test_falcon_custom_error_handler(sentry_init, make_app, capture_events):
+def test_falcon_custom_error_handler(
+    sentry_init,
+    make_app,
+    capture_items,
+):
     """
     When a custom error handler handles what otherwise would have resulted in a 5xx error,
     changing the HTTP status to a non-5xx status, no error event should be sent to Sentry.
     """
-    sentry_init(integrations=[FalconIntegration()])
-    events = capture_events()
+    sentry_init(
+        integrations=[FalconIntegration()],
+    )
 
     app = make_app()
     client = falcon.testing.TestClient(app)
+
+    events = capture_items("event")
 
     client.simulate_get("/custom-error")
 
     assert len(events) == 0
 
 
-def test_span_origin(sentry_init, capture_events, make_client):
+def test_span_origin(
+    sentry_init,
+    capture_items,
+    make_client,
+):
     sentry_init(
         integrations=[FalconIntegration()],
         traces_sample_rate=1.0,
     )
-    events = capture_events()
 
     client = make_client()
+
+    items = capture_items("span")
+
     client.simulate_get("/message")
 
-    (_, event) = events
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
 
-    assert event["contexts"]["trace"]["origin"] == "auto.http.falcon"
+    assert spans[0]["attributes"]["sentry.origin"] == "auto.http.falcon"
 
 
 def test_falcon_request_media(sentry_init):
@@ -494,7 +738,9 @@ def test_falcon_request_media(sentry_init):
             test_passed = raw_data != b""
             test_failure_reason = "request body has been read"
 
-    sentry_init(integrations=[FalconIntegration()])
+    sentry_init(
+        integrations=[FalconIntegration()],
+    )
 
     try:
         app_class = falcon.App  # Falcon ≥3.0

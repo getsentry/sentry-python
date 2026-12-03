@@ -1,18 +1,19 @@
+from typing import TYPE_CHECKING
+
 import sentry_sdk
 from sentry_sdk.consts import OP
 from sentry_sdk.integrations import DidNotEnable
 from sentry_sdk.integrations.grpc.consts import SPAN_ORIGIN
-from sentry_sdk.tracing import Transaction, TransactionSource
-
-from typing import TYPE_CHECKING
+from sentry_sdk.traces import SegmentNameSource
 
 if TYPE_CHECKING:
     from typing import Callable, Optional
+
     from google.protobuf.message import Message
 
 try:
     import grpc
-    from grpc import ServicerContext, HandlerCallDetails, RpcMethodHandler
+    from grpc import HandlerCallDetails, RpcMethodHandler, ServicerContext
 except ImportError:
     raise DidNotEnable("grpcio is not installed")
 
@@ -22,7 +23,7 @@ class ServerInterceptor(grpc.ServerInterceptor):  # type: ignore
         self: "ServerInterceptor",
         find_name: "Optional[Callable[[ServicerContext], str]]" = None,
     ) -> None:
-        self._find_method_name = find_name or ServerInterceptor._find_name
+        self._custom_find_name = find_name
 
         super().__init__()
 
@@ -35,26 +36,32 @@ class ServerInterceptor(grpc.ServerInterceptor):  # type: ignore
         if not handler or not handler.unary_unary:
             return handler
 
+        method_name = handler_call_details.method
+        custom_find_name = self._custom_find_name
+
         def behavior(request: "Message", context: "ServicerContext") -> "Message":
             with sentry_sdk.isolation_scope():
-                name = self._find_method_name(context)
+                name = custom_find_name(context) if custom_find_name else method_name
 
                 if name:
                     metadata = dict(context.invocation_metadata())
 
-                    transaction = sentry_sdk.continue_trace(
-                        metadata,
-                        op=OP.GRPC_SERVER,
-                        name=name,
-                        source=TransactionSource.CUSTOM,
-                        origin=SPAN_ORIGIN,
-                    )
+                    sentry_sdk.continue_trace(metadata)
 
-                    with sentry_sdk.start_transaction(transaction=transaction):
+                    with sentry_sdk.start_span(
+                        name=name,
+                        attributes={
+                            "sentry.op": OP.GRPC_SERVER,
+                            "sentry.segment.name.source": SegmentNameSource.CUSTOM.value,
+                            "sentry.origin": SPAN_ORIGIN,
+                        },
+                        parent_span=None,
+                    ):
                         try:
                             return handler.unary_unary(request, context)
                         except BaseException as e:
                             raise e
+
                 else:
                     return handler.unary_unary(request, context)
 
@@ -63,7 +70,3 @@ class ServerInterceptor(grpc.ServerInterceptor):  # type: ignore
             request_deserializer=handler.request_deserializer,
             response_serializer=handler.response_serializer,
         )
-
-    @staticmethod
-    def _find_name(context: "ServicerContext") -> str:
-        return context._rpc_event.call_details.method.decode()

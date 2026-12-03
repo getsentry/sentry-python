@@ -9,23 +9,28 @@ on:
 jobs:
   update-tox:
     name: Update test matrix
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
 
     permissions:
       contents: write
       pull-requests: write
 
     steps:
-      - name: Setup Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: 3.14t
-
       - name: Checkout repo
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          cache-python: true
+
+      - name: Pre-install Python interpreters
+        run: |
+          uv python install 3.8 3.9 3.10 3.11 3.12 3.13 3.14 3.14t
 
       - name: Configure git
         run: |
@@ -33,6 +38,8 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
 
       - name: Run generate-test-files.sh
+        env:
+          PYTHONUNBUFFERED: "1"
         run: |
           set -e
           sh scripts/generate-test-files.sh
@@ -42,7 +49,7 @@ jobs:
         run: |
           COMMIT_TITLE="ci: 🤖 Update test matrix with new releases"
           DATE=`date +%m/%d`
-          BRANCH_NAME="toxgen/update"
+          BRANCH_NAME="toxgen/update-`date +%m-%d`"
 
           git checkout -B "$BRANCH_NAME"
           git add --all
@@ -54,12 +61,16 @@ jobs:
           echo "date=$DATE" >> $GITHUB_OUTPUT
 
       - name: Create pull request
-        uses: actions/github-script@v8
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          BRANCH_NAME: ${{ steps.create-branch.outputs.branch_name }}
+          COMMIT_TITLE: ${{ steps.create-branch.outputs.commit_title }}
+          DATE: ${{ steps.create-branch.outputs.date }}
         with:
           script: |
-            const branchName = '${{ steps.create-branch.outputs.branch_name }}';
-            const commitTitle = '${{ steps.create-branch.outputs.commit_title }}';
-            const date = '${{ steps.create-branch.outputs.date }}';
+            const branchName = process.env.BRANCH_NAME;
+            const commitTitle = process.env.COMMIT_TITLE;
+            const date = process.env.DATE;
             const prBody = `Update our test matrix with new releases of integrated frameworks and libraries.
 
             ## How it works
@@ -78,20 +89,21 @@ jobs:
 
             // Close existing toxgen PRs as they're now obsolete
 
-            const { data: existingPRs } = await github.rest.pulls.list({
+            const existingPRs = await github.paginate(github.rest.pulls.list, {
                 owner: context.repo.owner,
                 repo: context.repo.repo,
-                head: `${context.repo.owner}:${branchName}`,
                 state: 'open'
             });
 
             for (const pr of existingPRs) {
-                await github.rest.pulls.update({
-                    owner: context.repo.owner,
-                    repo: context.repo.repo,
-                    pull_number: pr.number,
-                    state: 'closed'
-                })
+                if (pr.head.ref.startsWith('toxgen/')) {
+                    await github.rest.pulls.update({
+                        owner: context.repo.owner,
+                        repo: context.repo.repo,
+                        pull_number: pr.number,
+                        state: 'closed'
+                    })
+                }
             };
 
             const { data: pr } = await github.rest.pulls.create({
@@ -99,7 +111,7 @@ jobs:
                 repo: context.repo.repo,
                 title: commitTitle + ' (' + date + ')',
                 head: branchName,
-                base: '${{ github.ref_name }}',
+                base: 'master',
                 body: prBody,
             });
 

@@ -1,7 +1,10 @@
 import asyncio
 import inspect
 import sys
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, Mock, patch
+
+if sys.version_info >= (3, 8):
+    from unittest.mock import AsyncMock
 
 import pytest
 
@@ -9,8 +12,8 @@ import sentry_sdk
 from sentry_sdk.consts import OP
 from sentry_sdk.integrations.asyncio import (
     AsyncioIntegration,
-    patch_asyncio,
     enable_asyncio_integration,
+    patch_asyncio,
 )
 
 try:
@@ -21,6 +24,11 @@ except ImportError:
 
 minimum_python_38 = pytest.mark.skipif(
     sys.version_info < (3, 8), reason="Asyncio tests need Python >= 3.8"
+)
+
+
+minimum_python_39 = pytest.mark.skipif(
+    sys.version_info < (3, 9), reason="Test requires Python >= 3.9"
 )
 
 
@@ -57,94 +65,85 @@ def get_sentry_task_factory(mock_get_running_loop):
 @pytest.mark.asyncio(loop_scope="module")
 async def test_create_task(
     sentry_init,
-    capture_events,
+    capture_items,
 ):
     sentry_init(
         traces_sample_rate=1.0,
-        send_default_pii=True,
-        integrations=[
-            AsyncioIntegration(),
-        ],
+        integrations=[AsyncioIntegration()],
     )
 
-    events = capture_events()
+    items = capture_items("span")
 
-    with sentry_sdk.start_transaction(name="test_transaction_for_create_task"):
-        with sentry_sdk.start_span(op="root", name="not so important"):
-            foo_task = asyncio.create_task(foo())
-            bar_task = asyncio.create_task(bar())
+    with sentry_sdk.start_span(
+        name="not so important", attributes={"sentry.op": "root"}
+    ):
+        foo_task = asyncio.create_task(foo())
+        bar_task = asyncio.create_task(bar())
 
-            if hasattr(foo_task.get_coro(), "__name__"):
-                assert foo_task.get_coro().__name__ == "foo"
-            if hasattr(bar_task.get_coro(), "__name__"):
-                assert bar_task.get_coro().__name__ == "bar"
+        if hasattr(foo_task.get_coro(), "__name__"):
+            assert foo_task.get_coro().__name__ == "foo"
+        if hasattr(bar_task.get_coro(), "__name__"):
+            assert bar_task.get_coro().__name__ == "bar"
 
-            tasks = [foo_task, bar_task]
+        tasks = [foo_task, bar_task]
 
-            await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
 
     sentry_sdk.flush()
 
-    (transaction_event,) = events
+    segment = items.pop().payload
 
-    assert transaction_event["spans"][0]["op"] == "root"
-    assert transaction_event["spans"][0]["description"] == "not so important"
+    assert segment["is_segment"] is True
+    assert segment["name"] == "not so important"
+    assert segment["attributes"]["sentry.op"] == "root"
 
-    assert transaction_event["spans"][1]["op"] == OP.FUNCTION
-    assert transaction_event["spans"][1]["description"] == "foo"
-    assert (
-        transaction_event["spans"][1]["parent_span_id"]
-        == transaction_event["spans"][0]["span_id"]
-    )
+    spans = [item.payload for item in items]
+    assert len(spans) == 2
 
-    assert transaction_event["spans"][2]["op"] == OP.FUNCTION
-    assert transaction_event["spans"][2]["description"] == "bar"
-    assert (
-        transaction_event["spans"][2]["parent_span_id"]
-        == transaction_event["spans"][0]["span_id"]
-    )
+    assert spans[0]["attributes"]["sentry.op"] == OP.FUNCTION
+    assert spans[0]["name"] == "foo"
+    assert spans[0]["parent_span_id"] == segment["span_id"]
+
+    assert spans[1]["attributes"]["sentry.op"] == OP.FUNCTION
+    assert spans[1]["name"] == "bar"
+    assert spans[1]["parent_span_id"] == segment["span_id"]
 
 
 @minimum_python_38
 @pytest.mark.asyncio(loop_scope="module")
 async def test_gather(
     sentry_init,
-    capture_events,
+    capture_items,
 ):
     sentry_init(
         traces_sample_rate=1.0,
-        send_default_pii=True,
-        integrations=[
-            AsyncioIntegration(),
-        ],
+        integrations=[AsyncioIntegration()],
     )
 
-    events = capture_events()
+    items = capture_items("span")
 
-    with sentry_sdk.start_transaction(name="test_transaction_for_gather"):
-        with sentry_sdk.start_span(op="root", name="not so important"):
-            await asyncio.gather(foo(), bar(), return_exceptions=True)
+    with sentry_sdk.start_span(
+        name="not so important", attributes={"sentry.op": "root"}
+    ):
+        await asyncio.gather(foo(), bar(), return_exceptions=True)
 
     sentry_sdk.flush()
 
-    (transaction_event,) = events
+    segment = items.pop().payload
+    assert segment["is_segment"] is True
+    assert segment["name"] == "not so important"
+    assert segment["attributes"]["sentry.op"] == "root"
 
-    assert transaction_event["spans"][0]["op"] == "root"
-    assert transaction_event["spans"][0]["description"] == "not so important"
+    spans = [item.payload for item in items]
+    assert len(spans) == 2
 
-    assert transaction_event["spans"][1]["op"] == OP.FUNCTION
-    assert transaction_event["spans"][1]["description"] == "foo"
-    assert (
-        transaction_event["spans"][1]["parent_span_id"]
-        == transaction_event["spans"][0]["span_id"]
-    )
+    assert spans[0]["attributes"]["sentry.op"] == OP.FUNCTION
+    assert spans[0]["name"] == "foo"
+    assert spans[0]["parent_span_id"] == segment["span_id"]
 
-    assert transaction_event["spans"][2]["op"] == OP.FUNCTION
-    assert transaction_event["spans"][2]["description"] == "bar"
-    assert (
-        transaction_event["spans"][2]["parent_span_id"]
-        == transaction_event["spans"][0]["span_id"]
-    )
+    assert spans[1]["attributes"]["sentry.op"] == OP.FUNCTION
+    assert spans[1]["name"] == "bar"
+    assert spans[1]["parent_span_id"] == segment["span_id"]
 
 
 @minimum_python_38
@@ -155,22 +154,19 @@ async def test_exception(
 ):
     sentry_init(
         traces_sample_rate=1.0,
-        send_default_pii=True,
-        integrations=[
-            AsyncioIntegration(),
-        ],
+        integrations=[AsyncioIntegration()],
     )
 
     events = capture_events()
 
-    with sentry_sdk.start_transaction(name="test_exception"):
-        with sentry_sdk.start_span(op="root", name="not so important"):
+    with sentry_sdk.start_span(name="test_exception", parent_span=None):
+        with sentry_sdk.start_span(name="not so important"):
             tasks = [asyncio.create_task(boom()), asyncio.create_task(bar())]
             await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
 
     sentry_sdk.flush()
 
-    (error_event, _) = events
+    (error_event,) = events
 
     assert error_event["transaction"] == "test_exception"
     assert error_event["contexts"]["trace"]["op"] == "function"
@@ -184,9 +180,7 @@ async def test_exception(
 @pytest.mark.asyncio(loop_scope="module")
 async def test_task_result(sentry_init):
     sentry_init(
-        integrations=[
-            AsyncioIntegration(),
-        ],
+        integrations=[AsyncioIntegration()],
     )
 
     async def add(a, b):
@@ -203,9 +197,7 @@ async def test_task_with_context(sentry_init):
     Integration test to ensure working context parameter in Python 3.11+
     """
     sentry_init(
-        integrations=[
-            AsyncioIntegration(),
-        ],
+        integrations=[AsyncioIntegration()],
     )
 
     var = ContextVar("var")
@@ -249,14 +241,14 @@ def test_patch_asyncio(mock_get_running_loop):
 @minimum_python_38
 @patch("asyncio.get_running_loop")
 @patch("sentry_sdk.integrations.asyncio.Task")
-def test_sentry_task_factory_no_factory(MockTask, mock_get_running_loop):  # noqa: N803
+def test_sentry_task_factory_no_factory(MockTask, mock_get_running_loop):
     mock_loop = mock_get_running_loop.return_value
     mock_coro = MagicMock()
 
     # Set the original task factory to None
     mock_loop.get_task_factory.return_value = None
 
-    # Retieve sentry task factory (since it is an inner function within patch_asyncio)
+    # Retrieve sentry task factory (since it is an inner function within patch_asyncio)
     sentry_task_factory = get_sentry_task_factory(mock_get_running_loop)
 
     # The call we are testing
@@ -270,6 +262,7 @@ def test_sentry_task_factory_no_factory(MockTask, mock_get_running_loop):  # noq
 
     coro_param, *_ = task_args
     assert inspect.iscoroutine(coro_param)
+    coro_param.close()
 
     assert "loop" in task_kwargs
     assert task_kwargs["loop"] == mock_loop
@@ -285,7 +278,7 @@ def test_sentry_task_factory_with_factory(mock_get_running_loop):
     orig_task_factory = mock_loop.get_task_factory.return_value
     orig_task_factory._is_sentry_task_factory = False
 
-    # Retieve sentry task factory (since it is an inner function within patch_asyncio)
+    # Retrieve sentry task factory (since it is an inner function within patch_asyncio)
     sentry_task_factory = get_sentry_task_factory(mock_get_running_loop)
 
     # The call we are testing
@@ -300,6 +293,7 @@ def test_sentry_task_factory_with_factory(mock_get_running_loop):
     loop_arg, coro_arg = task_factory_args
     assert loop_arg == mock_loop
     assert inspect.iscoroutine(coro_arg)
+    coro_arg.close()
 
 
 @minimum_python_311
@@ -307,7 +301,7 @@ def test_sentry_task_factory_with_factory(mock_get_running_loop):
 @patch("sentry_sdk.integrations.asyncio.Task")
 def test_sentry_task_factory_context_no_factory(
     MockTask,
-    mock_get_running_loop,  # noqa: N803
+    mock_get_running_loop,
 ):
     mock_loop = mock_get_running_loop.return_value
     mock_coro = MagicMock()
@@ -316,7 +310,7 @@ def test_sentry_task_factory_context_no_factory(
     # Set the original task factory to None
     mock_loop.get_task_factory.return_value = None
 
-    # Retieve sentry task factory (since it is an inner function within patch_asyncio)
+    # Retrieve sentry task factory (since it is an inner function within patch_asyncio)
     sentry_task_factory = get_sentry_task_factory(mock_get_running_loop)
 
     # The call we are testing
@@ -330,6 +324,7 @@ def test_sentry_task_factory_context_no_factory(
 
     coro_param, *_ = task_args
     assert inspect.iscoroutine(coro_param)
+    coro_param.close()
 
     assert "loop" in task_kwargs
     assert task_kwargs["loop"] == mock_loop
@@ -348,7 +343,7 @@ def test_sentry_task_factory_context_with_factory(mock_get_running_loop):
     orig_task_factory = mock_loop.get_task_factory.return_value
     orig_task_factory._is_sentry_task_factory = False
 
-    # Retieve sentry task factory (since it is an inner function within patch_asyncio)
+    # Retrieve sentry task factory (since it is an inner function within patch_asyncio)
     sentry_task_factory = get_sentry_task_factory(mock_get_running_loop)
 
     # The call we are testing
@@ -363,6 +358,7 @@ def test_sentry_task_factory_context_with_factory(mock_get_running_loop):
     loop_arg, coro_arg = task_factory_args
     assert loop_arg == mock_loop
     assert inspect.iscoroutine(coro_arg)
+    coro_arg.close()
 
     assert "context" in task_factory_kwargs
     assert task_factory_kwargs["context"] == mock_context
@@ -372,16 +368,16 @@ def test_sentry_task_factory_context_with_factory(mock_get_running_loop):
 @pytest.mark.asyncio(loop_scope="module")
 async def test_span_origin(
     sentry_init,
-    capture_events,
+    capture_items,
 ):
     sentry_init(
         integrations=[AsyncioIntegration()],
         traces_sample_rate=1.0,
     )
 
-    events = capture_events()
+    items = capture_items("span")
 
-    with sentry_sdk.start_transaction(name="something"):
+    with sentry_sdk.start_span(name="something"):
         tasks = [
             asyncio.create_task(foo()),
         ]
@@ -389,46 +385,50 @@ async def test_span_origin(
 
     sentry_sdk.flush()
 
-    (event,) = events
+    segment = items.pop().payload
+    assert segment["is_segment"] is True
+    assert segment["attributes"]["sentry.origin"] == "manual"
 
-    assert event["contexts"]["trace"]["origin"] == "manual"
-    assert event["spans"][0]["origin"] == "auto.function.asyncio"
+    spans = [item.payload for item in items]
+    assert len(spans) == 1
+    assert spans[0]["attributes"]["sentry.origin"] == "auto.function.asyncio"
 
 
 @minimum_python_38
 @pytest.mark.asyncio
 async def test_task_spans_false(
     sentry_init,
-    capture_events,
+    capture_items,
     uninstall_integration,
 ):
     uninstall_integration("asyncio")
 
     sentry_init(
         traces_sample_rate=1.0,
-        integrations=[
-            AsyncioIntegration(task_spans=False),
-        ],
+        integrations=[AsyncioIntegration(task_spans=False)],
     )
 
-    events = capture_events()
+    items = capture_items("span")
 
-    with sentry_sdk.start_transaction(name="test_no_spans"):
+    with sentry_sdk.start_span(name="test_no_spans"):
         tasks = [asyncio.create_task(foo()), asyncio.create_task(bar())]
         await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
 
     sentry_sdk.flush()
 
-    (transaction_event,) = events
+    segment = items.pop().payload
+    assert segment["is_segment"] is True
+    assert segment["name"] == "test_no_spans"
 
-    assert not transaction_event["spans"]
+    spans = [item.payload for item in items]
+    assert len(spans) == 0
 
 
 @minimum_python_38
 @pytest.mark.asyncio
 async def test_enable_asyncio_integration_with_task_spans_false(
     sentry_init,
-    capture_events,
+    capture_items,
     uninstall_integration,
 ):
     """
@@ -436,7 +436,9 @@ async def test_enable_asyncio_integration_with_task_spans_false(
     """
     uninstall_integration("asyncio")
 
-    sentry_init(traces_sample_rate=1.0)
+    sentry_init(
+        traces_sample_rate=1.0,
+    )
 
     assert "asyncio" not in sentry_sdk.get_client().integrations
 
@@ -445,52 +447,69 @@ async def test_enable_asyncio_integration_with_task_spans_false(
     assert "asyncio" in sentry_sdk.get_client().integrations
     assert sentry_sdk.get_client().integrations["asyncio"].task_spans is False
 
-    events = capture_events()
+    items = capture_items("span")
 
-    with sentry_sdk.start_transaction(name="test"):
+    with sentry_sdk.start_span(name="test"):
         await asyncio.create_task(foo())
 
     sentry_sdk.flush()
 
-    (transaction,) = events
-    assert not transaction["spans"]
+    segment = items.pop().payload
+    assert segment["is_segment"] is True
+
+    spans = [item.payload for item in items]
+    assert len(spans) == 0
 
 
 @minimum_python_38
 @pytest.mark.asyncio
-async def test_delayed_enable_integration(sentry_init, capture_events):
-    sentry_init(traces_sample_rate=1.0)
+async def test_delayed_enable_integration(
+    sentry_init,
+    capture_items,
+):
+    sentry_init(
+        traces_sample_rate=1.0,
+    )
 
     assert "asyncio" not in sentry_sdk.get_client().integrations
 
-    events = capture_events()
+    items = capture_items("span")
 
-    with sentry_sdk.start_transaction(name="test"):
+    with sentry_sdk.start_span(name="test"):
         await asyncio.create_task(foo())
 
-    assert len(events) == 1
-    (transaction,) = events
-    assert not transaction["spans"]
+    sentry_sdk.flush()
+
+    assert len(items) == 1
+    assert items[0].payload.get("is_segment") is True
+
+    items.clear()
 
     enable_asyncio_integration()
 
-    events = capture_events()
-
     assert "asyncio" in sentry_sdk.get_client().integrations
 
-    with sentry_sdk.start_transaction(name="test"):
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name="test"):
         await asyncio.create_task(foo())
 
-    assert len(events) == 1
-    (transaction,) = events
-    assert transaction["spans"]
-    assert transaction["spans"][0]["origin"] == "auto.function.asyncio"
+    sentry_sdk.flush()
+
+    segment = items.pop().payload
+    assert segment["is_segment"] is True
+
+    spans = [item.payload for item in items]
+    assert len(spans) == 1
+    assert spans[0]["attributes"]["sentry.origin"] == "auto.function.asyncio"
 
 
 @minimum_python_38
 @pytest.mark.asyncio
-async def test_delayed_enable_integration_with_options(sentry_init, capture_events):
-    sentry_init(traces_sample_rate=1.0)
+async def test_delayed_enable_integration_with_options(sentry_init):
+    sentry_init(
+        traces_sample_rate=1.0,
+    )
 
     assert "asyncio" not in sentry_sdk.get_client().integrations
 
@@ -517,7 +536,10 @@ async def test_delayed_enable_enabled_integration(sentry_init, uninstall_integra
     uninstall_integration("asyncio")
 
     integration = AsyncioIntegration()
-    sentry_init(integrations=[integration], traces_sample_rate=1.0)
+    sentry_init(
+        integrations=[integration],
+        traces_sample_rate=1.0,
+    )
 
     assert "asyncio" in sentry_sdk.get_client().integrations
 
@@ -537,30 +559,154 @@ async def test_delayed_enable_enabled_integration(sentry_init, uninstall_integra
 
 @minimum_python_38
 @pytest.mark.asyncio
-async def test_delayed_enable_integration_after_disabling(sentry_init, capture_events):
-    sentry_init(disabled_integrations=[AsyncioIntegration()], traces_sample_rate=1.0)
+async def test_delayed_enable_integration_after_disabling(
+    sentry_init,
+    capture_items,
+):
+    sentry_init(
+        disabled_integrations=[AsyncioIntegration()],
+        traces_sample_rate=1.0,
+    )
 
     assert "asyncio" not in sentry_sdk.get_client().integrations
 
-    events = capture_events()
+    items = capture_items("span")
 
-    with sentry_sdk.start_transaction(name="test"):
+    with sentry_sdk.start_span(name="test"):
         await asyncio.create_task(foo())
 
-    assert len(events) == 1
-    (transaction,) = events
-    assert not transaction["spans"]
+    sentry_sdk.flush()
+
+    assert len(items) == 1
+    assert items[0].payload.get("is_segment") is True
+
+    items.clear()
 
     enable_asyncio_integration()
 
-    events = capture_events()
-
     assert "asyncio" in sentry_sdk.get_client().integrations
 
-    with sentry_sdk.start_transaction(name="test"):
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name="test"):
         await asyncio.create_task(foo())
 
-    assert len(events) == 1
-    (transaction,) = events
-    assert transaction["spans"]
-    assert transaction["spans"][0]["origin"] == "auto.function.asyncio"
+    sentry_sdk.flush()
+
+    segment = items.pop().payload
+    assert segment["is_segment"] is True
+
+    spans = [item.payload for item in items]
+    assert len(spans) == 1
+    assert spans[0]["attributes"]["sentry.origin"] == "auto.function.asyncio"
+
+
+@minimum_python_39
+@pytest.mark.asyncio(loop_scope="module")
+async def test_internal_tasks_not_wrapped(
+    sentry_init,
+    capture_items,
+):
+    from sentry_sdk.utils import mark_sentry_task_internal
+
+    sentry_init(
+        integrations=[AsyncioIntegration()],
+        traces_sample_rate=1.0,
+    )
+
+    async def user_task():
+        await asyncio.sleep(0.01)
+        return "user_result"
+
+    async def internal_task():
+        await asyncio.sleep(0.01)
+        return "internal_result"
+
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name="test_streamed_span"):
+        user_task_obj = asyncio.create_task(user_task())
+
+        with mark_sentry_task_internal():
+            internal_task_obj = asyncio.create_task(internal_task())
+
+        user_result = await user_task_obj
+        internal_result = await internal_task_obj
+
+    assert user_result == "user_result"
+    assert internal_result == "internal_result"
+
+    sentry_sdk.flush()
+
+    assert len(items) == 2
+
+    segment = items.pop().payload
+    assert segment["is_segment"] is True
+    assert segment["name"] == "test_streamed_span"
+
+    spans = [item.payload for item in items]
+    assert len(spans) == 1
+    assert spans[0]["name"].endswith("user_task")
+
+
+@minimum_python_38
+def test_loop_close_patching(sentry_init):
+    sentry_init(
+        integrations=[AsyncioIntegration()],
+    )
+
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+
+    try:
+        with patch("asyncio.get_running_loop", return_value=loop):
+            assert not hasattr(loop, "_sentry_flush_patched")
+            AsyncioIntegration.setup_once()
+            assert hasattr(loop, "_sentry_flush_patched")
+            assert loop._sentry_flush_patched is True
+
+    finally:
+        if not loop.is_closed():
+            loop.close()
+
+
+@minimum_python_38
+def test_loop_close_flushes_async_transport(sentry_init):
+    from sentry_sdk.transport import ASYNC_TRANSPORT_AVAILABLE, AsyncHttpTransport
+
+    if not ASYNC_TRANSPORT_AVAILABLE:
+        pytest.skip("httpcore[asyncio] not installed")
+
+    sentry_init(
+        integrations=[AsyncioIntegration()],
+    )
+
+    # Save the current event loop to restore it later
+    try:
+        original_loop = asyncio.get_event_loop()
+    except RuntimeError:
+        original_loop = None
+
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+
+    try:
+        with patch("asyncio.get_running_loop", return_value=loop):
+            AsyncioIntegration.setup_once()
+
+        mock_client = Mock()
+        mock_transport = Mock(spec=AsyncHttpTransport)
+        mock_client.transport = mock_transport
+        mock_client.close_async = AsyncMock(return_value=None)
+
+        with patch("sentry_sdk.get_client", return_value=mock_client):
+            loop.close()
+
+        mock_client.close_async.assert_called_once()
+        mock_client.close_async.assert_awaited_once()
+
+    finally:
+        if not loop.is_closed():
+            loop.close()
+        if original_loop:
+            asyncio.set_event_loop(original_loop)

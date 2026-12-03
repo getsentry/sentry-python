@@ -6,21 +6,23 @@ from dramatiq.brokers.stub import StubBroker
 from dramatiq.middleware import Middleware, SkipMessage
 
 import sentry_sdk
-from sentry_sdk import start_transaction
-from sentry_sdk.consts import SPANSTATUS
+from sentry_sdk.consts import OP, SPANDATA
 from sentry_sdk.integrations.dramatiq import DramatiqIntegration
-from sentry_sdk.integrations.logging import ignore_logger
-from sentry_sdk.tracing import Transaction, TransactionSource
+from sentry_sdk.integrations.logging import ignore_logger_for_events
 
-ignore_logger("dramatiq.worker.WorkerThread")
+ignore_logger_for_events("dramatiq.worker.WorkerThread")
 
 
 @pytest.fixture(scope="function")
 def broker(request, sentry_init):
-    sentry_init(
-        integrations=[DramatiqIntegration()],
-        traces_sample_rate=getattr(request, "param", None),
-    )
+    param = getattr(request, "param", None)
+    if isinstance(param, dict):
+        sentry_init(integrations=[DramatiqIntegration()], **param)
+    else:
+        sentry_init(
+            integrations=[DramatiqIntegration()],
+            traces_sample_rate=param,
+        )
     broker = StubBroker()
     broker.emit_after("process_boot")
     dramatiq.set_broker(broker)
@@ -68,19 +70,53 @@ def test_that_a_single_error_is_captured(broker, worker, capture_events, fail_fa
 @pytest.mark.parametrize(
     "broker,expected_span_status,fail_fast",
     [
-        (1.0, SPANSTATUS.INTERNAL_ERROR, False),
-        (1.0, SPANSTATUS.OK, False),
-        (1.0, SPANSTATUS.INTERNAL_ERROR, True),
-        (1.0, SPANSTATUS.OK, True),
+        (
+            {
+                "traces_sample_rate": 1.0,
+            },
+            "error",
+            False,
+        ),
+        (
+            {
+                "traces_sample_rate": 1.0,
+            },
+            "ok",
+            False,
+        ),
+        (
+            {
+                "traces_sample_rate": 1.0,
+            },
+            "error",
+            True,
+        ),
+        (
+            {
+                "traces_sample_rate": 1.0,
+            },
+            "ok",
+            True,
+        ),
     ],
-    ids=["error", "success", "error_fail_fast", "success_fail_fast"],
+    ids=[
+        "error",
+        "success",
+        "error_fail_fast",
+        "success_fail_fast",
+    ],
     indirect=["broker"],
 )
 def test_task_transaction(
-    broker, worker, capture_events, expected_span_status, fail_fast
+    broker,
+    worker,
+    capture_items,
+    expected_span_status,
+    fail_fast,
 ):
-    events = capture_events()
-    task_fails = expected_span_status == SPANSTATUS.INTERNAL_ERROR
+    task_fails = expected_span_status == "error"
+
+    items = capture_items("event", "span")
 
     @dramatiq.actor(max_retries=0)
     def dummy_actor(x, y):
@@ -88,44 +124,66 @@ def test_task_transaction(
 
     dummy_actor.send(1, int(not task_fails))
 
-    if expected_span_status == SPANSTATUS.INTERNAL_ERROR and fail_fast:
+    if expected_span_status == "error" and fail_fast:
         with pytest.raises(ZeroDivisionError):
             broker.join(dummy_actor.queue_name, fail_fast=fail_fast)
     else:
         broker.join(dummy_actor.queue_name, fail_fast=fail_fast)
 
     worker.join()
+    sentry_sdk.flush()
 
     if task_fails:
-        error_event = events.pop(0)
+        error_item, segment_item = items
+        error_event = error_item.payload
         exception = error_event["exception"]["values"][0]
         assert exception["type"] == "ZeroDivisionError"
         assert exception["mechanism"]["type"] == DramatiqIntegration.identifier
+    else:
+        (segment_item,) = items
 
-    (event,) = events
-    assert event["type"] == "transaction"
-    assert event["transaction"] == "dummy_actor"
-    assert event["transaction_info"] == {"source": TransactionSource.TASK}
-    assert event["contexts"]["trace"]["status"] == expected_span_status
+    segment = segment_item.payload
+    assert segment_item.type == "span"
+    assert segment["name"] == "dummy_actor"
+    assert segment["is_segment"] is True
+    assert segment["attributes"]["sentry.op"] == OP.QUEUE_PROCESS
+    assert segment["attributes"]["sentry.segment.name.source"] == "task"
+    assert (
+        segment["attributes"][SPANDATA.MESSAGING_DESTINATION_NAME]
+        == dummy_actor.queue_name
+    )
+    assert segment["status"] == ("error" if task_fails else "ok")
 
 
-@pytest.mark.parametrize("broker", [1.0], indirect=True)
-def test_dramatiq_propagate_trace(broker, worker, capture_events):
-    events = capture_events()
+@pytest.mark.parametrize(
+    "broker",
+    [
+        {
+            "traces_sample_rate": 1.0,
+        },
+    ],
+    indirect=["broker"],
+)
+def test_dramatiq_propagate_trace(broker, worker, capture_items):
+    items = capture_items("span")
 
-    @dramatiq.actor(max_retries=0)
-    def propagated_trace_task():
-        pass
+    with sentry_sdk.start_span(name="outer") as outer_span:
 
-    with start_transaction() as outer_transaction:
+        @dramatiq.actor(max_retries=0)
+        def propagated_trace_task():
+            pass
+
         propagated_trace_task.send()
         broker.join(propagated_trace_task.queue_name)
         worker.join()
 
-    assert (
-        events[0]["transaction"] == "propagated_trace_task"
-    )  # the "inner" transaction
-    assert events[0]["contexts"]["trace"]["trace_id"] == outer_transaction.trace_id
+    sentry_sdk.flush()
+
+    inner_segment, outer_segment = [i.payload for i in items]
+    assert inner_segment["name"] == "propagated_trace_task"
+    assert inner_segment["attributes"]["sentry.op"] == OP.QUEUE_PROCESS
+    assert inner_segment["trace_id"] == outer_span.trace_id
+    assert outer_segment["name"] == "outer"
 
 
 @pytest.mark.parametrize(
@@ -296,6 +354,7 @@ def test_that_multiple_errors_are_captured(broker, worker, capture_events, fail_
         True,
     ],
 )
+@pytest.mark.parametrize("broker", [{"data_collection": {}}], indirect=True)
 def test_that_message_data_is_added_as_request(
     broker, worker, capture_events, fail_fast
 ):
@@ -330,6 +389,76 @@ def test_that_message_data_is_added_as_request(
     assert request_data["options"]["max_retries"] == 0
     assert uuid.UUID(request_data["message_id"])
     assert isinstance(request_data["message_timestamp"], int)
+
+
+@pytest.mark.parametrize(
+    "broker,expect_message_data",
+    [
+        pytest.param({"data_collection": {}}, True, id="data_collection_default"),
+        pytest.param(
+            {"data_collection": {"queues": True}},
+            True,
+            id="data_collection_queues_on",
+        ),
+        pytest.param(
+            {"data_collection": {"queues": False}},
+            False,
+            id="data_collection_queues_off",
+        ),
+        pytest.param(
+            {"data_collection": {"queues": True, "http_bodies": []}},
+            True,
+            id="data_collection_queues_independent_of_http_bodies",
+        ),
+    ],
+    indirect=["broker"],
+)
+def test_that_message_data_is_gated_by_data_collection(
+    broker, worker, capture_events, expect_message_data
+):
+    events = capture_events()
+
+    @dramatiq.actor(max_retries=0)
+    def dummy_actor(x, y):
+        return x / y
+
+    dummy_actor.send_with_options(args=(1, 0), max_retries=0)
+    broker.join(dummy_actor.queue_name, fail_fast=False)
+    worker.join()
+
+    (event,) = events
+    dramatiq_context = event["contexts"]["dramatiq"]
+
+    if expect_message_data:
+        assert dramatiq_context["data"]["actor_name"] == "dummy_actor"
+        assert dramatiq_context["data"]["args"] == [1, 0]
+    else:
+        assert "data" not in dramatiq_context
+
+
+@pytest.mark.parametrize(
+    "broker",
+    [{"data_collection": {"queues": False}}],
+    indirect=True,
+)
+def test_that_dramatiq_context_type_is_set_regardless_of_data_collection(
+    broker, worker, capture_events
+):
+    events = capture_events()
+
+    @dramatiq.actor(max_retries=0)
+    def dummy_actor(x, y):
+        return x / y
+
+    dummy_actor.send_with_options(args=(1, 0), max_retries=0)
+    broker.join(dummy_actor.queue_name, fail_fast=False)
+    worker.join()
+
+    (event,) = events
+    dramatiq_context = event["contexts"]["dramatiq"]
+
+    assert dramatiq_context["type"] == "dramatiq"
+    assert "data" not in dramatiq_context
 
 
 @pytest.mark.parametrize(
@@ -389,18 +518,28 @@ def test_that_retry_exceptions_are_not_captured(
     assert events == []
 
 
-@pytest.mark.parametrize("broker", [1.0], indirect=True)
+@pytest.mark.parametrize(
+    "broker",
+    [
+        {
+            "traces_sample_rate": 1.0,
+        },
+    ],
+    indirect=["broker"],
+)
 def test_that_skip_message_cleans_up_scope_and_transaction(
-    broker, worker, capture_events
+    broker, worker, capture_items
 ):
-    transactions: list[Transaction] = []
+    captured_spans: list = []
 
     class SkipMessageMiddleware(Middleware):
         def before_process_message(self, broker, message):
-            transactions.append(sentry_sdk.get_current_scope().transaction)
+            captured_spans.append(sentry_sdk.get_current_span())
             raise SkipMessage()
 
     broker.add_middleware(SkipMessageMiddleware())
+
+    items = capture_items("span")
 
     @dramatiq.actor(max_retries=0)
     def skipped_actor(): ...
@@ -410,5 +549,7 @@ def test_that_skip_message_cleans_up_scope_and_transaction(
     broker.join(skipped_actor.queue_name)
     worker.join()
 
-    (transaction,) = transactions
-    assert transaction.timestamp is not None
+    sentry_sdk.flush()
+    (segment_payload,) = [i.payload for i in items]
+    assert segment_payload["name"] == "skipped_actor"
+    assert segment_payload["end_timestamp"] is not None

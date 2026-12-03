@@ -1,31 +1,32 @@
+from contextlib import nullcontext
+from typing import TYPE_CHECKING
+
 import sentry_sdk
-from sentry_sdk import start_span
 from sentry_sdk.consts import OP, SPANDATA
-from sentry_sdk.integrations import Integration, DidNotEnable
-from sentry_sdk.tracing import BAGGAGE_HEADER_NAME
+from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
 from sentry_sdk.tracing_utils import (
-    should_propagate_trace,
+    add_http_breadcrumb,
     add_http_request_source,
-    add_sentry_baggage_to_headers,
+    get_url_attributes,
+    propagate_trace_headers,
 )
 from sentry_sdk.utils import (
     SENSITIVE_DATA_SUBSTITUTE,
     capture_internal_exceptions,
     ensure_integration_enabled,
-    logger,
     parse_url,
+    parse_version,
 )
-
-from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from typing import Any
 
 
 try:
-    from httpx import AsyncClient, Client, Request, Response  # type: ignore
+    from httpx import AsyncClient, Client, Request, Response
+    from httpx import __version__ as HTTPX_VERSION
 except ImportError:
-    raise DidNotEnable("httpx is not installed")
+    raise DidNotEnable("httpx is not installed or incompatible")
 
 __all__ = ["HttpxIntegration"]
 
@@ -40,6 +41,9 @@ class HttpxIntegration(Integration):
         httpx has its own transport layer and can be customized when needed,
         so patch Client.send and AsyncClient.send to support both synchronous and async interfaces.
         """
+        version = parse_version(HTTPX_VERSION)
+        _check_minimum_version(HttpxIntegration, version)
+
         _install_httpx_client()
         _install_httpx_async_client()
 
@@ -49,52 +53,69 @@ def _install_httpx_client() -> None:
 
     @ensure_integration_enabled(HttpxIntegration, real_send)
     def send(self: "Client", request: "Request", **kwargs: "Any") -> "Response":
+        client = sentry_sdk.get_client()
+
         parsed_url = None
         with capture_internal_exceptions():
             parsed_url = parse_url(str(request.url), sanitize=False)
 
-        with start_span(
-            op=OP.HTTP_CLIENT,
-            name="%s %s"
-            % (
-                request.method,
-                parsed_url.url if parsed_url else SENSITIVE_DATA_SUBSTITUTE,
-            ),
-            origin=HttpxIntegration.origin,
-        ) as span:
-            span.set_data(SPANDATA.HTTP_METHOD, request.method)
-            if parsed_url is not None:
-                span.set_data("url", parsed_url.url)
-                span.set_data(SPANDATA.HTTP_QUERY, parsed_url.query)
-                span.set_data(SPANDATA.HTTP_FRAGMENT, parsed_url.fragment)
+        url_attributes = get_url_attributes(client, parsed_url)
 
-            if should_propagate_trace(sentry_sdk.get_client(), str(request.url)):
-                for (
-                    key,
-                    value,
-                ) in sentry_sdk.get_current_scope().iter_trace_propagation_headers():
-                    logger.debug(
-                        "[Tracing] Adding `{key}` header {value} to outgoing request to {url}.".format(
-                            key=key, value=value, url=request.url
-                        )
-                    )
+        if sentry_sdk.get_current_span() is None:
+            span_ctx = nullcontext()
+        else:
+            span_ctx = sentry_sdk.start_span(
+                name="%s %s"
+                % (
+                    request.method,
+                    parsed_url.url if parsed_url else SENSITIVE_DATA_SUBSTITUTE,
+                ),
+                attributes={
+                    "sentry.op": OP.HTTP_CLIENT,
+                    "sentry.origin": HttpxIntegration.origin,
+                    "http.request.method": request.method,
+                },
+            )
 
-                    if key == BAGGAGE_HEADER_NAME:
-                        add_sentry_baggage_to_headers(request.headers, value)
-                    else:
-                        request.headers[key] = value
+        with span_ctx as span:
+            propagate_trace_headers(client, request)
 
-            rv = real_send(self, request, **kwargs)
+            try:
+                rv = real_send(self, request, **kwargs)
 
-            span.set_http_status(rv.status_code)
-            span.set_data("reason", rv.reason_phrase)
+                if span is not None:
+                    span.status = "error" if rv.status_code >= 400 else "ok"
+                    span.set_attribute("http.response.status_code", rv.status_code)
+            finally:
+                if span is not None:
+                    span.set_attributes(url_attributes)
 
-        with capture_internal_exceptions():
-            add_http_request_source(span)
+            if span is not None:
+                # Needs to happen within the context manager as we want to attach the
+                # final data before the span finishes and is sent for ingesting.
+                with capture_internal_exceptions():
+                    add_http_request_source(span)
+
+        breadcrumb_data = {
+            SPANDATA.HTTP_METHOD: request.method,
+            SPANDATA.HTTP_STATUS_CODE: rv.status_code,
+            "reason": rv.reason_phrase,
+        }
+
+        if parsed_url and url_attributes:
+            breadcrumb_data.update(
+                {
+                    "url": url_attributes.get("url.full", ""),
+                    SPANDATA.HTTP_QUERY: url_attributes.get("url.query", ""),
+                    SPANDATA.HTTP_FRAGMENT: url_attributes.get("url.fragment", ""),
+                }
+            )
+
+        add_http_breadcrumb(rv.status_code, breadcrumb_data)
 
         return rv
 
-    Client.send = send
+    Client.send = send  # type: ignore
 
 
 def _install_httpx_async_client() -> None:
@@ -103,54 +124,67 @@ def _install_httpx_async_client() -> None:
     async def send(
         self: "AsyncClient", request: "Request", **kwargs: "Any"
     ) -> "Response":
-        if sentry_sdk.get_client().get_integration(HttpxIntegration) is None:
+        client = sentry_sdk.get_client()
+        if client.get_integration(HttpxIntegration) is None:
             return await real_send(self, request, **kwargs)
 
         parsed_url = None
         with capture_internal_exceptions():
             parsed_url = parse_url(str(request.url), sanitize=False)
 
-        with start_span(
-            op=OP.HTTP_CLIENT,
-            name="%s %s"
-            % (
-                request.method,
-                parsed_url.url if parsed_url else SENSITIVE_DATA_SUBSTITUTE,
-            ),
-            origin=HttpxIntegration.origin,
-        ) as span:
-            span.set_data(SPANDATA.HTTP_METHOD, request.method)
-            if parsed_url is not None:
-                span.set_data("url", parsed_url.url)
-                span.set_data(SPANDATA.HTTP_QUERY, parsed_url.query)
-                span.set_data(SPANDATA.HTTP_FRAGMENT, parsed_url.fragment)
+        if sentry_sdk.get_current_span() is None:
+            span_ctx = nullcontext()
+        else:
+            span_ctx = sentry_sdk.start_span(
+                name="%s %s"
+                % (
+                    request.method,
+                    parsed_url.url if parsed_url else SENSITIVE_DATA_SUBSTITUTE,
+                ),
+                attributes={
+                    "sentry.op": OP.HTTP_CLIENT,
+                    "sentry.origin": HttpxIntegration.origin,
+                    "http.request.method": request.method,
+                },
+            )
 
-            if should_propagate_trace(sentry_sdk.get_client(), str(request.url)):
-                for (
-                    key,
-                    value,
-                ) in sentry_sdk.get_current_scope().iter_trace_propagation_headers():
-                    logger.debug(
-                        "[Tracing] Adding `{key}` header {value} to outgoing request to {url}.".format(
-                            key=key, value=value, url=request.url
-                        )
-                    )
-                    if key == BAGGAGE_HEADER_NAME and request.headers.get(
-                        BAGGAGE_HEADER_NAME
-                    ):
-                        # do not overwrite any existing baggage, just append to it
-                        request.headers[key] += "," + value
-                    else:
-                        request.headers[key] = value
+        url_attributes = get_url_attributes(client, parsed_url)
 
-            rv = await real_send(self, request, **kwargs)
+        with span_ctx as span:
+            propagate_trace_headers(client, request)
 
-            span.set_http_status(rv.status_code)
-            span.set_data("reason", rv.reason_phrase)
+            try:
+                rv = await real_send(self, request, **kwargs)
 
-        with capture_internal_exceptions():
-            add_http_request_source(span)
+                if span is not None:
+                    span.status = "error" if rv.status_code >= 400 else "ok"
+                    span.set_attribute("http.response.status_code", rv.status_code)
+            finally:
+                if span is not None:
+                    span.set_attributes(url_attributes)
+
+            if span is not None:
+                # Needs to happen within the context manager as we want to attach the
+                # final data before the span finishes and is sent for ingesting.
+                with capture_internal_exceptions():
+                    add_http_request_source(span)
+
+        breadcrumb_data = {
+            SPANDATA.HTTP_METHOD: request.method,
+            SPANDATA.HTTP_STATUS_CODE: rv.status_code,
+            "reason": rv.reason_phrase,
+        }
+        if parsed_url and url_attributes:
+            breadcrumb_data.update(
+                {
+                    "url": url_attributes.get("url.full", ""),
+                    SPANDATA.HTTP_QUERY: url_attributes.get("url.query", ""),
+                    SPANDATA.HTTP_FRAGMENT: url_attributes.get("url.fragment", ""),
+                }
+            )
+
+        add_http_breadcrumb(rv.status_code, breadcrumb_data)
 
         return rv
 
-    AsyncClient.send = send
+    AsyncClient.send = send  # type: ignore

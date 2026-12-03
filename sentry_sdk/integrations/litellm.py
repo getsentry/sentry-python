@@ -3,40 +3,43 @@ from typing import TYPE_CHECKING
 
 import sentry_sdk
 from sentry_sdk import consts
-from sentry_sdk.ai.monitoring import record_token_usage
 from sentry_sdk.ai.utils import (
-    get_start_span_function,
     set_data_normalized,
-    truncate_and_annotate_messages,
     transform_openai_content_part,
-    truncate_and_annotate_embedding_inputs,
 )
 from sentry_sdk.consts import SPANDATA
-from sentry_sdk.integrations import DidNotEnable, Integration
-from sentry_sdk.scope import should_send_default_pii
-from sentry_sdk.utils import event_from_exception
+from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
+from sentry_sdk.utils import (
+    event_from_exception,
+    package_version,
+)
 
 if TYPE_CHECKING:
-    from typing import Any, Dict, List
     from datetime import datetime
+    from typing import Any, Dict, List
 
 try:
     import litellm  # type: ignore[import-not-found]
-    from litellm import input_callback, success_callback, failure_callback
+    from litellm import failure_callback, input_callback, success_callback
 except ImportError:
-    raise DidNotEnable("LiteLLM not installed")
+    raise DidNotEnable("LiteLLM not installed or incompatible")
 
 
-def _get_metadata_dict(kwargs: "Dict[str, Any]") -> "Dict[str, Any]":
-    """Get the metadata dictionary from the kwargs."""
-    litellm_params = kwargs.setdefault("litellm_params", {})
+# Stash the span on a top-level key of the per-request kwargs dict litellm passes
+# to every callback, so it lives and dies with the request.
+_SPAN_KEY = "_sentry_span"
 
-    # we need this weird little dance, as metadata might be set but may be None initially
-    metadata = litellm_params.get("metadata")
-    if metadata is None:
-        metadata = {}
-        litellm_params["metadata"] = metadata
-    return metadata
+
+def _store_span(kwargs: "Dict[str, Any]", span: "Any") -> None:
+    kwargs[_SPAN_KEY] = span
+
+
+def _peek_span(kwargs: "Dict[str, Any]") -> "Any":
+    return kwargs.get(_SPAN_KEY)
+
+
+def _pop_span(kwargs: "Dict[str, Any]") -> "Any":
+    return kwargs.pop(_SPAN_KEY, None)
 
 
 def _convert_message_parts(messages: "List[Dict[str, Any]]") -> "List[Dict[str, Any]]":
@@ -68,7 +71,8 @@ def _convert_message_parts(messages: "List[Dict[str, Any]]") -> "List[Dict[str, 
 
 def _input_callback(kwargs: "Dict[str, Any]") -> None:
     """Handle the start of a request."""
-    integration = sentry_sdk.get_client().get_integration(LiteLLMIntegration)
+    client = sentry_sdk.get_client()
+    integration = client.get_integration(LiteLLMIntegration)
 
     if integration is None:
         return
@@ -82,67 +86,59 @@ def _input_callback(kwargs: "Dict[str, Any]") -> None:
         provider = "unknown"
 
     call_type = kwargs.get("call_type", None)
-    if call_type == "embedding":
+    if call_type == "embedding" or call_type == "aembedding":
         operation = "embeddings"
     else:
         operation = "chat"
 
     # Start a new span/transaction
-    span = get_start_span_function()(
-        op=(
-            consts.OP.GEN_AI_CHAT
-            if operation == "chat"
-            else consts.OP.GEN_AI_EMBEDDINGS
-        ),
+    span = sentry_sdk.start_span(
         name=f"{operation} {model}",
-        origin=LiteLLMIntegration.origin,
+        attributes={
+            "sentry.op": (
+                consts.OP.GEN_AI_CHAT
+                if operation == "chat"
+                else consts.OP.GEN_AI_EMBEDDINGS
+            ),
+            "sentry.origin": LiteLLMIntegration.origin,
+        },
     )
-    span.__enter__()
 
-    # Store span for later
-    _get_metadata_dict(kwargs)["_sentry_span"] = span
+    _store_span(kwargs, span)
 
     # Set basic data
-    set_data_normalized(span, SPANDATA.GEN_AI_SYSTEM, provider)
+    set_data_normalized(span, SPANDATA.GEN_AI_PROVIDER_NAME, provider)
     set_data_normalized(span, SPANDATA.GEN_AI_OPERATION_NAME, operation)
 
-    # Record input/messages if allowed
-    if should_send_default_pii() and integration.include_prompts:
+    if client.options["data_collection"]["gen_ai"]["inputs"]:
         if operation == "embeddings":
             # For embeddings, look for the 'input' parameter
             embedding_input = kwargs.get("input")
             if embedding_input:
-                scope = sentry_sdk.get_current_scope()
                 # Normalize to list format
                 input_list = (
                     embedding_input
                     if isinstance(embedding_input, list)
                     else [embedding_input]
                 )
-                messages_data = truncate_and_annotate_embedding_inputs(
-                    input_list, span, scope
-                )
-                if messages_data is not None:
+                if input_list is not None:
                     set_data_normalized(
                         span,
                         SPANDATA.GEN_AI_EMBEDDINGS_INPUT,
-                        messages_data,
+                        input_list,
                         unpack=False,
                     )
         else:
             # For chat, look for the 'messages' parameter
             messages = kwargs.get("messages", [])
             if messages:
-                scope = sentry_sdk.get_current_scope()
                 messages = _convert_message_parts(messages)
-                messages_data = truncate_and_annotate_messages(messages, span, scope)
-                if messages_data is not None:
-                    set_data_normalized(
-                        span,
-                        SPANDATA.GEN_AI_REQUEST_MESSAGES,
-                        messages_data,
-                        unpack=False,
-                    )
+                set_data_normalized(
+                    span,
+                    SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                    messages,
+                    unpack=False,
+                )
 
     # Record other parameters
     params = {
@@ -159,15 +155,9 @@ def _input_callback(kwargs: "Dict[str, Any]") -> None:
         if value is not None:
             set_data_normalized(span, attribute, value)
 
-    # Record LiteLLM-specific parameters
-    litellm_params = {
-        "api_base": kwargs.get("api_base"),
-        "api_version": kwargs.get("api_version"),
-        "custom_llm_provider": kwargs.get("custom_llm_provider"),
-    }
-    for key, value in litellm_params.items():
-        if value is not None:
-            set_data_normalized(span, f"gen_ai.litellm.{key}", value)
+
+async def _async_input_callback(kwargs: "Dict[str, Any]") -> None:
+    return _input_callback(kwargs)
 
 
 def _success_callback(
@@ -178,11 +168,12 @@ def _success_callback(
 ) -> None:
     """Handle successful completion."""
 
-    span = _get_metadata_dict(kwargs).get("_sentry_span")
+    span = _peek_span(kwargs)
     if span is None:
         return
 
-    integration = sentry_sdk.get_client().get_integration(LiteLLMIntegration)
+    client = sentry_sdk.get_client()
+    integration = client.get_integration(LiteLLMIntegration)
     if integration is None:
         return
 
@@ -193,8 +184,7 @@ def _success_callback(
                 span, SPANDATA.GEN_AI_RESPONSE_MODEL, completion_response.model
             )
 
-        # Record response content if allowed
-        if should_send_default_pii() and integration.include_prompts:
+        if client.options["data_collection"]["gen_ai"]["outputs"]:
             if hasattr(completion_response, "choices"):
                 response_messages = []
                 for choice in completion_response.choices:
@@ -222,16 +212,52 @@ def _success_callback(
         # Record token usage
         if hasattr(completion_response, "usage"):
             usage = completion_response.usage
-            record_token_usage(
-                span,
-                input_tokens=getattr(usage, "prompt_tokens", None),
-                output_tokens=getattr(usage, "completion_tokens", None),
-                total_tokens=getattr(usage, "total_tokens", None),
-            )
+
+            input_tokens = getattr(usage, "prompt_tokens", None)
+            if input_tokens is not None:
+                span.set_attribute(SPANDATA.GEN_AI_USAGE_INPUT_TOKENS, input_tokens)
+
+            output_tokens = getattr(usage, "completion_tokens", None)
+            if output_tokens is not None:
+                span.set_attribute(SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS, output_tokens)
+
+            total_tokens = getattr(usage, "total_tokens", None)
+            if (
+                total_tokens is None
+                and input_tokens is not None
+                and output_tokens is not None
+            ):
+                total_tokens = input_tokens + output_tokens
+
+            if total_tokens is not None:
+                span.set_attribute(SPANDATA.GEN_AI_USAGE_TOTAL_TOKENS, total_tokens)
 
     finally:
-        # Always finish the span and clean up
-        span.__exit__(None, None, None)
+        is_streaming = kwargs.get("stream")
+        # Callback is fired multiple times when streaming a response.
+        # Streaming flag checked at https://github.com/BerriAI/litellm/blob/33c3f13443eaf990ac8c6e3da78bddbc2b7d0e7a/litellm/litellm_core_utils/litellm_logging.py#L1603
+        if (
+            is_streaming is not True
+            or "complete_streaming_response" in kwargs
+            or "async_complete_streaming_response" in kwargs
+        ):
+            span = _pop_span(kwargs)
+            if span is not None:
+                span.__exit__(None, None, None)
+
+
+async def _async_success_callback(
+    kwargs: "Dict[str, Any]",
+    completion_response: "Any",
+    start_time: "datetime",
+    end_time: "datetime",
+) -> None:
+    return _success_callback(
+        kwargs,
+        completion_response,
+        start_time,
+        end_time,
+    )
 
 
 def _failure_callback(
@@ -241,7 +267,7 @@ def _failure_callback(
     end_time: "datetime",
 ) -> None:
     """Handle request failure."""
-    span = _get_metadata_dict(kwargs).get("_sentry_span")
+    span = _pop_span(kwargs)
     if span is None:
         return
 
@@ -249,7 +275,6 @@ def _failure_callback(
         # Capture the exception
         event, hint = event_from_exception(
             exception,
-            client_options=sentry_sdk.get_client().options,
             mechanism={"type": "litellm", "handled": False},
         )
         sentry_sdk.capture_event(event, hint=hint)
@@ -283,11 +308,8 @@ class LiteLLMIntegration(Integration):
     # Initialize Sentry with the LiteLLM integration
     sentry_sdk.init(
         dsn="your-dsn",
-        send_default_pii=True
         integrations=[
-            sentry_sdk.integrations.LiteLLMIntegration(
-                include_prompts=True  # Set to False to exclude message content
-            )
+            sentry_sdk.integrations.LiteLLMIntegration()
         ]
     )
 
@@ -297,28 +319,28 @@ class LiteLLMIntegration(Integration):
         messages=[{"role": "user", "content": "Hello!"}]
     )
     ```
-
-    Configuration:
-    - include_prompts (bool): Whether to include prompts and responses in spans.
-      Defaults to True. Set to False to exclude potentially sensitive data.
     """
 
     identifier = "litellm"
     origin = f"auto.ai.{identifier}"
 
-    def __init__(self: "LiteLLMIntegration", include_prompts: bool = True) -> None:
-        self.include_prompts = include_prompts
-
     @staticmethod
     def setup_once() -> None:
         """Set up LiteLLM callbacks for monitoring."""
+        version = package_version("litellm")
+        _check_minimum_version(LiteLLMIntegration, version)
+
         litellm.input_callback = input_callback or []
         if _input_callback not in litellm.input_callback:
             litellm.input_callback.append(_input_callback)
+        if _async_input_callback not in litellm.input_callback:
+            litellm.input_callback.append(_async_input_callback)
 
         litellm.success_callback = success_callback or []
         if _success_callback not in litellm.success_callback:
             litellm.success_callback.append(_success_callback)
+        if _async_success_callback not in litellm.success_callback:
+            litellm.success_callback.append(_async_success_callback)
 
         litellm.failure_callback = failure_callback or []
         if _failure_callback not in litellm.failure_callback:

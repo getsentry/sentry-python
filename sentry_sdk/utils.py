@@ -1,22 +1,25 @@
-import base64
+import copy
 import json
 import linecache
 import logging
 import math
 import os
-import copy
-import random
 import re
 import subprocess
 import sys
 import threading
 import time
+import warnings
 from collections import namedtuple
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from decimal import Decimal
 from functools import partial, partialmethod, wraps
 from numbers import Real
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit, urlunsplit
+
+from sentry_sdk.data_collection import _apply_key_value_collection_filtering
 
 try:
     # Python 3.11
@@ -25,15 +28,18 @@ except ImportError:
     # Python 3.10 and below
     BaseExceptionGroup = None  # type: ignore
 
+try:
+    from importlib import metadata as importlib_metadata
+except ImportError:
+    importlib_metadata = None  # type: ignore[assignment]
+
 from typing import TYPE_CHECKING
 
 import sentry_sdk
-from sentry_sdk._compat import PY37
 from sentry_sdk._types import SENSITIVE_DATA_SUBSTITUTE, Annotated, AnnotatedValue
 from sentry_sdk.consts import (
     DEFAULT_ADD_FULL_STACK,
     DEFAULT_MAX_STACK_FRAMES,
-    DEFAULT_MAX_VALUE_LENGTH,
     EndpointType,
 )
 
@@ -44,9 +50,9 @@ if TYPE_CHECKING:
         Callable,
         ContextManager,
         Dict,
+        Generator,
         Iterator,
         List,
-        Literal,
         NoReturn,
         Optional,
         ParamSpec,
@@ -63,29 +69,29 @@ if TYPE_CHECKING:
 
     from sentry_sdk._types import (
         AttributeValue,
-        SerializedAttributeValue,
         Event,
         ExcInfo,
         Hint,
         Log,
         Metric,
+        SerializedAttributeValue,
+        SpanJSON,
     )
 
     P = ParamSpec("P")
     R = TypeVar("R")
 
 
-epoch = datetime(1970, 1, 1)
-
 # The logger is created here but initialized in the debug support module
 logger = logging.getLogger("sentry_sdk.errors")
 
 _installed_modules = None
 
-BASE64_ALPHABET = re.compile(r"^[a-zA-Z0-9/+=]*$")
-
 FALSY_ENV_VALUES = frozenset(("false", "f", "n", "no", "off", "0"))
 TRUTHY_ENV_VALUES = frozenset(("true", "t", "y", "yes", "on", "1"))
+_AWS_SIGV4_SIGNING_ALGORITHMS = frozenset(
+    ("AWS4-HMAC-SHA256", "AWS4-ECDSA-P256-SHA256")
+)
 
 MAX_STACK_FRAMES = 2000
 """Maximum number of stack frames to send to Sentry.
@@ -95,6 +101,9 @@ the stacktrace to avoid getting stuck in a long-lasting loop. This value
 exceeds the default sys.getrecursionlimit() of 1000, so users will only
 be affected by this limit if they have a custom recursion limit.
 """
+
+_LOCAL_IPS = frozenset({"127.0.0.1", "::1"})
+_LOCAL_DOMAINS = _LOCAL_IPS.union({"localhost"})
 
 
 def env_to_bool(value: "Any", *, strict: "Optional[bool]" = False) -> "bool | None":
@@ -155,7 +164,8 @@ def get_default_release() -> "Optional[str]":
         return release
 
     for var in (
-        "HEROKU_SLUG_COMMIT",
+        "HEROKU_BUILD_COMMIT",
+        "HEROKU_SLUG_COMMIT",  # deprecated by Heroku, kept for backward compatibility
         "SOURCE_VERSION",
         "CODEBUILD_RESOLVED_SOURCE_VERSION",
         "CIRCLE_SHA1",
@@ -239,10 +249,6 @@ def capture_internal_exception(exc_info: "ExcInfo") -> None:
         logger.error("Internal error in sentry_sdk", exc_info=exc_info)
 
 
-def to_timestamp(value: "datetime") -> float:
-    return (value - epoch).total_seconds()
-
-
 def format_timestamp(value: "datetime") -> str:
     """Formats a timestamp in RFC 3339 format.
 
@@ -262,7 +268,8 @@ def datetime_from_isoformat(value: str) -> "datetime":
     try:
         result = datetime.fromisoformat(value)
     except (AttributeError, ValueError):
-        # py 3.6
+        # until 3.11, datetime.fromisoformat didn't support all possible formats,
+        # so we still need this manual fallback
         timestamp_format = (
             "%Y-%m-%dT%H:%M:%S.%f" if "." in value else "%Y-%m-%dT%H:%M:%S"
         )
@@ -465,7 +472,10 @@ def get_lines_from_file(
     loader: "Optional[Any]" = None,
     module: "Optional[str]" = None,
 ) -> "Tuple[List[Annotated[str]], Optional[Annotated[str]], List[Annotated[str]]]":
-    context_lines = 5
+    client_options = sentry_sdk.get_client().options
+
+    context_lines = client_options["data_collection"]["frame_context_lines"]
+
     source = None
     if loader is not None and hasattr(loader, "get_source"):
         try:
@@ -572,11 +582,11 @@ def filename_for_module(
 def serialize_frame(
     frame: "FrameType",
     tb_lineno: "Optional[int]" = None,
-    include_local_variables: bool = True,
-    include_source_context: bool = True,
     max_value_length: "Optional[int]" = None,
     custom_repr: "Optional[Callable[..., Optional[str]]]" = None,
 ) -> "Dict[str, Any]":
+    from sentry_sdk.serializer import serialize  # noqa: PLC0415
+
     f_code = getattr(frame, "f_code", None)
     if not f_code:
         abs_path = None
@@ -605,26 +615,38 @@ def serialize_frame(
         "lineno": tb_lineno,
     }
 
+    data_collection = sentry_sdk.get_client().options["data_collection"]
+
+    include_source_context = bool(data_collection["frame_context_lines"])
     if include_source_context:
         rv["pre_context"], rv["context_line"], rv["post_context"] = get_source_context(
             frame, tb_lineno, max_value_length
         )
 
-    if include_local_variables:
-        from sentry_sdk.serializer import serialize
+    dc_stack_frame_vars_config = data_collection["stack_frame_variables"]
 
-        rv["vars"] = serialize(
-            dict(frame.f_locals), is_vars=True, custom_repr=custom_repr
+    if isinstance(dc_stack_frame_vars_config, bool):
+        if dc_stack_frame_vars_config:
+            rv["vars"] = serialize(
+                dict(frame.f_locals), is_vars=True, custom_repr=custom_repr
+            )
+    else:
+        local_variables_to_send = _apply_key_value_collection_filtering(
+            items=dict(frame.f_locals),
+            behaviour=dc_stack_frame_vars_config,
         )
+
+        if local_variables_to_send:
+            serialized_variables = serialize(
+                local_variables_to_send, is_vars=True, custom_repr=custom_repr
+            )
+
+            rv["vars"] = serialized_variables
 
     return rv
 
 
-def current_stacktrace(
-    include_local_variables: bool = True,
-    include_source_context: bool = True,
-    max_value_length: "Optional[int]" = None,
-) -> "Dict[str, Any]":
+def current_stacktrace(max_value_length: "Optional[int]" = None) -> "Dict[str, Any]":
     __tracebackhide__ = True
     frames = []
 
@@ -634,8 +656,6 @@ def current_stacktrace(
             frames.append(
                 serialize_frame(
                     f,
-                    include_local_variables=include_local_variables,
-                    include_source_context=include_source_context,
                     max_value_length=max_value_length,
                 )
             )
@@ -724,13 +744,9 @@ def single_exception_from_error_tuple(
     exception_value["value"] = get_error_message(exc_value)
 
     if client_options is None:
-        include_local_variables = True
-        include_source_context = True
-        max_value_length = DEFAULT_MAX_VALUE_LENGTH  # fallback
+        max_value_length = None  # fallback
         custom_repr = None
     else:
-        include_local_variables = client_options["include_local_variables"]
-        include_source_context = client_options["include_source_context"]
         max_value_length = client_options["max_value_length"]
         custom_repr = client_options.get("custom_repr")
 
@@ -738,8 +754,6 @@ def single_exception_from_error_tuple(
         serialize_frame(
             tb.tb_frame,
             tb_lineno=tb.tb_lineno,
-            include_local_variables=include_local_variables,
-            include_source_context=include_source_context,
             max_value_length=max_value_length,
             custom_repr=custom_repr,
         )
@@ -819,16 +833,36 @@ def exceptions_from_error(
     parent_id: int = 0,
     source: "Optional[str]" = None,
     full_stack: "Optional[list[dict[str, Any]]]" = None,
+    seen_exceptions: "Optional[list[BaseException]]" = None,
+    seen_exception_ids: "Optional[Set[int]]" = None,
 ) -> "Tuple[int, List[Dict[str, Any]]]":
     """
-    Creates the list of exceptions.
-    This can include chained exceptions and exceptions from an ExceptionGroup.
+    Convert the given exception information into the Sentry "exception" format.
 
-    See the Exception Interface documentation for more details:
-    https://develop.sentry.dev/sdk/event-payloads/exception/
+    This will return a list of exceptions (a flattened tree of exceptions) in the
+    format of the Exception Interface documentation:
+    https://develop.sentry.dev/sdk/telemetry/errors/#exception-interface
+
+    This function can handle:
+    - simple exceptions
+    - chained exceptions (raise .. from ..)
+    - exception groups
     """
 
-    parent = single_exception_from_error_tuple(
+    if seen_exception_ids is None:
+        seen_exception_ids = set()
+
+    if seen_exceptions is None:
+        seen_exceptions = []
+
+    if exc_value is not None and id(exc_value) in seen_exception_ids:
+        return (exception_id, [])
+
+    if exc_value is not None:
+        seen_exceptions.append(exc_value)
+        seen_exception_ids.add(id(exc_value))
+
+    base_exception = single_exception_from_error_tuple(
         exc_type=exc_type,
         exc_value=exc_value,
         tb=tb,
@@ -839,72 +873,68 @@ def exceptions_from_error(
         source=source,
         full_stack=full_stack,
     )
-    exceptions = [parent]
+    exceptions = [base_exception]
 
     parent_id = exception_id
     exception_id += 1
 
-    should_supress_context = (
+    causing_exception = None
+    exception_source = None
+
+    should_suppress_context = (
         hasattr(exc_value, "__suppress_context__") and exc_value.__suppress_context__  # type: ignore
     )
-    if should_supress_context:
-        # Add direct cause.
-        # The field `__cause__` is set when raised with the exception (using the `from` keyword).
-        exception_has_cause = (
+    if should_suppress_context:
+        has_explicit_causing_exception = (
             exc_value
             and hasattr(exc_value, "__cause__")
             and exc_value.__cause__ is not None
         )
-        if exception_has_cause:
-            cause = exc_value.__cause__  # type: ignore
-            (exception_id, child_exceptions) = exceptions_from_error(
-                exc_type=type(cause),
-                exc_value=cause,
-                tb=getattr(cause, "__traceback__", None),
-                client_options=client_options,
-                mechanism=mechanism,
-                exception_id=exception_id,
-                source="__cause__",
-                full_stack=full_stack,
-            )
-            exceptions.extend(child_exceptions)
-
+        if has_explicit_causing_exception:
+            exception_source = "__cause__"
+            causing_exception = exc_value.__cause__  # type: ignore
     else:
-        # Add indirect cause.
-        # The field `__context__` is assigned if another exception occurs while handling the exception.
-        exception_has_content = (
+        has_implicit_causing_exception = (
             exc_value
             and hasattr(exc_value, "__context__")
             and exc_value.__context__ is not None
         )
-        if exception_has_content:
-            context = exc_value.__context__  # type: ignore
-            (exception_id, child_exceptions) = exceptions_from_error(
-                exc_type=type(context),
-                exc_value=context,
-                tb=getattr(context, "__traceback__", None),
-                client_options=client_options,
-                mechanism=mechanism,
-                exception_id=exception_id,
-                source="__context__",
-                full_stack=full_stack,
-            )
-            exceptions.extend(child_exceptions)
+        if has_implicit_causing_exception:
+            exception_source = "__context__"
+            causing_exception = exc_value.__context__  # type: ignore
 
-    # Add exceptions from an ExceptionGroup.
+    if causing_exception:
+        (exception_id, child_exceptions) = exceptions_from_error(
+            exc_type=type(causing_exception),
+            exc_value=causing_exception,
+            tb=getattr(causing_exception, "__traceback__", None),
+            client_options=client_options,
+            mechanism=mechanism,
+            exception_id=exception_id,
+            parent_id=parent_id,
+            source=exception_source,
+            full_stack=full_stack,
+            seen_exceptions=seen_exceptions,
+            seen_exception_ids=seen_exception_ids,
+        )
+        exceptions.extend(child_exceptions)
+
+    # Add child exceptions from an ExceptionGroup.
     is_exception_group = exc_value and hasattr(exc_value, "exceptions")
     if is_exception_group:
-        for idx, e in enumerate(exc_value.exceptions):  # type: ignore
+        for idx, causing_exception in enumerate(exc_value.exceptions):  # type: ignore
             (exception_id, child_exceptions) = exceptions_from_error(
-                exc_type=type(e),
-                exc_value=e,
-                tb=getattr(e, "__traceback__", None),
+                exc_type=type(causing_exception),
+                exc_value=causing_exception,
+                tb=getattr(causing_exception, "__traceback__", None),
                 client_options=client_options,
                 mechanism=mechanism,
                 exception_id=exception_id,
                 parent_id=parent_id,
                 source="exceptions[%s]" % idx,
                 full_stack=full_stack,
+                seen_exceptions=seen_exceptions,
+                seen_exception_ids=seen_exception_ids,
             )
             exceptions.extend(child_exceptions)
 
@@ -917,37 +947,24 @@ def exceptions_from_error_tuple(
     mechanism: "Optional[Dict[str, Any]]" = None,
     full_stack: "Optional[list[dict[str, Any]]]" = None,
 ) -> "List[Dict[str, Any]]":
+    """
+    Convert an exception into Sentry's structured "exception" format.
+
+    See https://develop.sentry.dev/sdk/telemetry/errors/#exception-interface
+    This is the entry point for exception handling.
+    """
     exc_type, exc_value, tb = exc_info
 
-    is_exception_group = BaseExceptionGroup is not None and isinstance(
-        exc_value, BaseExceptionGroup
+    _, exceptions = exceptions_from_error(
+        exc_type=exc_type,
+        exc_value=exc_value,
+        tb=tb,
+        client_options=client_options,
+        mechanism=mechanism,
+        exception_id=0,
+        parent_id=0,
+        full_stack=full_stack,
     )
-
-    if is_exception_group:
-        (_, exceptions) = exceptions_from_error(
-            exc_type=exc_type,
-            exc_value=exc_value,
-            tb=tb,
-            client_options=client_options,
-            mechanism=mechanism,
-            exception_id=0,
-            parent_id=0,
-            full_stack=full_stack,
-        )
-
-    else:
-        exceptions = []
-        for exc_type, exc_value, tb in walk_exception_chain(exc_info):
-            exceptions.append(
-                single_exception_from_error_tuple(
-                    exc_type=exc_type,
-                    exc_value=exc_value,
-                    tb=tb,
-                    client_options=client_options,
-                    mechanism=mechanism,
-                    full_stack=full_stack,
-                )
-            )
 
     exceptions.reverse()
 
@@ -972,15 +989,6 @@ def iter_event_stacktraces(event: "Event") -> "Iterator[Annotated[Dict[str, Any]
         for exception in event["exception"].get("values") or ():
             if isinstance(exception, dict) and "stacktrace" in exception:
                 yield exception["stacktrace"]
-
-
-def iter_event_frames(event: "Event") -> "Iterator[Dict[str, Any]]":
-    for stacktrace in iter_event_stacktraces(event):
-        if isinstance(stacktrace, AnnotatedValue):
-            stacktrace = stacktrace.value or {}
-
-        for frame in stacktrace.get("frames") or ():
-            yield frame
 
 
 def handle_in_app(
@@ -1119,15 +1127,14 @@ def merge_stack_frames(
 
 def event_from_exception(
     exc_info: "Union[BaseException, ExcInfo]",
-    client_options: "Optional[Dict[str, Any]]" = None,
     mechanism: "Optional[Dict[str, Any]]" = None,
 ) -> "Tuple[Event, Dict[str, Any]]":
     exc_info = exc_info_from_error(exc_info)
     hint = event_hint_with_exc_info(exc_info)
+    client_options = sentry_sdk.get_client().options
 
-    if client_options and client_options.get("add_full_stack", DEFAULT_ADD_FULL_STACK):
+    if client_options.get("add_full_stack", DEFAULT_ADD_FULL_STACK):
         full_stack = current_stacktrace(
-            include_local_variables=client_options["include_local_variables"],
             max_value_length=client_options["max_value_length"],
         )["frames"]
     else:
@@ -1203,11 +1210,8 @@ def _get_size_in_bytes(value: str) -> "Optional[int]":
 def strip_string(
     value: str, max_length: "Optional[int]" = None
 ) -> "Union[AnnotatedValue, str]":
-    if not value:
+    if not value or max_length is None:
         return value
-
-    if max_length is None:
-        max_length = DEFAULT_MAX_VALUE_LENGTH
 
     byte_size = _get_size_in_bytes(value)
     text_size = len(value)
@@ -1233,10 +1237,10 @@ def strip_string(
 def parse_version(version: str) -> "Optional[Tuple[int, ...]]":
     """
     Parses a version string into a tuple of integers.
-    This uses the parsing loging from PEP 440:
+    This uses the parsing logic from PEP 440:
     https://peps.python.org/pep-0440/#appendix-b-parsing-version-strings-with-regular-expressions
     """
-    VERSION_PATTERN = r"""  # noqa: N806
+    VERSION_PATTERN = r"""
         v?
         (?:
             (?:(?P<epoch>[0-9]+)!)?                           # epoch
@@ -1281,147 +1285,30 @@ def parse_version(version: str) -> "Optional[Tuple[int, ...]]":
     return release_tuple
 
 
-def _is_contextvars_broken() -> bool:
-    """
-    Returns whether gevent/eventlet have patched the stdlib in a way where thread locals are now more "correct" than contextvars.
-    """
+_is_sentry_internal_task = ContextVar("is_sentry_internal_task", default=False)
+
+# These exceptions won't set the span status to error if they occur. Use
+# register_control_flow_exception to add to this list
+_control_flow_exception_classes: "set[type]" = set()
+
+
+def is_internal_task() -> bool:
+    return _is_sentry_internal_task.get()
+
+
+@contextmanager
+def mark_sentry_task_internal() -> "Generator[None, None, None]":
+    """Context manager to mark a task as Sentry internal."""
+    token = _is_sentry_internal_task.set(True)
     try:
-        import gevent
-        from gevent.monkey import is_object_patched
-
-        # Get the MAJOR and MINOR version numbers of Gevent
-        version_tuple = tuple(
-            [int(part) for part in re.split(r"a|b|rc|\.", gevent.__version__)[:2]]
-        )
-        if is_object_patched("threading", "local"):
-            # Gevent 20.9.0 depends on Greenlet 0.4.17 which natively handles switching
-            # context vars when greenlets are switched, so, Gevent 20.9.0+ is all fine.
-            # Ref: https://github.com/gevent/gevent/blob/83c9e2ae5b0834b8f84233760aabe82c3ba065b4/src/gevent/monkey.py#L604-L609
-            # Gevent 20.5, that doesn't depend on Greenlet 0.4.17 with native support
-            # for contextvars, is able to patch both thread locals and contextvars, in
-            # that case, check if contextvars are effectively patched.
-            if (
-                # Gevent 20.9.0+
-                (sys.version_info >= (3, 7) and version_tuple >= (20, 9))
-                # Gevent 20.5.0+ or Python < 3.7
-                or (is_object_patched("contextvars", "ContextVar"))
-            ):
-                return False
-
-            return True
-    except ImportError:
-        pass
-
-    try:
-        import greenlet
-        from eventlet.patcher import is_monkey_patched  # type: ignore
-
-        greenlet_version = parse_version(greenlet.__version__)
-
-        if greenlet_version is None:
-            logger.error(
-                "Internal error in Sentry SDK: Could not parse Greenlet version from greenlet.__version__."
-            )
-            return False
-
-        if is_monkey_patched("thread") and greenlet_version < (0, 5):
-            return True
-    except ImportError:
-        pass
-
-    return False
-
-
-def _make_threadlocal_contextvars(local: type) -> type:
-    class ContextVar:
-        # Super-limited impl of ContextVar
-
-        def __init__(self, name: str, default: "Any" = None) -> None:
-            self._name = name
-            self._default = default
-            self._local = local()
-            self._original_local = local()
-
-        def get(self, default: "Any" = None) -> "Any":
-            return getattr(self._local, "value", default or self._default)
-
-        def set(self, value: "Any") -> "Any":
-            token = str(random.getrandbits(64))
-            original_value = self.get()
-            setattr(self._original_local, token, original_value)
-            self._local.value = value
-            return token
-
-        def reset(self, token: "Any") -> None:
-            self._local.value = getattr(self._original_local, token)
-            # delete the original value (this way it works in Python 3.6+)
-            del self._original_local.__dict__[token]
-
-    return ContextVar
-
-
-def _get_contextvars() -> "Tuple[bool, type]":
-    """
-    Figure out the "right" contextvars installation to use. Returns a
-    `contextvars.ContextVar`-like class with a limited API.
-
-    See https://docs.sentry.io/platforms/python/contextvars/ for more information.
-    """
-    if not _is_contextvars_broken():
-        # aiocontextvars is a PyPI package that ensures that the contextvars
-        # backport (also a PyPI package) works with asyncio under Python 3.6
-        #
-        # Import it if available.
-        if sys.version_info < (3, 7):
-            # `aiocontextvars` is absolutely required for functional
-            # contextvars on Python 3.6.
-            try:
-                from aiocontextvars import ContextVar
-
-                return True, ContextVar
-            except ImportError:
-                pass
-        else:
-            # On Python 3.7 contextvars are functional.
-            try:
-                from contextvars import ContextVar
-
-                return True, ContextVar
-            except ImportError:
-                pass
-
-    # Fall back to basic thread-local usage.
-
-    from threading import local
-
-    return False, _make_threadlocal_contextvars(local)
-
-
-HAS_REAL_CONTEXTVARS, ContextVar = _get_contextvars()
-
-CONTEXTVARS_ERROR_MESSAGE = """
-
-With asyncio/ASGI applications, the Sentry SDK requires a functional
-installation of `contextvars` to avoid leaking scope/context data across
-requests.
-
-Please refer to https://docs.sentry.io/platforms/python/contextvars/ for more information.
-"""
+        yield
+    finally:
+        _is_sentry_internal_task.reset(token)
 
 
 def qualname_from_function(func: "Callable[..., Any]") -> "Optional[str]":
     """Return the qualified name of func. Works with regular function, lambda, partial and partialmethod."""
     func_qualname: "Optional[str]" = None
-
-    # Python 2
-    try:
-        return "%s.%s.%s" % (
-            func.im_class.__module__,  # type: ignore
-            func.im_class.__name__,  # type: ignore
-            func.__name__,
-        )
-    except Exception:
-        pass
 
     prefix, suffix = "", ""
 
@@ -1440,10 +1327,9 @@ def qualname_from_function(func: "Callable[..., Any]") -> "Optional[str]":
 
     if hasattr(func, "__qualname__"):
         func_qualname = func.__qualname__
-    elif hasattr(func, "__name__"):  # Python 2.7 has no __qualname__
+    elif hasattr(func, "__name__"):
         func_qualname = func.__name__
 
-    # Python 3: methods, functions, classes
     if func_qualname is not None:
         if hasattr(func, "__module__") and isinstance(func.__module__, str):
             func_qualname = func.__module__ + "." + func_qualname
@@ -1456,10 +1342,10 @@ def transaction_from_function(func: "Callable[..., Any]") -> "Optional[str]":
     return qualname_from_function(func)
 
 
-disable_capture_event = ContextVar("disable_capture_event")
+disable_capture_event: "ContextVar[bool]" = ContextVar("disable_capture_event")
 
 
-class ServerlessTimeoutWarning(Exception):  # noqa: N818
+class ServerlessTimeoutWarning(Exception):
     """Raised when a serverless method is about to reach its timeout."""
 
     pass
@@ -1492,10 +1378,8 @@ class TimeoutThread(threading.Thread):
     def _capture_exception(self) -> "ExcInfo":
         exc_info = sys.exc_info()
 
-        client = sentry_sdk.get_client()
         event, hint = event_from_exception(
             exc_info,
-            client_options=client.options,
             mechanism={"type": "threading", "handled": False},
         )
         sentry_sdk.capture_event(event, hint=hint)
@@ -1508,67 +1392,18 @@ class TimeoutThread(threading.Thread):
         if self._stop_event.is_set():
             return
 
-        integer_configured_timeout = int(self.configured_timeout)
-
-        # Setting up the exact integer value of configured time(in seconds)
-        if integer_configured_timeout < self.configured_timeout:
-            integer_configured_timeout = integer_configured_timeout + 1
-
         # Raising Exception after timeout duration is reached
         if self.isolation_scope is not None and self.current_scope is not None:
             with sentry_sdk.scope.use_isolation_scope(self.isolation_scope):
                 with sentry_sdk.scope.use_scope(self.current_scope):
                     try:
                         raise ServerlessTimeoutWarning(
-                            "WARNING : Function is expected to get timed out. Configured timeout duration = {} seconds.".format(
-                                integer_configured_timeout
-                            )
+                            "WARNING: Function is about to time out."
                         )
                     except Exception:
                         reraise(*self._capture_exception())
 
-        raise ServerlessTimeoutWarning(
-            "WARNING : Function is expected to get timed out. Configured timeout duration = {} seconds.".format(
-                integer_configured_timeout
-            )
-        )
-
-
-def to_base64(original: str) -> "Optional[str]":
-    """
-    Convert a string to base64, via UTF-8. Returns None on invalid input.
-    """
-    base64_string = None
-
-    try:
-        utf8_bytes = original.encode("UTF-8")
-        base64_bytes = base64.b64encode(utf8_bytes)
-        base64_string = base64_bytes.decode("UTF-8")
-    except Exception as err:
-        logger.warning("Unable to encode {orig} to base64:".format(orig=original), err)
-
-    return base64_string
-
-
-def from_base64(base64_string: str) -> "Optional[str]":
-    """
-    Convert a string from base64, via UTF-8. Returns None on invalid input.
-    """
-    utf8_string = None
-
-    try:
-        only_valid_chars = BASE64_ALPHABET.match(base64_string)
-        assert only_valid_chars
-
-        base64_bytes = base64_string.encode("UTF-8")
-        utf8_bytes = base64.b64decode(base64_bytes)
-        utf8_string = utf8_bytes.decode("UTF-8")
-    except Exception as err:
-        logger.warning(
-            "Unable to decode {b64} from base64:".format(b64=base64_string), err
-        )
-
-    return utf8_string
+        raise ServerlessTimeoutWarning("WARNING: Function is about to time out.")
 
 
 Components = namedtuple("Components", ["scheme", "netloc", "path", "query", "fragment"])
@@ -1628,7 +1463,7 @@ ParsedUrl = namedtuple("ParsedUrl", ["url", "query", "fragment"])
 def parse_url(url: str, sanitize: bool = True) -> "ParsedUrl":
     """
     Splits a URL into a url (including path), query and fragment. If sanitize is True, the query
-    parameters will be sanitized to remove sensitive data. The autority (username and password)
+    parameters will be sanitized to remove sensitive data. The authority (username and password)
     in the URL will always be removed.
     """
     parsed_url = sanitize_url(
@@ -1650,6 +1485,40 @@ def parse_url(url: str, sanitize: bool = True) -> "ParsedUrl":
         query=parsed_url.query,  # type: ignore
         fragment=parsed_url.fragment,  # type: ignore
     )
+
+
+def _get_aws_sigv4_signed_headers_from_authorization_header(
+    authorization: str,
+) -> "Set[str]":
+    # only AWS SigV4 authorization has the SignedHeaders parameter.
+    value = authorization.lstrip()
+    algorithm, _, parameters = value.partition(" ")
+    if algorithm not in _AWS_SIGV4_SIGNING_ALGORITHMS:
+        return set()
+
+    for part in parameters.split(","):
+        part = part.strip()
+        if part.startswith("SignedHeaders="):
+            _, _, header_names = part.partition("=")
+            return {header.lower() for header in header_names.split(";") if header}
+
+    return set()
+
+
+def _get_aws_sigv4_signed_headers_from_url_query_string(url: str) -> "Set[str]":
+    query = {
+        key.lower(): values for key, values in parse_qs(urlsplit(url).query).items()
+    }
+    algorithm = query.get("x-amz-algorithm", [""])[0]
+    if algorithm not in _AWS_SIGV4_SIGNING_ALGORITHMS:
+        return set()
+
+    # presigned requests have SignedHeaders in the URL query.
+    return {
+        header.lower()
+        for header in query.get("x-amz-signedheaders", [""])[0].split(";")
+        if header
+    }
 
 
 def is_valid_sample_rate(rate: "Any", source: str) -> bool:
@@ -1691,7 +1560,7 @@ def match_regex_list(
         return False
 
     for item_matcher in regex_list:
-        if not substring_matching and item_matcher[-1] != "$":
+        if not substring_matching and (not item_matcher or item_matcher[-1] != "$"):
             item_matcher += "$"
 
         matched = re.search(item_matcher, item)
@@ -1703,19 +1572,36 @@ def match_regex_list(
 
 def is_sentry_url(client: "sentry_sdk.client.BaseClient", url: str) -> bool:
     """
-    Determines whether the given URL matches the Sentry DSN.
+    Determines whether the given URL's hostname matches the Sentry DSN.
+
+    ``url`` may be an absolute URL or a raw host with an optional port.
     """
-    return (
-        client is not None
-        and client.transport is not None
-        and client.transport.parsed_dsn is not None
-        and client.transport.parsed_dsn.netloc in url
-    )
+    if (
+        client is None
+        or client.transport is None
+        or client.transport.parsed_dsn is None
+    ):
+        return False
+
+    dsn_host = client.transport.parsed_dsn.host
+
+    # ``HTTPConnection.host`` is a raw hostname without brackets for IPv6.
+    if url.lower() == dsn_host.lower():
+        return True
+
+    candidate = url if "://" in url or url.startswith("//") else "//" + url
+
+    try:
+        hostname = urlsplit(candidate).hostname
+    except ValueError:
+        return False
+
+    return hostname is not None and hostname.lower() == dsn_host.lower()
 
 
 def _generate_installed_modules() -> "Iterator[Tuple[str, str]]":
     try:
-        from importlib import metadata
+        from importlib import metadata  # noqa: PLC0415
 
         yielded = set()
         for dist in metadata.distributions():
@@ -1733,7 +1619,7 @@ def _generate_installed_modules() -> "Iterator[Tuple[str, str]]":
     except ImportError:
         # < py3.8
         try:
-            import pkg_resources
+            import pkg_resources  # noqa: PLC0415
         except ImportError:
             return
 
@@ -1761,6 +1647,14 @@ def package_version(package: str) -> "Optional[Tuple[int, ...]]":
     normalized_package = _normalize_module_name(
         _replace_hyphens_dots_and_underscores_with_dashes(package)
     )
+
+    if importlib_metadata is not None:
+        # Look up the single distribution instead of scanning (and parsing
+        # the metadata of) every installed package on each call.
+        try:
+            return parse_version(importlib_metadata.version(normalized_package))
+        except importlib_metadata.PackageNotFoundError:
+            return None
 
     installed_packages = {
         _replace_hyphens_dots_and_underscores_with_dashes(module): v
@@ -1824,7 +1718,7 @@ def ensure_integration_enabled(
     ```python
     @ensure_integration_enabled(MyIntegration, my_function)
     def patch_my_function():
-        with sentry_sdk.start_transaction(...):
+        with sentry_sdk.start_span(...):
             return my_function()
     ```
     """
@@ -1846,17 +1740,6 @@ def ensure_integration_enabled(
         return wraps(original_function)(runner)
 
     return patcher
-
-
-if PY37:
-
-    def nanosecond_time() -> int:
-        return time.perf_counter_ns()
-
-else:
-
-    def nanosecond_time() -> int:
-        return int(time.perf_counter() * 1e9)
 
 
 def now() -> float:
@@ -1933,9 +1816,21 @@ def get_current_thread_meta(
     return None, None
 
 
+def _register_control_flow_exception(
+    exc_type: "Union[type, list[type], tuple[type], set[type]]",
+) -> None:
+    if isinstance(exc_type, (list, tuple, set)):
+        _control_flow_exception_classes.update(exc_type)
+    else:
+        _control_flow_exception_classes.add(exc_type)
+
+
 def should_be_treated_as_error(ty: "Any", value: "Any") -> bool:
     if ty == SystemExit and hasattr(value, "code") and value.code in (0, None):
         # https://docs.python.org/3/library/exceptions.html#SystemExit
+        return False
+
+    if issubclass(ty, tuple(_control_flow_exception_classes)):
         return False
 
     return True
@@ -2004,19 +1899,13 @@ def safe_serialize(data: "Any") -> str:
 
     try:
         serialized = serialize_item(data)
-        return json.dumps(serialized, default=str)
+        return (
+            json.dumps(serialized, default=str)
+            if not isinstance(serialized, str)
+            else serialized
+        )
     except Exception:
         return str(data)
-
-
-def has_logs_enabled(options: "Optional[dict[str, Any]]") -> bool:
-    if options is None:
-        return False
-
-    return bool(
-        options.get("enable_logs", False)
-        or options["_experiments"].get("enable_logs", False)
-    )
 
 
 def get_before_send_log(
@@ -2025,16 +1914,7 @@ def get_before_send_log(
     if options is None:
         return None
 
-    return options.get("before_send_log") or options["_experiments"].get(
-        "before_send_log"
-    )
-
-
-def has_metrics_enabled(options: "Optional[dict[str, Any]]") -> bool:
-    if options is None:
-        return False
-
-    return bool(options.get("enable_metrics", True))
+    return options.get("before_send_log")
 
 
 def get_before_send_metric(
@@ -2043,9 +1923,16 @@ def get_before_send_metric(
     if options is None:
         return None
 
-    return options.get("before_send_metric") or options["_experiments"].get(
-        "before_send_metric"
-    )
+    return options.get("before_send_metric")
+
+
+def get_before_send_span(
+    options: "Optional[dict[str, Any]]",
+) -> "Optional[Callable[[SpanJSON, Hint], Optional[SpanJSON]]]":
+    if options is None:
+        return None
+
+    return options.get("before_send_span")
 
 
 def format_attribute(val: "Any") -> "AttributeValue":
@@ -2060,6 +1947,9 @@ def format_attribute(val: "Any") -> "AttributeValue":
     https://develop.sentry.dev/sdk/telemetry/attributes/
     """
     if isinstance(val, (bool, int, float, str)):
+        if isinstance(val, float) and (math.isinf(val) or math.isnan(val)):
+            return str(val)
+
         return val
 
     if isinstance(val, (list, tuple)) and not val:
@@ -2099,3 +1989,53 @@ def serialize_attribute(val: "AttributeValue") -> "SerializedAttributeValue":
     # Coerce to string if we don't know what to do with the value. This should
     # never happen as we pre-format early in format_attribute, but let's be safe.
     return {"value": safe_repr(val), "type": "string"}
+
+
+def deprecation_warning(msg: str) -> None:
+    """
+    Emit a warnings.warn about a deprecation.
+
+    For other types of warnings, use logger.warning().
+    """
+    warnings.warn(msg, stacklevel=3, category=DeprecationWarning)
+
+
+def _host_matches_local_domain(host: str) -> bool:
+    """Check if host matches a local domain, including subdomains like foo.localhost."""
+    if host in _LOCAL_DOMAINS:
+        return True
+    for domain in _LOCAL_DOMAINS:
+        if host.endswith("." + domain):
+            return True
+    return False
+
+
+def _is_localhost(
+    client_ip: "Optional[str]" = None,
+    url_host: "Optional[str]" = None,
+    host_header: "Optional[str]" = None,
+    forwarded_host_header: "Optional[str]" = None,
+) -> bool:
+    """
+    Determine if a request originates from localhost.
+
+    Based on the logic in relay's localhost filter.
+    """
+    if client_ip is not None and client_ip.strip("[]") in _LOCAL_IPS:
+        return True
+
+    # URL host uses subdomain-aware matching
+    if url_host is not None and _host_matches_local_domain(url_host):
+        return True
+
+    for header in (host_header, forwarded_host_header):
+        if header is not None:
+            if header.startswith("["):
+                # Bracketed IPv6, e.g. [::1]:8080 or [::1]
+                domain = header.split("]")[0].strip("[]")
+            else:
+                domain = header.split(":")[0]
+            if _host_matches_local_domain(domain):
+                return True
+
+    return False

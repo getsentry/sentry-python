@@ -4,70 +4,48 @@ import sys
 import weakref
 
 import sentry_sdk
-from sentry_sdk.integrations import Integration, DidNotEnable
+from sentry_sdk.consts import SPANDATA
+from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
 from sentry_sdk.integrations._wsgi_common import RequestExtractor
 from sentry_sdk.integrations.wsgi import SentryWsgiMiddleware
-from sentry_sdk.scope import should_send_default_pii
-from sentry_sdk.tracing import SOURCE_FOR_STYLE
+from sentry_sdk.traces import SegmentNameSource
 from sentry_sdk.utils import (
     capture_internal_exceptions,
     ensure_integration_enabled,
     event_from_exception,
+    package_version,
     reraise,
 )
 
 try:
+    from pyramid import router
     from pyramid.httpexceptions import HTTPException
     from pyramid.request import Request
 except ImportError:
-    raise DidNotEnable("Pyramid not installed")
+    raise DidNotEnable("Pyramid not installed or incompatible")
 
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from typing import Any, Callable, Dict
+
     from pyramid.response import Response
-    from typing import Any
-    from sentry_sdk.integrations.wsgi import _ScopedResponse
-    from typing import Callable
-    from typing import Dict
-    from typing import Optional
     from webob.cookies import RequestCookies
     from webob.request import _FieldStorageWithFile
 
-    from sentry_sdk.utils import ExcInfo
     from sentry_sdk._types import Event, EventProcessor
-
-
-if getattr(Request, "authenticated_userid", None):
-
-    def authenticated_userid(request: "Request") -> "Optional[Any]":
-        return request.authenticated_userid
-
-else:
-    # bw-compat for pyramid < 1.5
-    from pyramid.security import authenticated_userid  # type: ignore
-
-
-TRANSACTION_STYLE_VALUES = ("route_name", "route_pattern")
+    from sentry_sdk.integrations.wsgi import _ScopedResponse
+    from sentry_sdk.utils import ExcInfo
 
 
 class PyramidIntegration(Integration):
     identifier = "pyramid"
     origin = f"auto.http.{identifier}"
 
-    transaction_style = ""
-
-    def __init__(self, transaction_style: str = "route_name") -> None:
-        if transaction_style not in TRANSACTION_STYLE_VALUES:
-            raise ValueError(
-                "Invalid value for transaction_style: %s (must be in %s)"
-                % (transaction_style, TRANSACTION_STYLE_VALUES)
-            )
-        self.transaction_style = transaction_style
-
     @staticmethod
     def setup_once() -> None:
-        from pyramid import router
+        version = package_version("pyramid")
+        _check_minimum_version(PyramidIntegration, version)
 
         old_call_view = router._call_view
 
@@ -75,14 +53,37 @@ class PyramidIntegration(Integration):
         def sentry_patched_call_view(
             registry: "Any", request: "Request", *args: "Any", **kwargs: "Any"
         ) -> "Response":
-            integration = sentry_sdk.get_client().get_integration(PyramidIntegration)
+            client = sentry_sdk.get_client()
+            integration = client.get_integration(PyramidIntegration)
             if integration is None:
                 return old_call_view(registry, request, *args, **kwargs)
 
-            _set_transaction_name_and_source(
-                sentry_sdk.get_current_scope(), integration.transaction_style, request
-            )
+            route_path = None
+            try:
+                route_path = request.matched_route.pattern
+            except Exception:
+                pass
+
+            server_span = sentry_sdk.get_current_scope()._server_segment_span
+            if server_span is not None and route_path is not None:
+                server_span.set_attribute(
+                    SPANDATA.HTTP_ROUTE, request.matched_route.pattern
+                )
+
+            try:
+                sentry_sdk.get_current_scope().set_transaction_name(
+                    request.matched_route.pattern, source=SegmentNameSource.ROUTE
+                )
+            except Exception:
+                pass
+
             scope = sentry_sdk.get_isolation_scope()
+
+            if client.options["data_collection"]["user_info"]:
+                user_id = request.authenticated_userid
+                if user_id:
+                    scope.set_user({"id": user_id})
+
             scope.add_event_processor(
                 _make_event_processor(weakref.ref(request), integration)
             )
@@ -144,27 +145,10 @@ def _capture_exception(exc_info: "ExcInfo") -> None:
 
     event, hint = event_from_exception(
         exc_info,
-        client_options=sentry_sdk.get_client().options,
         mechanism={"type": "pyramid", "handled": False},
     )
 
     sentry_sdk.capture_event(event, hint=hint)
-
-
-def _set_transaction_name_and_source(
-    scope: "sentry_sdk.Scope", transaction_style: str, request: "Request"
-) -> None:
-    try:
-        name_for_style = {
-            "route_name": request.matched_route.name,
-            "route_pattern": request.matched_route.pattern,
-        }
-        scope.set_transaction_name(
-            name_for_style[transaction_style],
-            source=SOURCE_FOR_STYLE[transaction_style],
-        )
-    except Exception:
-        pass
 
 
 class PyramidRequestExtractor(RequestExtractor):
@@ -213,10 +197,12 @@ def _make_event_processor(
         with capture_internal_exceptions():
             PyramidRequestExtractor(request).extract_into_event(event)
 
-        if should_send_default_pii():
+        client_options = sentry_sdk.get_client().options
+
+        if client_options["data_collection"]["user_info"]:
             with capture_internal_exceptions():
                 user_info = event.setdefault("user", {})
-                user_info.setdefault("id", authenticated_userid(request))
+                user_info.setdefault("id", request.authenticated_userid)
 
         return event
 

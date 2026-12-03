@@ -8,31 +8,31 @@ from typing import (
 )
 
 import sentry_sdk
-from sentry_sdk.ai.utils import get_start_span_function
-from sentry_sdk.integrations import DidNotEnable, Integration
 from sentry_sdk.consts import OP, SPANDATA
-from sentry_sdk.tracing import SPANSTATUS
-
+from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
+from sentry_sdk.traces import SpanStatus
+from sentry_sdk.utils import parse_version
 
 try:
-    from google.genai.models import Models, AsyncModels
+    from google.genai import __version__ as GOOGLE_GENAI_VERSION
+    from google.genai.models import AsyncModels, Models
 except ImportError:
     raise DidNotEnable("google-genai not installed")
 
 
-from .consts import IDENTIFIER, ORIGIN, GEN_AI_SYSTEM
+from .consts import GEN_AI_SYSTEM, IDENTIFIER, ORIGIN
+from .streaming import (
+    accumulate_streaming_response,
+    set_span_data_for_streaming_response,
+)
 from .utils import (
-    set_span_data_for_request,
-    set_span_data_for_response,
     _capture_exception,
-    prepare_generate_content_args,
     prepare_embed_content_args,
+    prepare_generate_content_args,
     set_span_data_for_embed_request,
     set_span_data_for_embed_response,
-)
-from .streaming import (
-    set_span_data_for_streaming_response,
-    accumulate_streaming_response,
+    set_span_data_for_request,
+    set_span_data_for_response,
 )
 
 
@@ -40,26 +40,26 @@ class GoogleGenAIIntegration(Integration):
     identifier = IDENTIFIER
     origin = ORIGIN
 
-    def __init__(self: "GoogleGenAIIntegration", include_prompts: bool = True) -> None:
-        self.include_prompts = include_prompts
-
     @staticmethod
     def setup_once() -> None:
+        version = parse_version(GOOGLE_GENAI_VERSION)
+        _check_minimum_version(GoogleGenAIIntegration, version)
+
         # Patch sync methods
-        Models.generate_content = _wrap_generate_content(Models.generate_content)
-        Models.generate_content_stream = _wrap_generate_content_stream(
+        Models.generate_content = _wrap_generate_content(Models.generate_content)  # type: ignore[method-assign]
+        Models.generate_content_stream = _wrap_generate_content_stream(  # type: ignore[method-assign]
             Models.generate_content_stream
         )
-        Models.embed_content = _wrap_embed_content(Models.embed_content)
+        Models.embed_content = _wrap_embed_content(Models.embed_content)  # type: ignore[method-assign]
 
         # Patch async methods
-        AsyncModels.generate_content = _wrap_async_generate_content(
+        AsyncModels.generate_content = _wrap_async_generate_content(  # type: ignore[method-assign]
             AsyncModels.generate_content
         )
-        AsyncModels.generate_content_stream = _wrap_async_generate_content_stream(
+        AsyncModels.generate_content_stream = _wrap_async_generate_content_stream(  # type: ignore[method-assign]
             AsyncModels.generate_content_stream
         )
-        AsyncModels.embed_content = _wrap_async_embed_content(AsyncModels.embed_content)
+        AsyncModels.embed_content = _wrap_async_embed_content(AsyncModels.embed_content)  # type: ignore[method-assign]
 
 
 def _wrap_generate_content_stream(f: "Callable[..., Any]") -> "Callable[..., Any]":
@@ -67,35 +67,29 @@ def _wrap_generate_content_stream(f: "Callable[..., Any]") -> "Callable[..., Any
     def new_generate_content_stream(
         self: "Any", *args: "Any", **kwargs: "Any"
     ) -> "Any":
-        integration = sentry_sdk.get_client().get_integration(GoogleGenAIIntegration)
+        client = sentry_sdk.get_client()
+        integration = client.get_integration(GoogleGenAIIntegration)
         if integration is None:
+            return f(self, *args, **kwargs)
+
+        if sentry_sdk.get_current_scope()._agent_framework_chat_generation_entered:
             return f(self, *args, **kwargs)
 
         _model, contents, model_name = prepare_generate_content_args(args, kwargs)
 
-        span = get_start_span_function()(
-            op=OP.GEN_AI_INVOKE_AGENT,
-            name="invoke_agent",
-            origin=ORIGIN,
-        )
-        span.__enter__()
-        span.set_data(SPANDATA.GEN_AI_AGENT_NAME, model_name)
-        span.set_data(SPANDATA.GEN_AI_OPERATION_NAME, "invoke_agent")
-        set_span_data_for_request(span, integration, model_name, contents, kwargs)
-        span.set_data(SPANDATA.GEN_AI_RESPONSE_STREAMING, True)
-
         chat_span = sentry_sdk.start_span(
-            op=OP.GEN_AI_CHAT,
             name=f"chat {model_name}",
-            origin=ORIGIN,
+            attributes={
+                "sentry.op": OP.GEN_AI_CHAT,
+                "sentry.origin": ORIGIN,
+                SPANDATA.GEN_AI_OPERATION_NAME: "chat",
+                SPANDATA.GEN_AI_PROVIDER_NAME: GEN_AI_SYSTEM,
+                SPANDATA.GEN_AI_REQUEST_MODEL: model_name,
+                SPANDATA.GEN_AI_RESPONSE_STREAMING: True,
+            },
         )
-        chat_span.__enter__()
-        chat_span.set_data(SPANDATA.GEN_AI_OPERATION_NAME, "chat")
-        chat_span.set_data(SPANDATA.GEN_AI_SYSTEM, GEN_AI_SYSTEM)
-        chat_span.set_data(SPANDATA.GEN_AI_REQUEST_MODEL, model_name)
+
         set_span_data_for_request(chat_span, integration, model_name, contents, kwargs)
-        chat_span.set_data(SPANDATA.GEN_AI_RESPONSE_STREAMING, True)
-        chat_span.set_data(SPANDATA.GEN_AI_AGENT_NAME, model_name)
 
         try:
             stream = f(self, *args, **kwargs)
@@ -109,7 +103,7 @@ def _wrap_generate_content_stream(f: "Callable[..., Any]") -> "Callable[..., Any
                         yield chunk
                 except Exception as exc:
                     _capture_exception(exc)
-                    chat_span.set_status(SPANSTATUS.INTERNAL_ERROR)
+                    chat_span.status = SpanStatus.ERROR
                     raise
                 finally:
                     # Accumulate all chunks and set final response data on spans
@@ -118,18 +112,13 @@ def _wrap_generate_content_stream(f: "Callable[..., Any]") -> "Callable[..., Any
                         set_span_data_for_streaming_response(
                             chat_span, integration, accumulated_response
                         )
-                        set_span_data_for_streaming_response(
-                            span, integration, accumulated_response
-                        )
                     chat_span.__exit__(None, None, None)
-                    span.__exit__(None, None, None)
 
             return new_iterator()
 
         except Exception as exc:
             _capture_exception(exc)
             chat_span.__exit__(None, None, None)
-            span.__exit__(None, None, None)
             raise
 
     return new_generate_content_stream
@@ -142,35 +131,29 @@ def _wrap_async_generate_content_stream(
     async def new_async_generate_content_stream(
         self: "Any", *args: "Any", **kwargs: "Any"
     ) -> "Any":
-        integration = sentry_sdk.get_client().get_integration(GoogleGenAIIntegration)
+        client = sentry_sdk.get_client()
+        integration = client.get_integration(GoogleGenAIIntegration)
         if integration is None:
+            return await f(self, *args, **kwargs)
+
+        if sentry_sdk.get_current_scope()._agent_framework_chat_generation_entered:
             return await f(self, *args, **kwargs)
 
         _model, contents, model_name = prepare_generate_content_args(args, kwargs)
 
-        span = get_start_span_function()(
-            op=OP.GEN_AI_INVOKE_AGENT,
-            name="invoke_agent",
-            origin=ORIGIN,
-        )
-        span.__enter__()
-        span.set_data(SPANDATA.GEN_AI_AGENT_NAME, model_name)
-        span.set_data(SPANDATA.GEN_AI_OPERATION_NAME, "invoke_agent")
-        set_span_data_for_request(span, integration, model_name, contents, kwargs)
-        span.set_data(SPANDATA.GEN_AI_RESPONSE_STREAMING, True)
-
         chat_span = sentry_sdk.start_span(
-            op=OP.GEN_AI_CHAT,
             name=f"chat {model_name}",
-            origin=ORIGIN,
+            attributes={
+                "sentry.op": OP.GEN_AI_CHAT,
+                "sentry.origin": ORIGIN,
+                SPANDATA.GEN_AI_OPERATION_NAME: "chat",
+                SPANDATA.GEN_AI_PROVIDER_NAME: GEN_AI_SYSTEM,
+                SPANDATA.GEN_AI_REQUEST_MODEL: model_name,
+                SPANDATA.GEN_AI_RESPONSE_STREAMING: True,
+            },
         )
-        chat_span.__enter__()
-        chat_span.set_data(SPANDATA.GEN_AI_OPERATION_NAME, "chat")
-        chat_span.set_data(SPANDATA.GEN_AI_SYSTEM, GEN_AI_SYSTEM)
-        chat_span.set_data(SPANDATA.GEN_AI_REQUEST_MODEL, model_name)
+
         set_span_data_for_request(chat_span, integration, model_name, contents, kwargs)
-        chat_span.set_data(SPANDATA.GEN_AI_RESPONSE_STREAMING, True)
-        chat_span.set_data(SPANDATA.GEN_AI_AGENT_NAME, model_name)
 
         try:
             stream = await f(self, *args, **kwargs)
@@ -184,7 +167,7 @@ def _wrap_async_generate_content_stream(
                         yield chunk
                 except Exception as exc:
                     _capture_exception(exc)
-                    chat_span.set_status(SPANSTATUS.INTERNAL_ERROR)
+                    chat_span.status = SpanStatus.ERROR
                     raise
                 finally:
                     # Accumulate all chunks and set final response data on spans
@@ -193,18 +176,13 @@ def _wrap_async_generate_content_stream(
                         set_span_data_for_streaming_response(
                             chat_span, integration, accumulated_response
                         )
-                        set_span_data_for_streaming_response(
-                            span, integration, accumulated_response
-                        )
                     chat_span.__exit__(None, None, None)
-                    span.__exit__(None, None, None)
 
             return new_async_iterator()
 
         except Exception as exc:
             _capture_exception(exc)
             chat_span.__exit__(None, None, None)
-            span.__exit__(None, None, None)
             raise
 
     return new_async_generate_content_stream
@@ -213,45 +191,40 @@ def _wrap_async_generate_content_stream(
 def _wrap_generate_content(f: "Callable[..., Any]") -> "Callable[..., Any]":
     @wraps(f)
     def new_generate_content(self: "Any", *args: "Any", **kwargs: "Any") -> "Any":
-        integration = sentry_sdk.get_client().get_integration(GoogleGenAIIntegration)
+        client = sentry_sdk.get_client()
+        integration = client.get_integration(GoogleGenAIIntegration)
         if integration is None:
+            return f(self, *args, **kwargs)
+
+        if sentry_sdk.get_current_scope()._agent_framework_chat_generation_entered:
             return f(self, *args, **kwargs)
 
         model, contents, model_name = prepare_generate_content_args(args, kwargs)
 
-        with get_start_span_function()(
-            op=OP.GEN_AI_INVOKE_AGENT,
-            name="invoke_agent",
-            origin=ORIGIN,
-        ) as span:
-            span.set_data(SPANDATA.GEN_AI_AGENT_NAME, model_name)
-            span.set_data(SPANDATA.GEN_AI_OPERATION_NAME, "invoke_agent")
-            set_span_data_for_request(span, integration, model_name, contents, kwargs)
+        with sentry_sdk.start_span(
+            name=f"chat {model_name}",
+            attributes={
+                "sentry.op": OP.GEN_AI_CHAT,
+                "sentry.origin": ORIGIN,
+                SPANDATA.GEN_AI_OPERATION_NAME: "chat",
+                SPANDATA.GEN_AI_PROVIDER_NAME: GEN_AI_SYSTEM,
+                SPANDATA.GEN_AI_REQUEST_MODEL: model_name,
+            },
+        ) as chat_span:
+            set_span_data_for_request(
+                chat_span, integration, model_name, contents, kwargs
+            )
 
-            with sentry_sdk.start_span(
-                op=OP.GEN_AI_CHAT,
-                name=f"chat {model_name}",
-                origin=ORIGIN,
-            ) as chat_span:
-                chat_span.set_data(SPANDATA.GEN_AI_OPERATION_NAME, "chat")
-                chat_span.set_data(SPANDATA.GEN_AI_SYSTEM, GEN_AI_SYSTEM)
-                chat_span.set_data(SPANDATA.GEN_AI_REQUEST_MODEL, model_name)
-                chat_span.set_data(SPANDATA.GEN_AI_AGENT_NAME, model_name)
-                set_span_data_for_request(
-                    chat_span, integration, model_name, contents, kwargs
-                )
+            try:
+                response = f(self, *args, **kwargs)
+            except Exception as exc:
+                _capture_exception(exc)
+                chat_span.status = SpanStatus.ERROR
+                raise
 
-                try:
-                    response = f(self, *args, **kwargs)
-                except Exception as exc:
-                    _capture_exception(exc)
-                    chat_span.set_status(SPANSTATUS.INTERNAL_ERROR)
-                    raise
+            set_span_data_for_response(chat_span, integration, response)
 
-                set_span_data_for_response(chat_span, integration, response)
-                set_span_data_for_response(span, integration, response)
-
-                return response
+            return response
 
     return new_generate_content
 
@@ -261,43 +234,39 @@ def _wrap_async_generate_content(f: "Callable[..., Any]") -> "Callable[..., Any]
     async def new_async_generate_content(
         self: "Any", *args: "Any", **kwargs: "Any"
     ) -> "Any":
-        integration = sentry_sdk.get_client().get_integration(GoogleGenAIIntegration)
+        client = sentry_sdk.get_client()
+        integration = client.get_integration(GoogleGenAIIntegration)
         if integration is None:
+            return await f(self, *args, **kwargs)
+
+        if sentry_sdk.get_current_scope()._agent_framework_chat_generation_entered:
             return await f(self, *args, **kwargs)
 
         model, contents, model_name = prepare_generate_content_args(args, kwargs)
 
-        with get_start_span_function()(
-            op=OP.GEN_AI_INVOKE_AGENT,
-            name="invoke_agent",
-            origin=ORIGIN,
-        ) as span:
-            span.set_data(SPANDATA.GEN_AI_AGENT_NAME, model_name)
-            span.set_data(SPANDATA.GEN_AI_OPERATION_NAME, "invoke_agent")
-            set_span_data_for_request(span, integration, model_name, contents, kwargs)
+        with sentry_sdk.start_span(
+            name=f"chat {model_name}",
+            attributes={
+                "sentry.op": OP.GEN_AI_CHAT,
+                "sentry.origin": ORIGIN,
+                SPANDATA.GEN_AI_OPERATION_NAME: "chat",
+                SPANDATA.GEN_AI_PROVIDER_NAME: GEN_AI_SYSTEM,
+                SPANDATA.GEN_AI_REQUEST_MODEL: model_name,
+            },
+        ) as chat_span:
+            set_span_data_for_request(
+                chat_span, integration, model_name, contents, kwargs
+            )
+            try:
+                response = await f(self, *args, **kwargs)
+            except Exception as exc:
+                _capture_exception(exc)
+                chat_span.status = SpanStatus.ERROR
+                raise
 
-            with sentry_sdk.start_span(
-                op=OP.GEN_AI_CHAT,
-                name=f"chat {model_name}",
-                origin=ORIGIN,
-            ) as chat_span:
-                chat_span.set_data(SPANDATA.GEN_AI_OPERATION_NAME, "chat")
-                chat_span.set_data(SPANDATA.GEN_AI_SYSTEM, GEN_AI_SYSTEM)
-                chat_span.set_data(SPANDATA.GEN_AI_REQUEST_MODEL, model_name)
-                set_span_data_for_request(
-                    chat_span, integration, model_name, contents, kwargs
-                )
-                try:
-                    response = await f(self, *args, **kwargs)
-                except Exception as exc:
-                    _capture_exception(exc)
-                    chat_span.set_status(SPANSTATUS.INTERNAL_ERROR)
-                    raise
+            set_span_data_for_response(chat_span, integration, response)
 
-                set_span_data_for_response(chat_span, integration, response)
-                set_span_data_for_response(span, integration, response)
-
-                return response
+            return response
 
     return new_async_generate_content
 
@@ -305,27 +274,30 @@ def _wrap_async_generate_content(f: "Callable[..., Any]") -> "Callable[..., Any]
 def _wrap_embed_content(f: "Callable[..., Any]") -> "Callable[..., Any]":
     @wraps(f)
     def new_embed_content(self: "Any", *args: "Any", **kwargs: "Any") -> "Any":
-        integration = sentry_sdk.get_client().get_integration(GoogleGenAIIntegration)
+        client = sentry_sdk.get_client()
+        integration = client.get_integration(GoogleGenAIIntegration)
         if integration is None:
             return f(self, *args, **kwargs)
 
         model_name, contents = prepare_embed_content_args(args, kwargs)
 
         with sentry_sdk.start_span(
-            op=OP.GEN_AI_EMBEDDINGS,
             name=f"embeddings {model_name}",
-            origin=ORIGIN,
+            attributes={
+                "sentry.op": OP.GEN_AI_EMBEDDINGS,
+                "sentry.origin": ORIGIN,
+                SPANDATA.GEN_AI_OPERATION_NAME: "embeddings",
+                SPANDATA.GEN_AI_PROVIDER_NAME: GEN_AI_SYSTEM,
+                SPANDATA.GEN_AI_REQUEST_MODEL: model_name,
+            },
         ) as span:
-            span.set_data(SPANDATA.GEN_AI_OPERATION_NAME, "embeddings")
-            span.set_data(SPANDATA.GEN_AI_SYSTEM, GEN_AI_SYSTEM)
-            span.set_data(SPANDATA.GEN_AI_REQUEST_MODEL, model_name)
             set_span_data_for_embed_request(span, integration, contents, kwargs)
 
             try:
                 response = f(self, *args, **kwargs)
             except Exception as exc:
                 _capture_exception(exc)
-                span.set_status(SPANSTATUS.INTERNAL_ERROR)
+                span.status = SpanStatus.ERROR
                 raise
 
             set_span_data_for_embed_response(span, integration, response)
@@ -340,27 +312,30 @@ def _wrap_async_embed_content(f: "Callable[..., Any]") -> "Callable[..., Any]":
     async def new_async_embed_content(
         self: "Any", *args: "Any", **kwargs: "Any"
     ) -> "Any":
-        integration = sentry_sdk.get_client().get_integration(GoogleGenAIIntegration)
+        client = sentry_sdk.get_client()
+        integration = client.get_integration(GoogleGenAIIntegration)
         if integration is None:
             return await f(self, *args, **kwargs)
 
         model_name, contents = prepare_embed_content_args(args, kwargs)
 
         with sentry_sdk.start_span(
-            op=OP.GEN_AI_EMBEDDINGS,
             name=f"embeddings {model_name}",
-            origin=ORIGIN,
+            attributes={
+                "sentry.op": OP.GEN_AI_EMBEDDINGS,
+                "sentry.origin": ORIGIN,
+                SPANDATA.GEN_AI_OPERATION_NAME: "embeddings",
+                SPANDATA.GEN_AI_PROVIDER_NAME: GEN_AI_SYSTEM,
+                SPANDATA.GEN_AI_REQUEST_MODEL: model_name,
+            },
         ) as span:
-            span.set_data(SPANDATA.GEN_AI_OPERATION_NAME, "embeddings")
-            span.set_data(SPANDATA.GEN_AI_SYSTEM, GEN_AI_SYSTEM)
-            span.set_data(SPANDATA.GEN_AI_REQUEST_MODEL, model_name)
             set_span_data_for_embed_request(span, integration, contents, kwargs)
 
             try:
                 response = await f(self, *args, **kwargs)
             except Exception as exc:
                 _capture_exception(exc)
-                span.set_status(SPANSTATUS.INTERNAL_ERROR)
+                span.status = SpanStatus.ERROR
                 raise
 
             set_span_data_for_embed_response(span, integration, response)

@@ -1,36 +1,39 @@
 import json
+from typing import TypeVar
 
 import sentry_sdk
-from sentry_sdk.consts import OP, SPANSTATUS
-from sentry_sdk.api import continue_trace, get_baggage, get_traceparent
-from sentry_sdk.integrations import Integration, DidNotEnable
+from sentry_sdk.api import get_baggage, get_traceparent
+from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
 from sentry_sdk.integrations._wsgi_common import request_body_within_bounds
-from sentry_sdk.tracing import (
+from sentry_sdk.traces import (
     BAGGAGE_HEADER_NAME,
     SENTRY_TRACE_HEADER_NAME,
-    TransactionSource,
+    SegmentNameSource,
 )
 from sentry_sdk.utils import (
     AnnotatedValue,
     capture_internal_exceptions,
     event_from_exception,
+    parse_version,
 )
-from typing import TypeVar
 
 R = TypeVar("R")
 
 try:
+    from dramatiq import __version__ as DRAMATIQ_VERSION
     from dramatiq.broker import Broker
-    from dramatiq.middleware import Middleware, default_middleware
     from dramatiq.errors import Retry
     from dramatiq.message import Message
+    from dramatiq.middleware import Middleware, default_middleware
 except ImportError:
-    raise DidNotEnable("Dramatiq is not installed")
+    raise DidNotEnable("Dramatiq is not installed or incompatible")
 
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from typing import Any, Callable, Dict, Optional, Union
+
     from sentry_sdk._types import Event, Hint
 
 
@@ -51,6 +54,9 @@ class DramatiqIntegration(Integration):
 
     @staticmethod
     def setup_once() -> None:
+        version = parse_version(DRAMATIQ_VERSION)
+        _check_minimum_version(DramatiqIntegration, version)
+
         _patch_dramatiq_broker()
 
 
@@ -70,7 +76,7 @@ def _patch_dramatiq_broker() -> None:
             # RedisBroker does not.
             if len(args) == 1:
                 middleware = args[0]
-                args = []  # type: ignore
+                args = ()
             else:
                 middleware = None
 
@@ -113,7 +119,8 @@ class SentryMiddleware(Middleware):  # type: ignore[misc]
         }
 
     def before_process_message(self, broker: "Broker", message: "Message[R]") -> None:
-        integration = sentry_sdk.get_client().get_integration(DramatiqIntegration)
+        client = sentry_sdk.get_client()
+        integration = client.get_integration(DramatiqIntegration)
         if integration is None:
             return
 
@@ -128,21 +135,20 @@ class SentryMiddleware(Middleware):  # type: ignore[misc]
             # start new trace in case of retrying
             sentry_headers = {}
 
-        transaction = continue_trace(
-            sentry_headers,
+        scope.set_transaction_name(message.actor_name, source=SegmentNameSource.TASK)
+
+        sentry_sdk.continue_trace(sentry_headers)
+        span = sentry_sdk.start_span(
             name=message.actor_name,
-            op=OP.QUEUE_TASK_DRAMATIQ,
-            source=TransactionSource.TASK,
-            origin=DramatiqIntegration.origin,
+            attributes={
+                "sentry.op": OP.QUEUE_PROCESS,
+                "sentry.origin": DramatiqIntegration.origin,
+                "sentry.segment.name.source": SegmentNameSource.TASK.value,
+                SPANDATA.MESSAGING_DESTINATION_NAME: message.queue_name,
+            },
+            parent_span=None,
         )
-        transaction.set_status(SPANSTATUS.OK)
-        sentry_sdk.start_transaction(
-            transaction,
-            name=message.actor_name,
-            op=OP.QUEUE_TASK_DRAMATIQ,
-            source=TransactionSource.TASK,
-        )
-        transaction.__enter__()
+        message._sentry_span = span
 
     def after_process_message(
         self,
@@ -160,8 +166,8 @@ class SentryMiddleware(Middleware):  # type: ignore[misc]
         throws = message.options.get("throws") or actor.options.get("throws")
 
         scope_manager = message._scope_manager
-        transaction = sentry_sdk.get_current_scope().transaction
-        if not transaction:
+        span = getattr(message, "_sentry_span", None)
+        if span is None:
             return None
 
         is_event_capture_required = (
@@ -171,13 +177,12 @@ class SentryMiddleware(Middleware):  # type: ignore[misc]
         )
         if not is_event_capture_required:
             # normal transaction finish
-            transaction.__exit__(None, None, None)
+            span.end()
             scope_manager.__exit__(None, None, None)
             return
 
         event, hint = event_from_exception(
             exception,  # type: ignore[arg-type]
-            client_options=sentry_sdk.get_client().options,
             mechanism={
                 "type": DramatiqIntegration.identifier,
                 "handled": False,
@@ -185,7 +190,7 @@ class SentryMiddleware(Middleware):  # type: ignore[misc]
         )
         sentry_sdk.capture_event(event, hint=hint)
         # transaction error
-        transaction.__exit__(type(exception), exception, None)
+        span.__exit__(type(exception), exception, None)
         scope_manager.__exit__(type(exception), exception, None)
 
     after_skip_message = after_process_message
@@ -219,10 +224,11 @@ class DramatiqMessageExtractor:
         request_info = contexts.setdefault("dramatiq", {})
         request_info["type"] = "dramatiq"
 
-        data: "Optional[Union[AnnotatedValue, Dict[str, Any]]]" = None
-        if not request_body_within_bounds(client, self.content_length()):
-            data = AnnotatedValue.removed_because_over_size_limit()
-        else:
-            data = self.message_data
+        if client.options["data_collection"]["queues"]:
+            data: "Optional[Union[AnnotatedValue, Dict[str, Any]]]" = None
+            if not request_body_within_bounds(client, self.content_length()):
+                data = AnnotatedValue.removed_because_over_size_limit()
+            else:
+                data = self.message_data
 
-        request_info["data"] = data
+            request_info["data"] = data

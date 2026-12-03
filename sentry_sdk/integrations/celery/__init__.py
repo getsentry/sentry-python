@@ -1,46 +1,44 @@
 import sys
 from collections.abc import Mapping
+from contextlib import nullcontext
 from functools import wraps
+from typing import TYPE_CHECKING
 
 import sentry_sdk
 from sentry_sdk import isolation_scope
-from sentry_sdk.api import continue_trace
-from sentry_sdk.consts import OP, SPANSTATUS, SPANDATA
-from sentry_sdk.integrations import _check_minimum_version, Integration, DidNotEnable
+from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
 from sentry_sdk.integrations.celery.beat import (
     _patch_beat_apply_entry,
     _patch_redbeat_apply_async,
     _setup_celery_beat_signals,
 )
 from sentry_sdk.integrations.celery.utils import _now_seconds_since_epoch
-from sentry_sdk.integrations.logging import ignore_logger
-from sentry_sdk.tracing import BAGGAGE_HEADER_NAME, TransactionSource
+from sentry_sdk.integrations.logging import ignore_logger_for_events
+from sentry_sdk.scope import Scope
+from sentry_sdk.traces import BAGGAGE_HEADER_NAME, SegmentNameSource, Span
 from sentry_sdk.tracing_utils import Baggage
 from sentry_sdk.utils import (
+    _register_control_flow_exception,
     capture_internal_exceptions,
-    ensure_integration_enabled,
     event_from_exception,
+    parse_version,
     reraise,
 )
 
-from typing import TYPE_CHECKING
-
 if TYPE_CHECKING:
-    from typing import Any
-    from typing import Callable
-    from typing import List
-    from typing import Optional
-    from typing import TypeVar
-    from typing import Union
+    from typing import Any, Callable, List, Optional, TypeVar
 
-    from sentry_sdk._types import EventProcessor, Event, Hint, ExcInfo
-    from sentry_sdk.tracing import Span
+    from sentry_sdk._types import Event, EventProcessor, ExcInfo, Hint
 
     F = TypeVar("F", bound=Callable[..., Any])
 
 
 try:
-    from celery import VERSION as CELERY_VERSION  # type: ignore
+    import celery.app.trace as trace  # type: ignore
+    from billiard.pool import Worker  # type: ignore
+    from celery import Celery
+    from celery import __version__ as CELERY_VERSION
     from celery.app.task import Task  # type: ignore
     from celery.app.trace import task_has_custom
     from celery.exceptions import (  # type: ignore
@@ -77,30 +75,24 @@ class CeleryIntegration(Integration):
 
     @staticmethod
     def setup_once() -> None:
-        _check_minimum_version(CeleryIntegration, CELERY_VERSION)
+        _check_minimum_version(CeleryIntegration, parse_version(CELERY_VERSION))
 
         _patch_build_tracer()
         _patch_task_apply_async()
         _patch_celery_send_task()
         _patch_worker_exit()
         _patch_producer_publish()
+        _register_control_flow_exception(list(CELERY_CONTROL_FLOW_EXCEPTIONS))
 
         # This logger logs every status of every task that ran on the worker.
         # Meaning that every task's breadcrumbs are full of stuff like "Task
         # <foo> raised unexpected <bar>".
-        ignore_logger("celery.worker.job")
-        ignore_logger("celery.app.trace")
+        ignore_logger_for_events("celery.worker.job")
+        ignore_logger_for_events("celery.app.trace")
 
         # This is stdout/err redirected to a logger, can't deal with this
         # (need event_level=logging.WARN to reproduce)
-        ignore_logger("celery.redirected")
-
-
-def _set_status(status: str) -> None:
-    with capture_internal_exceptions():
-        scope = sentry_sdk.get_current_scope()
-        if scope.span is not None:
-            scope.span.set_status(status)
+        ignore_logger_for_events("celery.redirected")
 
 
 def _capture_exception(task: "Any", exc_info: "ExcInfo") -> None:
@@ -109,18 +101,18 @@ def _capture_exception(task: "Any", exc_info: "ExcInfo") -> None:
         return
 
     if isinstance(exc_info[1], CELERY_CONTROL_FLOW_EXCEPTIONS):
-        # ??? Doesn't map to anything
-        _set_status("aborted")
+        # Expected control flow exits, not errors
         return
 
-    _set_status("internal_error")
+    span = sentry_sdk.get_current_span()
+    if span is not None:
+        span.status = "error"
 
     if hasattr(task, "throws") and isinstance(exc_info[1], task.throws):
         return
 
     event, hint = event_from_exception(
         exc_info,
-        client_options=client.options,
         mechanism={"type": "celery", "handled": False},
     )
 
@@ -139,11 +131,15 @@ def _make_event_processor(
             tags = event.setdefault("tags", {})
             tags["celery_task_id"] = uuid
             extra = event.setdefault("extra", {})
-            extra["celery-job"] = {
-                "task_name": task.name,
-                "args": args,
-                "kwargs": kwargs,
-            }
+
+            celery_job = {"task_name": task.name}
+
+            client_options = sentry_sdk.get_client().options
+            if client_options["data_collection"]["queues"]:
+                celery_job["args"] = args
+                celery_job["kwargs"] = kwargs
+
+            extra["celery-job"] = celery_job
 
         if "exc_info" in hint:
             with capture_internal_exceptions():
@@ -160,7 +156,9 @@ def _make_event_processor(
 
 
 def _update_celery_task_headers(
-    original_headers: "dict[str, Any]", span: "Optional[Span]", monitor_beat_tasks: bool
+    original_headers: "dict[str, Any]",
+    span: "Optional[Span]",
+    monitor_beat_tasks: bool,
 ) -> "dict[str, Any]":
     """
     Updates the headers of the Celery task with the tracing information
@@ -225,21 +223,20 @@ def _update_celery_task_headers(
             if combined_baggage:
                 updated_headers["headers"][BAGGAGE_HEADER_NAME] = combined_baggage
 
-            # Add the Sentry options potentially added in `sentry_apply_entry`
-            # to the headers (done when auto-instrumenting Celery Beat tasks)
+            # Add the Sentry options potentially added in
+            # `_apply_crons_data_to_schedule_entry` to the headers (done when
+            # auto-instrumenting Celery Beat tasks)
             for key, value in updated_headers.items():
                 if key.startswith("sentry-"):
                     updated_headers["headers"][key] = value
 
+            # Preserve user-provided custom headers in the inner "headers" dict
+            # so they survive to task.request.headers on the worker (celery#4875).
+            for key, value in original_headers.items():
+                if key != "headers" and key not in updated_headers["headers"]:
+                    updated_headers["headers"][key] = value
+
     return updated_headers
-
-
-class NoOpMgr:
-    def __enter__(self) -> None:
-        return None
-
-    def __exit__(self, exc_type: "Any", exc_value: "Any", traceback: "Any") -> None:
-        return None
 
 
 def _wrap_task_run(f: "F") -> "F":
@@ -247,7 +244,8 @@ def _wrap_task_run(f: "F") -> "F":
     def apply_async(*args: "Any", **kwargs: "Any") -> "Any":
         # Note: kwargs can contain headers=None, so no setdefault!
         # Unsure which backend though.
-        integration = sentry_sdk.get_client().get_integration(CeleryIntegration)
+        client = sentry_sdk.get_client()
+        integration = client.get_integration(CeleryIntegration)
         if integration is None:
             return f(*args, **kwargs)
 
@@ -268,17 +266,17 @@ def _wrap_task_run(f: "F") -> "F":
 
         task_started_from_beat = sentry_sdk.get_isolation_scope()._name == "celery-beat"
 
-        span_mgr: "Union[Span, NoOpMgr]" = (
-            sentry_sdk.start_span(
-                op=OP.QUEUE_SUBMIT_CELERY,
+        span = None
+        if not task_started_from_beat and sentry_sdk.get_current_span() is not None:
+            span = sentry_sdk.start_span(
                 name=task_name,
-                origin=CeleryIntegration.origin,
+                attributes={
+                    "sentry.op": OP.QUEUE_PUBLISH,
+                    "sentry.origin": CeleryIntegration.origin,
+                },
             )
-            if not task_started_from_beat
-            else NoOpMgr()
-        )
 
-        with span_mgr as span:
+        with span if span else nullcontext():
             kwargs["headers"] = _update_celery_task_headers(
                 kwarg_headers, span, integration.monitor_beat_tasks
             )
@@ -295,44 +293,51 @@ def _wrap_tracer(task: "Any", f: "F") -> "F":
     # Also because in Celery 3, signal dispatch returns early if one handler
     # crashes.
     @wraps(f)
-    @ensure_integration_enabled(CeleryIntegration, f)
     def _inner(*args: "Any", **kwargs: "Any") -> "Any":
+        client = sentry_sdk.get_client()
+        if client.get_integration(CeleryIntegration) is None:
+            return f(*args, **kwargs)
+
         with isolation_scope() as scope:
             scope._name = "celery"
             scope.clear_breadcrumbs()
             scope.add_event_processor(_make_event_processor(task, *args, **kwargs))
 
-            transaction = None
+            task_name = getattr(task, "name", "<unknown Celery task>")
 
-            # Celery task objects are not a thing to be trusted. Even
-            # something such as attribute access can fail.
+            custom_sampling_context = {}
             with capture_internal_exceptions():
-                headers = args[3].get("headers") or {}
-                transaction = continue_trace(
-                    headers,
-                    op=OP.QUEUE_TASK_CELERY,
-                    name="unknown celery task",
-                    source=TransactionSource.TASK,
-                    origin=CeleryIntegration.origin,
-                )
-                transaction.name = task.name
-                transaction.set_status(SPANSTATUS.OK)
-
-            if transaction is None:
-                return f(*args, **kwargs)
-
-            with sentry_sdk.start_transaction(
-                transaction,
-                custom_sampling_context={
+                custom_sampling_context = {
                     "celery_job": {
-                        "task": task.name,
+                        "task": task_name,
                         # for some reason, args[1] is a list if non-empty but a
                         # tuple if empty
                         "args": list(args[1]),
                         "kwargs": args[2],
                     }
-                },
-            ):
+                }
+
+            span = None
+
+            # Celery task objects are not a thing to be trusted. Even
+            # something such as attribute access can fail.
+            with capture_internal_exceptions():
+                headers = args[3].get("headers") or {}
+                sentry_sdk.continue_trace(headers)
+
+                Scope.set_custom_sampling_context(custom_sampling_context)
+
+                span = sentry_sdk.start_span(
+                    name=task_name,
+                    parent_span=None,  # make this a segment
+                    attributes={
+                        "sentry.origin": CeleryIntegration.origin,
+                        "sentry.segment.name.source": SegmentNameSource.TASK.value,
+                        "sentry.op": OP.QUEUE_PROCESS,
+                    },
+                )
+
+            with span if span else nullcontext():
                 return f(*args, **kwargs)
 
     return _inner  # type: ignore
@@ -347,25 +352,29 @@ def _set_messaging_destination_name(task: "Any", span: "Span") -> None:
             if delivery_info.get("exchange") == "" and routing_key is not None:
                 # Empty exchange indicates the default exchange, meaning the tasks
                 # are sent to the queue with the same name as the routing key.
-                span.set_data(SPANDATA.MESSAGING_DESTINATION_NAME, routing_key)
+                span.set_attribute(SPANDATA.MESSAGING_DESTINATION_NAME, routing_key)
 
 
 def _wrap_task_call(task: "Any", f: "F") -> "F":
     # Need to wrap task call because the exception is caught before we get to
     # see it. Also celery's reported stacktrace is untrustworthy.
 
-    # functools.wraps is important here because celery-once looks at this
-    # method's name. @ensure_integration_enabled internally calls functools.wraps,
-    # but if we ever remove the @ensure_integration_enabled decorator, we need
-    # to add @functools.wraps(f) here.
-    # https://github.com/getsentry/sentry-python/issues/421
-    @ensure_integration_enabled(CeleryIntegration, f)
+    @wraps(f)
     def _inner(*args: "Any", **kwargs: "Any") -> "Any":
+        client = sentry_sdk.get_client()
+        if client.get_integration(CeleryIntegration) is None:
+            return f(*args, **kwargs)
+
         try:
+            if sentry_sdk.get_current_span() is None:
+                return f(*args, **kwargs)
+
             with sentry_sdk.start_span(
-                op=OP.QUEUE_PROCESS,
                 name=task.name,
-                origin=CeleryIntegration.origin,
+                attributes={
+                    "sentry.op": OP.QUEUE_PROCESS,
+                    "sentry.origin": CeleryIntegration.origin,
+                },
             ) as span:
                 _set_messaging_destination_name(task, span)
 
@@ -381,24 +390,28 @@ def _wrap_task_call(task: "Any", f: "F") -> "F":
 
                 if latency is not None:
                     latency *= 1000  # milliseconds
-                    span.set_data(SPANDATA.MESSAGING_MESSAGE_RECEIVE_LATENCY, latency)
+                    span.set_attribute(
+                        SPANDATA.MESSAGING_MESSAGE_RECEIVE_LATENCY, latency
+                    )
 
                 with capture_internal_exceptions():
-                    span.set_data(SPANDATA.MESSAGING_MESSAGE_ID, task.request.id)
+                    span.set_attribute(SPANDATA.MESSAGING_MESSAGE_ID, task.request.id)
 
                 with capture_internal_exceptions():
-                    span.set_data(
-                        SPANDATA.MESSAGING_MESSAGE_RETRY_COUNT, task.request.retries
+                    span.set_attribute(
+                        SPANDATA.MESSAGING_MESSAGE_RETRY_COUNT,
+                        task.request.retries,
                     )
 
                 with capture_internal_exceptions():
                     with task.app.connection() as conn:
-                        span.set_data(
+                        span.set_attribute(
                             SPANDATA.MESSAGING_SYSTEM,
                             conn.transport.driver_type,
                         )
 
                 return f(*args, **kwargs)
+
         except Exception:
             exc_info = sys.exc_info()
             with capture_internal_exceptions():
@@ -409,8 +422,6 @@ def _wrap_task_call(task: "Any", f: "F") -> "F":
 
 
 def _patch_build_tracer() -> None:
-    import celery.app.trace as trace  # type: ignore
-
     original_build_tracer = trace.build_tracer
 
     def sentry_build_tracer(
@@ -439,16 +450,12 @@ def _patch_task_apply_async() -> None:
 
 
 def _patch_celery_send_task() -> None:
-    from celery import Celery
-
     Celery.send_task = _wrap_task_run(Celery.send_task)
 
 
 def _patch_worker_exit() -> None:
     # Need to flush queue before worker shutdown because a crashing worker will
     # call os._exit
-    from billiard.pool import Worker  # type: ignore
-
     original_workloop = Worker.workloop
 
     def sentry_workloop(*args: "Any", **kwargs: "Any") -> "Any":
@@ -468,8 +475,11 @@ def _patch_worker_exit() -> None:
 def _patch_producer_publish() -> None:
     original_publish = Producer.publish
 
-    @ensure_integration_enabled(CeleryIntegration, original_publish)
     def sentry_publish(self: "Producer", *args: "Any", **kwargs: "Any") -> "Any":
+        client = sentry_sdk.get_client()
+        if client.get_integration(CeleryIntegration) is None:
+            return original_publish(self, *args, **kwargs)
+
         kwargs_headers = kwargs.get("headers", {})
         if not isinstance(kwargs_headers, Mapping):
             # Ensure kwargs_headers is a Mapping, so we can safely call get().
@@ -479,31 +489,36 @@ def _patch_producer_publish() -> None:
             # method will still work.
             kwargs_headers = {}
 
-        task_name = kwargs_headers.get("task")
+        task_name = kwargs_headers.get("task") or "<unknown Celery task>"
         task_id = kwargs_headers.get("id")
         retries = kwargs_headers.get("retries")
 
         routing_key = kwargs.get("routing_key")
         exchange = kwargs.get("exchange")
 
+        if sentry_sdk.get_current_span() is None:
+            return original_publish(self, *args, **kwargs)
+
         with sentry_sdk.start_span(
-            op=OP.QUEUE_PUBLISH,
             name=task_name,
-            origin=CeleryIntegration.origin,
+            attributes={
+                "sentry.op": OP.QUEUE_PUBLISH,
+                "sentry.origin": CeleryIntegration.origin,
+            },
         ) as span:
             if task_id is not None:
-                span.set_data(SPANDATA.MESSAGING_MESSAGE_ID, task_id)
+                span.set_attribute(SPANDATA.MESSAGING_MESSAGE_ID, task_id)
 
             if exchange == "" and routing_key is not None:
                 # Empty exchange indicates the default exchange, meaning messages are
                 # routed to the queue with the same name as the routing key.
-                span.set_data(SPANDATA.MESSAGING_DESTINATION_NAME, routing_key)
+                span.set_attribute(SPANDATA.MESSAGING_DESTINATION_NAME, routing_key)
 
             if retries is not None:
-                span.set_data(SPANDATA.MESSAGING_MESSAGE_RETRY_COUNT, retries)
+                span.set_attribute(SPANDATA.MESSAGING_MESSAGE_RETRY_COUNT, retries)
 
             with capture_internal_exceptions():
-                span.set_data(
+                span.set_attribute(
                     SPANDATA.MESSAGING_SYSTEM, self.connection.transport.driver_type
                 )
 

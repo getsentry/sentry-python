@@ -1,14 +1,11 @@
 from functools import wraps
-
-import sentry_sdk
-from sentry_sdk.consts import SPANSTATUS
-from sentry_sdk.tracing_utils import set_span_errored
-from ..utils import _record_exception_on_span
-
 from typing import TYPE_CHECKING
 
+import sentry_sdk
+from sentry_sdk.traces import SpanStatus
+
 if TYPE_CHECKING:
-    from typing import Any, Callable, Optional
+    from typing import Any
 
 
 def _patch_error_tracing() -> None:
@@ -25,7 +22,7 @@ def _patch_error_tracing() -> None:
 
     # Try newer location first (agents.util._error_tracing)
     try:
-        from agents.util import _error_tracing
+        from agents.util import _error_tracing  # noqa: PLC0415
 
         error_tracing_module = _error_tracing
     except (ImportError, AttributeError):
@@ -34,7 +31,7 @@ def _patch_error_tracing() -> None:
     # Try older location (agents._utils)
     if error_tracing_module is None:
         try:
-            import agents._utils
+            import agents._utils  # noqa: PLC0415
 
             error_tracing_module = agents._utils
         except (ImportError, AttributeError):
@@ -57,13 +54,15 @@ def _patch_error_tracing() -> None:
         the agents library swallows exceptions.
         """
         # Set the current Sentry span to errored
-        current_span = sentry_sdk.get_current_span()
+        current_span = sentry_sdk.get_current_scope().span
         if current_span is not None:
-            _record_exception_on_span(current_span, error)
+            current_span.status = SpanStatus.ERROR
 
         # Call the original function
         return original_attach_error(error, *args, **kwargs)
 
-    error_tracing_module.attach_error_to_current_span = (
-        sentry_attach_error_to_current_span
+    setattr(
+        error_tracing_module,
+        "attach_error_to_current_span",
+        sentry_attach_error_to_current_span,
     )

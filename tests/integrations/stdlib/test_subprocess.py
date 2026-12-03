@@ -2,16 +2,18 @@ import os
 import platform
 import subprocess
 import sys
-from collections.abc import Mapping
+from typing import Any, Mapping
 
 import pytest
 
-from sentry_sdk import capture_message, start_transaction
+import sentry_sdk
+from sentry_sdk import capture_message
+from sentry_sdk.consts import SPANDATA
 from sentry_sdk.integrations.stdlib import StdlibIntegration
 from tests.conftest import ApproxDict
 
 
-class ImmutableDict(Mapping):
+class ImmutableDict(Mapping[Any, Any]):
     def __init__(self, inner):
         self.inner = inner
 
@@ -44,7 +46,7 @@ class ImmutableDict(Mapping):
 @pytest.mark.parametrize("with_cwd", [True, False])
 def test_subprocess_basic(
     sentry_init,
-    capture_events,
+    capture_items,
     monkeypatch,
     positional_args,
     iterator,
@@ -55,10 +57,13 @@ def test_subprocess_basic(
 
     old_environ = dict(os.environ)
 
-    sentry_init(integrations=[StdlibIntegration()], traces_sample_rate=1.0)
-    events = capture_events()
+    sentry_init(
+        integrations=[StdlibIntegration()],
+        traces_sample_rate=1.0,
+    )
+    items = capture_items("event", "span")
 
-    with start_transaction(name="foo") as transaction:
+    with sentry_sdk.start_span(name="custom parent") as span:
         args = [
             sys.executable,
             "-c",
@@ -109,86 +114,81 @@ def test_subprocess_basic(
 
     assert os.environ == old_environ
 
-    assert transaction.trace_id in str(output)
+    assert span.trace_id in str(output)
 
     capture_message("hi")
 
-    (
-        transaction_event,
-        message_event,
-    ) = events
-
+    (message_event,) = (item.payload for item in items if item.type == "event")
     assert message_event["message"] == "hi"
 
-    data = ApproxDict({"subprocess.cwd": os.getcwd()} if with_cwd else {})
+    data = ApproxDict({})
 
-    (crumb,) = message_event["breadcrumbs"]["values"]
-    assert crumb == {
-        "category": "subprocess",
-        "data": data,
-        "message": crumb["message"],
-        "timestamp": crumb["timestamp"],
-        "type": "subprocess",
-    }
-
-    if not iterator:
-        assert crumb["message"].startswith(sys.executable + " ")
-
-    assert transaction_event["type"] == "transaction"
-
+    sentry_sdk.flush()
     (
         subprocess_init_span,
-        subprocess_communicate_span,
         subprocess_wait_span,
-    ) = transaction_event["spans"]
+        subprocess_communicate_span,
+        parent_span,
+    ) = (item.payload for item in items if item.type == "span")
 
     assert (
-        subprocess_init_span["op"],
-        subprocess_communicate_span["op"],
-        subprocess_wait_span["op"],
-    ) == ("subprocess", "subprocess.communicate", "subprocess.wait")
+        subprocess_init_span["attributes"]["sentry.op"],
+        subprocess_wait_span["attributes"]["sentry.op"],
+        subprocess_communicate_span["attributes"]["sentry.op"],
+    ) == ("subprocess", "subprocess.wait", "subprocess.communicate")
 
     # span hierarchy
     assert (
         subprocess_wait_span["parent_span_id"] == subprocess_communicate_span["span_id"]
     )
+
     assert (
         subprocess_communicate_span["parent_span_id"]
         == subprocess_init_span["parent_span_id"]
-        == transaction_event["contexts"]["trace"]["span_id"]
+        == parent_span["span_id"]
     )
 
-    # common data
     assert (
-        subprocess_init_span["tags"]["subprocess.pid"]
-        == subprocess_wait_span["tags"]["subprocess.pid"]
-        == subprocess_communicate_span["tags"]["subprocess.pid"]
+        subprocess_init_span["attributes"][SPANDATA.PROCESS_PID]
+        == subprocess_wait_span["attributes"][SPANDATA.PROCESS_PID]
+        == subprocess_communicate_span["attributes"][SPANDATA.PROCESS_PID]
     )
 
     # data of init span
-    assert subprocess_init_span.get("data", {}) == data
+    assert subprocess_init_span.get("attributes", {}) == data
     if iterator:
-        assert "iterator" in subprocess_init_span["description"]
-        assert subprocess_init_span["description"].startswith("<")
+        assert "iterator" in subprocess_init_span["name"]
+        assert subprocess_init_span["name"].startswith("<")
     else:
-        assert sys.executable + " -c" in subprocess_init_span["description"]
+        assert sys.executable + " -c" in subprocess_init_span["name"]
 
 
-def test_subprocess_empty_env(sentry_init, monkeypatch):
+def test_subprocess_empty_env(
+    sentry_init,
+    monkeypatch,
+):
     monkeypatch.setenv("TEST_MARKER", "should_not_be_seen")
-    sentry_init(integrations=[StdlibIntegration()], traces_sample_rate=1.0)
-    with start_transaction(name="foo"):
+    sentry_init(
+        integrations=[StdlibIntegration()],
+        traces_sample_rate=1.0,
+    )
+    with sentry_sdk.start_span(name="custom parent"):
         args = [
             sys.executable,
             "-c",
             "import os; print(os.environ.get('TEST_MARKER', None))",
         ]
         output = subprocess.check_output(args, env={}, universal_newlines=True)
+
     assert "should_not_be_seen" not in output
 
 
-def test_subprocess_invalid_args(sentry_init):
-    sentry_init(integrations=[StdlibIntegration()])
+def test_subprocess_invalid_args(
+    sentry_init,
+):
+    sentry_init(
+        integrations=[StdlibIntegration()],
+    )
 
     with pytest.raises(TypeError) as excinfo:
         subprocess.Popen(1)
@@ -196,11 +196,17 @@ def test_subprocess_invalid_args(sentry_init):
     assert "'int' object is not iterable" in str(excinfo.value)
 
 
-def test_subprocess_span_origin(sentry_init, capture_events):
-    sentry_init(integrations=[StdlibIntegration()], traces_sample_rate=1.0)
-    events = capture_events()
+def test_subprocess_span_origin(
+    sentry_init,
+    capture_items,
+):
+    sentry_init(
+        integrations=[StdlibIntegration()],
+        traces_sample_rate=1.0,
+    )
+    items = capture_items("span")
 
-    with start_transaction(name="foo"):
+    with sentry_sdk.start_span(name="custom parent"):
         args = [
             sys.executable,
             "-c",
@@ -212,15 +218,22 @@ def test_subprocess_span_origin(sentry_init, capture_events):
         popen.communicate()
         popen.poll()
 
-    (event,) = events
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
 
-    assert event["contexts"]["trace"]["origin"] == "manual"
+    assert spans[3]["attributes"]["sentry.origin"] == "manual"
 
-    assert event["spans"][0]["op"] == "subprocess"
-    assert event["spans"][0]["origin"] == "auto.subprocess.stdlib.subprocess"
+    assert spans[0]["attributes"]["sentry.op"] == "subprocess"
+    assert (
+        spans[0]["attributes"]["sentry.origin"] == "auto.subprocess.stdlib.subprocess"
+    )
 
-    assert event["spans"][1]["op"] == "subprocess.communicate"
-    assert event["spans"][1]["origin"] == "auto.subprocess.stdlib.subprocess"
+    assert spans[1]["attributes"]["sentry.op"] == "subprocess.wait"
+    assert (
+        spans[1]["attributes"]["sentry.origin"] == "auto.subprocess.stdlib.subprocess"
+    )
 
-    assert event["spans"][2]["op"] == "subprocess.wait"
-    assert event["spans"][2]["origin"] == "auto.subprocess.stdlib.subprocess"
+    assert spans[2]["attributes"]["sentry.op"] == "subprocess.communicate"
+    assert (
+        spans[2]["attributes"]["sentry.origin"] == "auto.subprocess.stdlib.subprocess"
+    )

@@ -2,12 +2,11 @@ from functools import wraps
 
 import sentry_sdk
 from sentry_sdk.consts import OP
-from sentry_sdk.tracing import SPANSTATUS
 from sentry_sdk.utils import qualname_from_function
 
 try:
     # django.tasks were added in Django 6.0
-    from django.tasks.base import Task, TaskResultStatus
+    from django.tasks.base import Task
 except ImportError:
     Task = None
 
@@ -25,7 +24,7 @@ def patch_tasks() -> None:
 
     @wraps(old_task_enqueue)
     def _sentry_enqueue(self: "Any", *args: "Any", **kwargs: "Any") -> "Any":
-        from sentry_sdk.integrations.django import DjangoIntegration
+        from sentry_sdk.integrations.django import DjangoIntegration  # noqa: PLC0415
 
         integration = sentry_sdk.get_client().get_integration(DjangoIntegration)
         if integration is None:
@@ -33,8 +32,15 @@ def patch_tasks() -> None:
 
         name = qualname_from_function(self.func) or "<unknown Django task>"
 
+        if sentry_sdk.get_current_span() is None:
+            return old_task_enqueue(self, *args, **kwargs)
+
         with sentry_sdk.start_span(
-            op=OP.QUEUE_SUBMIT_DJANGO, name=name, origin=DjangoIntegration.origin
+            name=name,
+            attributes={
+                "sentry.op": OP.QUEUE_PUBLISH,
+                "sentry.origin": DjangoIntegration.origin,
+            },
         ):
             return old_task_enqueue(self, *args, **kwargs)
 

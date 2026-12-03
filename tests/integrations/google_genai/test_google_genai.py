@@ -1,12 +1,12 @@
 import json
-import pytest
 from unittest import mock
 
+import pytest
 from google import genai
 from google.genai import types as genai_types
 from google.genai.types import Content, Part
 
-from sentry_sdk import start_transaction
+import sentry_sdk
 from sentry_sdk._types import BLOB_DATA_SUBSTITUTE
 from sentry_sdk.consts import OP, SPANDATA
 from sentry_sdk.integrations.google_genai import GoogleGenAIIntegration
@@ -114,89 +114,141 @@ def create_test_config(
     return genai_types.GenerateContentConfig(**config_dict)
 
 
-@pytest.mark.parametrize(
-    "send_default_pii, include_prompts",
-    [
-        (True, True),
-        (True, False),
-        (False, True),
-        (False, False),
-    ],
-)
 def test_nonstreaming_generate_content(
-    sentry_init, capture_events, send_default_pii, include_prompts, mock_genai_client
+    sentry_init,
+    capture_items,
+    mock_genai_client,
 ):
     sentry_init(
-        integrations=[GoogleGenAIIntegration(include_prompts=include_prompts)],
+        integrations=[GoogleGenAIIntegration()],
         traces_sample_rate=1.0,
-        send_default_pii=send_default_pii,
+        data_collection={
+            "gen_ai": {
+                "inputs": True,
+                "outputs": True,
+            }
+        },
     )
-    events = capture_events()
 
     # Mock the HTTP response at the _api_client.request() level
     mock_http_response = create_mock_http_response(EXAMPLE_API_RESPONSE_JSON)
+    items = capture_items("span")
 
     with mock.patch.object(
         mock_genai_client._api_client,
         "request",
         return_value=mock_http_response,
     ):
-        with start_transaction(name="google_genai"):
-            config = create_test_config(temperature=0.7, max_output_tokens=100)
-            mock_genai_client.models.generate_content(
-                model="gemini-1.5-flash", contents="Tell me a joke", config=config
-            )
-    assert len(events) == 1
-    (event,) = events
+        config = create_test_config(temperature=0.7, max_output_tokens=100)
+        mock_genai_client.models.generate_content(
+            model="gemini-1.5-flash",
+            contents=[
+                "Message demonstrating the absence of truncation.",
+                "Tell me a joke",
+            ],
+            config=config,
+        )
 
-    assert event["type"] == "transaction"
-    assert event["transaction"] == "google_genai"
-
-    # Should have 2 spans: invoke_agent and chat
-    assert len(event["spans"]) == 2
-    invoke_span, chat_span = event["spans"]
-
-    # Check invoke_agent span
-    assert invoke_span["op"] == OP.GEN_AI_INVOKE_AGENT
-    assert invoke_span["description"] == "invoke_agent"
-    assert invoke_span["data"][SPANDATA.GEN_AI_AGENT_NAME] == "gemini-1.5-flash"
-    assert invoke_span["data"][SPANDATA.GEN_AI_SYSTEM] == "gcp.gemini"
-    assert invoke_span["data"][SPANDATA.GEN_AI_REQUEST_MODEL] == "gemini-1.5-flash"
-    assert invoke_span["data"][SPANDATA.GEN_AI_OPERATION_NAME] == "invoke_agent"
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+    assert len(spans) == 1
+    chat_span = next(item.payload for item in items if item.type == "span")
 
     # Check chat span
-    assert chat_span["op"] == OP.GEN_AI_CHAT
-    assert chat_span["description"] == "chat gemini-1.5-flash"
-    assert chat_span["data"][SPANDATA.GEN_AI_OPERATION_NAME] == "chat"
-    assert chat_span["data"][SPANDATA.GEN_AI_SYSTEM] == "gcp.gemini"
-    assert chat_span["data"][SPANDATA.GEN_AI_REQUEST_MODEL] == "gemini-1.5-flash"
+    assert chat_span["attributes"]["sentry.op"] == OP.GEN_AI_CHAT
+    assert chat_span["name"] == "chat gemini-1.5-flash"
+    assert chat_span["attributes"][SPANDATA.GEN_AI_OPERATION_NAME] == "chat"
+    assert chat_span["attributes"][SPANDATA.GEN_AI_PROVIDER_NAME] == "gcp.gemini"
+    assert chat_span["attributes"][SPANDATA.GEN_AI_REQUEST_MODEL] == "gemini-1.5-flash"
 
-    if send_default_pii and include_prompts:
-        # Messages are serialized as JSON strings
-        messages = json.loads(invoke_span["data"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
-        assert messages == [{"role": "user", "content": "Tell me a joke"}]
+    assert json.loads(chat_span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES]) == [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "text",
+                    "text": "Message demonstrating the absence of truncation.",
+                },
+                {
+                    "type": "text",
+                    "text": "Tell me a joke",
+                },
+            ],
+        }
+    ]
 
-        # Response text is stored as a JSON array
-        response_text = chat_span["data"][SPANDATA.GEN_AI_RESPONSE_TEXT]
-        # Parse the JSON array
-        response_texts = json.loads(response_text)
-        assert response_texts == ["Hello! How can I help you today?"]
-    else:
-        assert SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS not in invoke_span["data"]
-        assert SPANDATA.GEN_AI_REQUEST_MESSAGES not in invoke_span["data"]
-        assert SPANDATA.GEN_AI_RESPONSE_TEXT not in chat_span["data"]
+    # Response text is stored as a JSON array
+    response_text = chat_span["attributes"][SPANDATA.GEN_AI_RESPONSE_TEXT]
+
+    # Parse the JSON array
+    response_texts = json.loads(response_text)
+    assert response_texts == ["Hello! How can I help you today?"]
 
     # Check token usage
-    assert chat_span["data"][SPANDATA.GEN_AI_USAGE_INPUT_TOKENS] == 10
+    assert chat_span["attributes"][SPANDATA.GEN_AI_USAGE_INPUT_TOKENS] == 10
     # Output tokens now include reasoning tokens: candidates_token_count (20) + thoughts_token_count (3) = 23
-    assert chat_span["data"][SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS] == 23
-    assert chat_span["data"][SPANDATA.GEN_AI_USAGE_TOTAL_TOKENS] == 30
-    assert chat_span["data"][SPANDATA.GEN_AI_USAGE_INPUT_TOKENS_CACHED] == 5
-    assert chat_span["data"][SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS_REASONING] == 3
+    assert chat_span["attributes"][SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS] == 23
+    assert chat_span["attributes"][SPANDATA.GEN_AI_USAGE_TOTAL_TOKENS] == 30
+    assert chat_span["attributes"][SPANDATA.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS] == 5
+    assert chat_span["attributes"][SPANDATA.GEN_AI_USAGE_REASONING_OUTPUT_TOKENS] == 3
 
-    # Check configuration parameters
-    assert invoke_span["data"][SPANDATA.GEN_AI_REQUEST_TEMPERATURE] == 0.7
-    assert invoke_span["data"][SPANDATA.GEN_AI_REQUEST_MAX_TOKENS] == 100
+
+def test_nonstreaming_generate_content_no_sensitive_data(
+    sentry_init,
+    capture_items,
+    mock_genai_client,
+):
+    sentry_init(
+        integrations=[GoogleGenAIIntegration()],
+        traces_sample_rate=1.0,
+        data_collection={
+            "gen_ai": {
+                "inputs": False,
+                "outputs": False,
+            }
+        },
+    )
+
+    # Mock the HTTP response at the _api_client.request() level
+    mock_http_response = create_mock_http_response(EXAMPLE_API_RESPONSE_JSON)
+    items = capture_items("span")
+
+    with mock.patch.object(
+        mock_genai_client._api_client,
+        "request",
+        return_value=mock_http_response,
+    ):
+        config = create_test_config(temperature=0.7, max_output_tokens=100)
+        mock_genai_client.models.generate_content(
+            model="gemini-1.5-flash",
+            contents=[
+                "Message demonstrating the absence of truncation.",
+                "Tell me a joke",
+            ],
+            config=config,
+        )
+
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+    assert len(spans) == 1
+    chat_span = next(item.payload for item in items if item.type == "span")
+
+    # Check chat span
+    assert chat_span["attributes"]["sentry.op"] == OP.GEN_AI_CHAT
+    assert chat_span["name"] == "chat gemini-1.5-flash"
+    assert chat_span["attributes"][SPANDATA.GEN_AI_OPERATION_NAME] == "chat"
+    assert chat_span["attributes"][SPANDATA.GEN_AI_PROVIDER_NAME] == "gcp.gemini"
+    assert chat_span["attributes"][SPANDATA.GEN_AI_REQUEST_MODEL] == "gemini-1.5-flash"
+
+    assert SPANDATA.GEN_AI_RESPONSE_TEXT not in chat_span["attributes"]
+
+    # Check token usage
+    assert chat_span["attributes"][SPANDATA.GEN_AI_USAGE_INPUT_TOKENS] == 10
+    # Output tokens now include reasoning tokens: candidates_token_count (20) + thoughts_token_count (3) = 23
+    assert chat_span["attributes"][SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS] == 23
+    assert chat_span["attributes"][SPANDATA.GEN_AI_USAGE_TOTAL_TOKENS] == 30
+    assert chat_span["attributes"][SPANDATA.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS] == 5
+    assert chat_span["attributes"][SPANDATA.GEN_AI_USAGE_REASONING_OUTPUT_TOKENS] == 3
 
 
 @pytest.mark.parametrize("generate_content_config", (False, True))
@@ -229,49 +281,52 @@ def test_nonstreaming_generate_content(
 )
 def test_generate_content_with_system_instruction(
     sentry_init,
-    capture_events,
+    capture_items,
     mock_genai_client,
     generate_content_config,
     system_instructions,
     expected_texts,
 ):
     sentry_init(
-        integrations=[GoogleGenAIIntegration(include_prompts=True)],
+        integrations=[GoogleGenAIIntegration()],
         traces_sample_rate=1.0,
-        send_default_pii=True,
+        data_collection={
+            "gen_ai": {
+                "inputs": True,
+                "outputs": True,
+            }
+        },
     )
-    events = capture_events()
 
     mock_http_response = create_mock_http_response(EXAMPLE_API_RESPONSE_JSON)
+    items = capture_items("span")
 
     with mock.patch.object(
         mock_genai_client._api_client, "request", return_value=mock_http_response
     ):
-        with start_transaction(name="google_genai"):
-            config = {
-                "system_instruction": system_instructions,
-                "temperature": 0.5,
-            }
+        config = {
+            "system_instruction": system_instructions,
+            "temperature": 0.5,
+        }
 
-            if generate_content_config:
-                config = create_test_config(**config)
+        if generate_content_config:
+            config = create_test_config(**config)
 
-            mock_genai_client.models.generate_content(
-                model="gemini-1.5-flash",
-                contents="What is 2+2?",
-                config=config,
-            )
+        mock_genai_client.models.generate_content(
+            model="gemini-1.5-flash",
+            contents="What is 2+2?",
+            config=config,
+        )
 
-    (event,) = events
-    invoke_span = event["spans"][0]
+    sentry_sdk.flush()
+    invoke_span = next(item.payload for item in items)
 
     if expected_texts is None:
-        assert SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS not in invoke_span["data"]
+        assert SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS not in invoke_span["attributes"]
         return
 
-    # (PII is enabled and include_prompts is True in this test)
     system_instructions = json.loads(
-        invoke_span["data"][SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS]
+        invoke_span["attributes"][SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS]
     )
 
     assert system_instructions == [
@@ -279,12 +334,20 @@ def test_generate_content_with_system_instruction(
     ]
 
 
-def test_generate_content_with_tools(sentry_init, capture_events, mock_genai_client):
+def test_generate_content_with_tools(
+    sentry_init,
+    capture_items,
+    mock_genai_client,
+):
     sentry_init(
         integrations=[GoogleGenAIIntegration()],
         traces_sample_rate=1.0,
+        data_collection={
+            "gen_ai": {
+                "inputs": True,
+            }
+        },
     )
-    events = capture_events()
 
     # Create a mock tool function
     def get_weather(location: str) -> str:
@@ -328,28 +391,28 @@ def test_generate_content_with_tools(sentry_init, capture_events, mock_genai_cli
     }
 
     mock_http_response = create_mock_http_response(tool_response_json)
+    items = capture_items("span")
 
     with mock.patch.object(
         mock_genai_client._api_client, "request", return_value=mock_http_response
     ):
-        with start_transaction(name="google_genai"):
-            config = create_test_config(tools=[get_weather, mock_tool])
-            mock_genai_client.models.generate_content(
-                model="gemini-1.5-flash", contents="What's the weather?", config=config
-            )
+        config = create_test_config(tools=[get_weather, mock_tool])
+        mock_genai_client.models.generate_content(
+            model="gemini-1.5-flash", contents="What's the weather?", config=config
+        )
 
-    (event,) = events
-    invoke_span = event["spans"][0]
+    sentry_sdk.flush()
+    invoke_span = next(item.payload for item in items)
 
     # Check that tools are recorded (data is serialized as a string)
-    tools_data_str = invoke_span["data"][SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS]
+    tools_data_str = invoke_span["attributes"][SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS]
     # Parse the JSON string to verify content
     tools_data = json.loads(tools_data_str)
     assert len(tools_data) == 2
 
     # The order of tools may not be guaranteed, so sort by name and description for comparison
     sorted_tools = sorted(
-        tools_data, key=lambda t: (t.get("name", ""), t.get("description", ""))
+        tools_data, key=lambda t: (t.get("name", ""), t.get("name", ""))
     )
 
     # The function tool
@@ -361,13 +424,20 @@ def test_generate_content_with_tools(sentry_init, capture_events, mock_genai_cli
     assert sorted_tools[1]["description"] == "Get weather information (tool object)"
 
 
-def test_tool_execution(sentry_init, capture_events):
+def test_tool_execution(
+    sentry_init,
+    capture_items,
+):
     sentry_init(
-        integrations=[GoogleGenAIIntegration(include_prompts=True)],
+        integrations=[GoogleGenAIIntegration()],
         traces_sample_rate=1.0,
-        send_default_pii=True,
+        data_collection={
+            "gen_ai": {
+                "inputs": True,
+                "outputs": True,
+            }
+        },
     )
-    events = capture_events()
 
     # Create a mock tool function
     def get_weather(location: str) -> str:
@@ -378,49 +448,50 @@ def test_tool_execution(sentry_init, capture_events):
     from sentry_sdk.integrations.google_genai.utils import wrapped_tool
 
     wrapped_weather = wrapped_tool(get_weather)
+    items = capture_items("span")
 
     # Execute the wrapped tool
-    with start_transaction(name="test_tool"):
-        result = wrapped_weather("San Francisco")
+    result = wrapped_weather("San Francisco")
 
     assert result == "The weather in San Francisco is sunny"
 
-    (event,) = events
-    assert len(event["spans"]) == 1
-    tool_span = event["spans"][0]
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+    assert len(spans) == 1
+    sentry_sdk.flush()
+    tool_span = next(item.payload for item in items)
 
-    assert tool_span["op"] == OP.GEN_AI_EXECUTE_TOOL
-    assert tool_span["description"] == "execute_tool get_weather"
-    assert tool_span["data"][SPANDATA.GEN_AI_TOOL_NAME] == "get_weather"
-    assert tool_span["data"][SPANDATA.GEN_AI_TOOL_TYPE] == "function"
+    assert tool_span["attributes"]["sentry.op"] == OP.GEN_AI_EXECUTE_TOOL
+    assert tool_span["name"] == "execute_tool get_weather"
+    assert tool_span["attributes"][SPANDATA.GEN_AI_TOOL_NAME] == "get_weather"
     assert (
-        tool_span["data"][SPANDATA.GEN_AI_TOOL_DESCRIPTION]
+        tool_span["attributes"][SPANDATA.GEN_AI_TOOL_DESCRIPTION]
         == "Get the weather for a location"
     )
 
 
-def test_error_handling(sentry_init, capture_events, mock_genai_client):
+def test_error_handling(
+    sentry_init,
+    capture_items,
+    mock_genai_client,
+):
     sentry_init(
         integrations=[GoogleGenAIIntegration()],
         traces_sample_rate=1.0,
     )
-    events = capture_events()
+    items = capture_items("event")
 
     # Mock an error at the HTTP level
     with mock.patch.object(
         mock_genai_client._api_client, "request", side_effect=Exception("API Error")
-    ):
-        with start_transaction(name="google_genai"):
-            with pytest.raises(Exception, match="API Error"):
-                mock_genai_client.models.generate_content(
-                    model="gemini-1.5-flash",
-                    contents="This will fail",
-                    config=create_test_config(),
-                )
+    ), pytest.raises(Exception, match="API Error"):
+        mock_genai_client.models.generate_content(
+            model="gemini-1.5-flash",
+            contents="This will fail",
+            config=create_test_config(),
+        )
 
-    # Should have both transaction and error events
-    assert len(events) == 2
-    error_event, transaction_event = events
+    (error_event,) = (item.payload for item in items)
 
     assert error_event["level"] == "error"
     assert error_event["exception"]["values"][0]["type"] == "Exception"
@@ -428,14 +499,22 @@ def test_error_handling(sentry_init, capture_events, mock_genai_client):
     assert error_event["exception"]["values"][0]["mechanism"]["type"] == "google_genai"
 
 
-def test_streaming_generate_content(sentry_init, capture_events, mock_genai_client):
+def test_streaming_generate_content(
+    sentry_init,
+    capture_items,
+    mock_genai_client,
+):
     """Test streaming with generate_content_stream, verifying chunk accumulation."""
     sentry_init(
-        integrations=[GoogleGenAIIntegration(include_prompts=True)],
+        integrations=[GoogleGenAIIntegration()],
         traces_sample_rate=1.0,
-        send_default_pii=True,
+        data_collection={
+            "gen_ai": {
+                "inputs": True,
+                "outputs": True,
+            }
+        },
     )
-    events = capture_events()
 
     # Create streaming chunks - simulating a multi-chunk response
     # Chunk 1: First part of text with partial usage metadata
@@ -498,18 +577,23 @@ def test_streaming_generate_content(sentry_init, capture_events, mock_genai_clie
     # Create streaming mock responses
     stream_chunks = [chunk1_json, chunk2_json, chunk3_json]
     mock_stream = create_mock_streaming_responses(stream_chunks)
+    items = capture_items("span")
 
     with mock.patch.object(
         mock_genai_client._api_client, "request_streamed", return_value=mock_stream
     ):
-        with start_transaction(name="google_genai"):
-            config = create_test_config()
-            stream = mock_genai_client.models.generate_content_stream(
-                model="gemini-1.5-flash", contents="Stream me a response", config=config
-            )
+        config = create_test_config()
+        stream = mock_genai_client.models.generate_content_stream(
+            model="gemini-1.5-flash",
+            contents=[
+                "Message demonstrating the absence of truncation.",
+                "Stream me a response",
+            ],
+            config=config,
+        )
 
-            # Consume the stream (this is what users do with the integration wrapper)
-            collected_chunks = list(stream)
+        # Consume the stream (this is what users do with the integration wrapper)
+        collected_chunks = list(stream)
 
     # Verify we got all chunks
     assert len(collected_chunks) == 3
@@ -517,88 +601,91 @@ def test_streaming_generate_content(sentry_init, capture_events, mock_genai_clie
     assert collected_chunks[1].candidates[0].content.parts[0].text == "How can I "
     assert collected_chunks[2].candidates[0].content.parts[0].text == "help you today?"
 
-    (event,) = events
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+    assert len(spans) == 1
+    sentry_sdk.flush()
+    chat_span = next(item.payload for item in items)
 
-    # There should be 2 spans: invoke_agent and chat
-    assert len(event["spans"]) == 2
-    invoke_span = event["spans"][0]
-    chat_span = event["spans"][1]
+    assert json.loads(chat_span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES]) == [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "text",
+                    "text": "Message demonstrating the absence of truncation.",
+                },
+                {
+                    "type": "text",
+                    "text": "Stream me a response",
+                },
+            ],
+        }
+    ]
 
     # Check that streaming flag is set on both spans
-    assert invoke_span["data"][SPANDATA.GEN_AI_RESPONSE_STREAMING] is True
-    assert chat_span["data"][SPANDATA.GEN_AI_RESPONSE_STREAMING] is True
+    assert chat_span["attributes"][SPANDATA.GEN_AI_RESPONSE_STREAMING] is True
 
     # Verify accumulated response text (all chunks combined)
     expected_full_text = "Hello! How can I help you today?"
     # Response text is stored as a JSON string
-    chat_response_text = json.loads(chat_span["data"][SPANDATA.GEN_AI_RESPONSE_TEXT])
-    invoke_response_text = json.loads(
-        invoke_span["data"][SPANDATA.GEN_AI_RESPONSE_TEXT]
+    chat_response_text = json.loads(
+        chat_span["attributes"][SPANDATA.GEN_AI_RESPONSE_TEXT]
     )
+
     assert chat_response_text == [expected_full_text]
-    assert invoke_response_text == [expected_full_text]
 
     # Verify finish reasons (only the final chunk has a finish reason)
     # When there's a single finish reason, it's stored as a plain string (not JSON)
-    assert SPANDATA.GEN_AI_RESPONSE_FINISH_REASONS in chat_span["data"]
-    assert SPANDATA.GEN_AI_RESPONSE_FINISH_REASONS in invoke_span["data"]
-    assert chat_span["data"][SPANDATA.GEN_AI_RESPONSE_FINISH_REASONS] == "STOP"
-    assert invoke_span["data"][SPANDATA.GEN_AI_RESPONSE_FINISH_REASONS] == "STOP"
-
-    assert chat_span["data"][SPANDATA.GEN_AI_USAGE_INPUT_TOKENS] == 10
-    assert invoke_span["data"][SPANDATA.GEN_AI_USAGE_INPUT_TOKENS] == 10
-
-    assert chat_span["data"][SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS] == 10
-    assert invoke_span["data"][SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS] == 10
-
-    assert chat_span["data"][SPANDATA.GEN_AI_USAGE_TOTAL_TOKENS] == 25
-    assert invoke_span["data"][SPANDATA.GEN_AI_USAGE_TOTAL_TOKENS] == 25
-
-    assert chat_span["data"][SPANDATA.GEN_AI_USAGE_INPUT_TOKENS_CACHED] == 5
-    assert invoke_span["data"][SPANDATA.GEN_AI_USAGE_INPUT_TOKENS_CACHED] == 5
-
-    assert chat_span["data"][SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS_REASONING] == 3
-    assert invoke_span["data"][SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS_REASONING] == 3
+    assert SPANDATA.GEN_AI_RESPONSE_FINISH_REASONS in chat_span["attributes"]
+    assert chat_span["attributes"][SPANDATA.GEN_AI_RESPONSE_FINISH_REASONS] == "STOP"
+    assert chat_span["attributes"][SPANDATA.GEN_AI_USAGE_INPUT_TOKENS] == 10
+    assert chat_span["attributes"][SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS] == 10
+    assert chat_span["attributes"][SPANDATA.GEN_AI_USAGE_TOTAL_TOKENS] == 25
+    assert chat_span["attributes"][SPANDATA.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS] == 5
+    assert chat_span["attributes"][SPANDATA.GEN_AI_USAGE_REASONING_OUTPUT_TOKENS] == 3
 
     # Verify model name
-    assert chat_span["data"][SPANDATA.GEN_AI_REQUEST_MODEL] == "gemini-1.5-flash"
-    assert invoke_span["data"][SPANDATA.GEN_AI_AGENT_NAME] == "gemini-1.5-flash"
+    assert chat_span["attributes"][SPANDATA.GEN_AI_REQUEST_MODEL] == "gemini-1.5-flash"
 
 
-def test_span_origin(sentry_init, capture_events, mock_genai_client):
+def test_span_origin(
+    sentry_init,
+    capture_items,
+    mock_genai_client,
+):
     sentry_init(
         integrations=[GoogleGenAIIntegration()],
         traces_sample_rate=1.0,
     )
-    events = capture_events()
 
     mock_http_response = create_mock_http_response(EXAMPLE_API_RESPONSE_JSON)
+    items = capture_items("span")
 
     with mock.patch.object(
         mock_genai_client._api_client, "request", return_value=mock_http_response
     ):
-        with start_transaction(name="google_genai"):
-            config = create_test_config()
-            mock_genai_client.models.generate_content(
-                model="gemini-1.5-flash", contents="Test origin", config=config
-            )
+        config = create_test_config()
+        mock_genai_client.models.generate_content(
+            model="gemini-1.5-flash", contents="Test origin", config=config
+        )
 
-    (event,) = events
-
-    assert event["contexts"]["trace"]["origin"] == "manual"
-    for span in event["spans"]:
-        assert span["origin"] == "auto.ai.google_genai"
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+    for span in spans:
+        assert span["attributes"]["sentry.origin"] == "auto.ai.google_genai"
 
 
 def test_response_without_usage_metadata(
-    sentry_init, capture_events, mock_genai_client
+    sentry_init,
+    capture_items,
+    mock_genai_client,
 ):
     """Test handling of responses without usage metadata"""
     sentry_init(
         integrations=[GoogleGenAIIntegration()],
         traces_sample_rate=1.0,
     )
-    events = capture_events()
 
     # Response without usage metadata
     response_json = {
@@ -614,33 +701,41 @@ def test_response_without_usage_metadata(
     }
 
     mock_http_response = create_mock_http_response(response_json)
+    items = capture_items("span")
 
     with mock.patch.object(
         mock_genai_client._api_client, "request", return_value=mock_http_response
     ):
-        with start_transaction(name="google_genai"):
-            config = create_test_config()
-            mock_genai_client.models.generate_content(
-                model="gemini-1.5-flash", contents="Test", config=config
-            )
+        config = create_test_config()
+        mock_genai_client.models.generate_content(
+            model="gemini-1.5-flash", contents="Test", config=config
+        )
 
-    (event,) = events
-    chat_span = event["spans"][1]
+    sentry_sdk.flush()
+    chat_span = next(item.payload for item in items)
 
     # Usage data should not be present
-    assert SPANDATA.GEN_AI_USAGE_INPUT_TOKENS not in chat_span["data"]
-    assert SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS not in chat_span["data"]
-    assert SPANDATA.GEN_AI_USAGE_TOTAL_TOKENS not in chat_span["data"]
+    assert SPANDATA.GEN_AI_USAGE_INPUT_TOKENS not in chat_span["attributes"]
+    assert SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS not in chat_span["attributes"]
+    assert SPANDATA.GEN_AI_USAGE_TOTAL_TOKENS not in chat_span["attributes"]
 
 
-def test_multiple_candidates(sentry_init, capture_events, mock_genai_client):
+def test_multiple_candidates(
+    sentry_init,
+    capture_items,
+    mock_genai_client,
+):
     """Test handling of multiple response candidates"""
     sentry_init(
-        integrations=[GoogleGenAIIntegration(include_prompts=True)],
+        integrations=[GoogleGenAIIntegration()],
         traces_sample_rate=1.0,
-        send_default_pii=True,
+        data_collection={
+            "gen_ai": {
+                "inputs": True,
+                "outputs": True,
+            }
+        },
     )
-    events = capture_events()
 
     # Response with multiple candidates
     multi_candidate_json = {
@@ -668,22 +763,23 @@ def test_multiple_candidates(sentry_init, capture_events, mock_genai_client):
     }
 
     mock_http_response = create_mock_http_response(multi_candidate_json)
+    items = capture_items("span")
 
     with mock.patch.object(
         mock_genai_client._api_client, "request", return_value=mock_http_response
     ):
-        with start_transaction(name="google_genai"):
-            config = create_test_config()
-            mock_genai_client.models.generate_content(
-                model="gemini-1.5-flash", contents="Generate multiple", config=config
-            )
+        config = create_test_config()
+        mock_genai_client.models.generate_content(
+            model="gemini-1.5-flash", contents="Generate multiple", config=config
+        )
 
-    (event,) = events
-    chat_span = event["spans"][1]
+    sentry_sdk.flush()
+    chat_span = next(item.payload for item in items)
 
     # Should capture all responses
     # Response text is stored as a JSON string when there are multiple responses
-    response_text = chat_span["data"][SPANDATA.GEN_AI_RESPONSE_TEXT]
+    response_text = chat_span["attributes"][SPANDATA.GEN_AI_RESPONSE_TEXT]
+
     if isinstance(response_text, str) and response_text.startswith("["):
         # It's a JSON array
         response_list = json.loads(response_text)
@@ -694,89 +790,97 @@ def test_multiple_candidates(sentry_init, capture_events, mock_genai_client):
 
     # Finish reasons are serialized as JSON
     finish_reasons = json.loads(
-        chat_span["data"][SPANDATA.GEN_AI_RESPONSE_FINISH_REASONS]
+        chat_span["attributes"][SPANDATA.GEN_AI_RESPONSE_FINISH_REASONS]
     )
     assert finish_reasons == ["STOP", "MAX_TOKENS"]
 
 
-def test_all_configuration_parameters(sentry_init, capture_events, mock_genai_client):
+def test_all_configuration_parameters(
+    sentry_init,
+    capture_items,
+    mock_genai_client,
+):
     """Test that all configuration parameters are properly recorded"""
     sentry_init(
         integrations=[GoogleGenAIIntegration()],
         traces_sample_rate=1.0,
     )
-    events = capture_events()
 
     mock_http_response = create_mock_http_response(EXAMPLE_API_RESPONSE_JSON)
+    items = capture_items("span")
 
     with mock.patch.object(
         mock_genai_client._api_client, "request", return_value=mock_http_response
     ):
-        with start_transaction(name="google_genai"):
-            config = create_test_config(
-                temperature=0.8,
-                top_p=0.95,
-                top_k=40,
-                max_output_tokens=2048,
-                presence_penalty=0.1,
-                frequency_penalty=0.2,
-                seed=12345,
-            )
-            mock_genai_client.models.generate_content(
-                model="gemini-1.5-flash", contents="Test all params", config=config
-            )
+        config = create_test_config(
+            temperature=0.8,
+            top_p=0.95,
+            top_k=40,
+            max_output_tokens=2048,
+            presence_penalty=0.1,
+            frequency_penalty=0.2,
+            seed=12345,
+        )
+        mock_genai_client.models.generate_content(
+            model="gemini-1.5-flash", contents="Test all params", config=config
+        )
 
-    (event,) = events
-    invoke_span = event["spans"][0]
+    sentry_sdk.flush()
+    invoke_span = next(item.payload for item in items)
 
     # Check all parameters are recorded
-    assert invoke_span["data"][SPANDATA.GEN_AI_REQUEST_TEMPERATURE] == 0.8
-    assert invoke_span["data"][SPANDATA.GEN_AI_REQUEST_TOP_P] == 0.95
-    assert invoke_span["data"][SPANDATA.GEN_AI_REQUEST_TOP_K] == 40
-    assert invoke_span["data"][SPANDATA.GEN_AI_REQUEST_MAX_TOKENS] == 2048
-    assert invoke_span["data"][SPANDATA.GEN_AI_REQUEST_PRESENCE_PENALTY] == 0.1
-    assert invoke_span["data"][SPANDATA.GEN_AI_REQUEST_FREQUENCY_PENALTY] == 0.2
-    assert invoke_span["data"][SPANDATA.GEN_AI_REQUEST_SEED] == 12345
+    assert invoke_span["attributes"][SPANDATA.GEN_AI_REQUEST_TEMPERATURE] == 0.8
+    assert invoke_span["attributes"][SPANDATA.GEN_AI_REQUEST_TOP_P] == 0.95
+    assert invoke_span["attributes"][SPANDATA.GEN_AI_REQUEST_TOP_K] == 40
+    assert invoke_span["attributes"][SPANDATA.GEN_AI_REQUEST_MAX_TOKENS] == 2048
+    assert invoke_span["attributes"][SPANDATA.GEN_AI_REQUEST_PRESENCE_PENALTY] == 0.1
+    assert invoke_span["attributes"][SPANDATA.GEN_AI_REQUEST_FREQUENCY_PENALTY] == 0.2
+    assert invoke_span["attributes"][SPANDATA.GEN_AI_REQUEST_SEED] == 12345
 
 
-def test_empty_response(sentry_init, capture_events, mock_genai_client):
+def test_empty_response(
+    sentry_init,
+    capture_items,
+    mock_genai_client,
+):
     """Test handling of minimal response with no content"""
     sentry_init(
         integrations=[GoogleGenAIIntegration()],
         traces_sample_rate=1.0,
     )
-    events = capture_events()
 
     # Minimal response with empty candidates array
     minimal_response_json = {"candidates": []}
     mock_http_response = create_mock_http_response(minimal_response_json)
+    items = capture_items("span")
 
     with mock.patch.object(
         mock_genai_client._api_client, "request", return_value=mock_http_response
     ):
-        with start_transaction(name="google_genai"):
-            response = mock_genai_client.models.generate_content(
-                model="gemini-1.5-flash", contents="Test", config=create_test_config()
-            )
+        response = mock_genai_client.models.generate_content(
+            model="gemini-1.5-flash", contents="Test", config=create_test_config()
+        )
 
     # Response will have an empty candidates list
     assert response is not None
     assert len(response.candidates) == 0
 
-    (event,) = events
     # Should still create spans even with empty candidates
-    assert len(event["spans"]) == 2
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+    assert len(spans) == 1
 
 
 def test_response_with_different_id_fields(
-    sentry_init, capture_events, mock_genai_client
+    sentry_init,
+    capture_items,
+    mock_genai_client,
 ):
     """Test handling of different response ID field names"""
     sentry_init(
         integrations=[GoogleGenAIIntegration()],
         traces_sample_rate=1.0,
     )
-    events = capture_events()
 
     # Response with response_id and model_version
     response_json = {
@@ -794,29 +898,31 @@ def test_response_with_different_id_fields(
     }
 
     mock_http_response = create_mock_http_response(response_json)
+    items = capture_items("span")
 
     with mock.patch.object(
         mock_genai_client._api_client, "request", return_value=mock_http_response
     ):
-        with start_transaction(name="google_genai"):
-            mock_genai_client.models.generate_content(
-                model="gemini-1.5-flash", contents="Test", config=create_test_config()
-            )
+        mock_genai_client.models.generate_content(
+            model="gemini-1.5-flash", contents="Test", config=create_test_config()
+        )
 
-    (event,) = events
-    chat_span = event["spans"][1]
+    sentry_sdk.flush()
+    chat_span = next(item.payload for item in items)
 
-    assert chat_span["data"][SPANDATA.GEN_AI_RESPONSE_ID] == "resp-456"
-    assert chat_span["data"][SPANDATA.GEN_AI_RESPONSE_MODEL] == "gemini-1.5-flash-001"
+    assert chat_span["attributes"][SPANDATA.GEN_AI_RESPONSE_ID] == "resp-456"
+    assert (
+        chat_span["attributes"][SPANDATA.GEN_AI_RESPONSE_MODEL]
+        == "gemini-1.5-flash-001"
+    )
 
 
-def test_tool_with_async_function(sentry_init, capture_events):
+def test_tool_with_async_function(sentry_init):
     """Test that async tool functions are properly wrapped"""
     sentry_init(
         integrations=[GoogleGenAIIntegration()],
         traces_sample_rate=1.0,
     )
-    capture_events()
 
     # Create an async tool function
     async def async_tool(param: str) -> str:
@@ -832,41 +938,58 @@ def test_tool_with_async_function(sentry_init, capture_events):
     assert hasattr(wrapped_async_tool, "__wrapped__")  # Should preserve original
 
 
-def test_contents_as_none(sentry_init, capture_events, mock_genai_client):
+def test_contents_as_none(
+    sentry_init,
+    capture_items,
+    mock_genai_client,
+):
     """Test handling when contents parameter is None"""
     sentry_init(
-        integrations=[GoogleGenAIIntegration(include_prompts=True)],
+        integrations=[GoogleGenAIIntegration()],
         traces_sample_rate=1.0,
-        send_default_pii=True,
+        data_collection={
+            "gen_ai": {
+                "inputs": True,
+                "outputs": True,
+            }
+        },
     )
-    events = capture_events()
 
     mock_http_response = create_mock_http_response(EXAMPLE_API_RESPONSE_JSON)
+    items = capture_items("span")
 
     with mock.patch.object(
         mock_genai_client._api_client, "request", return_value=mock_http_response
     ):
-        with start_transaction(name="google_genai"):
-            mock_genai_client.models.generate_content(
-                model="gemini-1.5-flash", contents=None, config=create_test_config()
-            )
+        mock_genai_client.models.generate_content(
+            model="gemini-1.5-flash", contents=None, config=create_test_config()
+        )
 
-    (event,) = events
-    invoke_span = event["spans"][0]
+    sentry_sdk.flush()
+    invoke_span = next(item.payload for item in items)
 
     # Should handle None contents gracefully
-    messages = invoke_span["data"].get(SPANDATA.GEN_AI_REQUEST_MESSAGES, [])
+    messages = invoke_span["attributes"].get(SPANDATA.GEN_AI_REQUEST_MESSAGES, [])
+
     # Should only have system message if any, not user message
     assert all(msg["role"] != "user" or msg["content"] is not None for msg in messages)
 
 
-def test_tool_calls_extraction(sentry_init, capture_events, mock_genai_client):
+def test_tool_calls_extraction(
+    sentry_init,
+    capture_items,
+    mock_genai_client,
+):
     """Test extraction of tool/function calls from response"""
     sentry_init(
         integrations=[GoogleGenAIIntegration()],
         traces_sample_rate=1.0,
+        data_collection={
+            "gen_ai": {
+                "outputs": True,
+            }
+        },
     )
-    events = capture_events()
 
     # Response with function calls
     function_call_response_json = {
@@ -904,25 +1027,27 @@ def test_tool_calls_extraction(sentry_init, capture_events, mock_genai_client):
     }
 
     mock_http_response = create_mock_http_response(function_call_response_json)
+    items = capture_items("span")
 
     with mock.patch.object(
         mock_genai_client._api_client, "request", return_value=mock_http_response
     ):
-        with start_transaction(name="google_genai"):
-            mock_genai_client.models.generate_content(
-                model="gemini-1.5-flash",
-                contents="What's the weather and time?",
-                config=create_test_config(),
-            )
+        mock_genai_client.models.generate_content(
+            model="gemini-1.5-flash",
+            contents="What's the weather and time?",
+            config=create_test_config(),
+        )
 
-    (event,) = events
-    chat_span = event["spans"][1]  # The chat span
+    sentry_sdk.flush()
+    chat_span = next(item.payload for item in items)  # The chat span
 
     # Check that tool calls are extracted and stored
-    assert SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS in chat_span["data"]
+    assert SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS in chat_span["attributes"]
 
     # Parse the JSON string to verify content
-    tool_calls = json.loads(chat_span["data"][SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS])
+    tool_calls = json.loads(
+        chat_span["attributes"][SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS]
+    )
 
     assert len(tool_calls) == 2
 
@@ -940,52 +1065,6 @@ def test_tool_calls_extraction(sentry_init, capture_events, mock_genai_client):
     assert tool_calls[1]["type"] == "function_call"
     # Arguments are serialized as JSON strings
     assert json.loads(tool_calls[1]["arguments"]) == {"timezone": "PST"}
-
-
-def test_google_genai_message_truncation(
-    sentry_init, capture_events, mock_genai_client
-):
-    """Test that large messages are truncated properly in Google GenAI integration."""
-    sentry_init(
-        integrations=[GoogleGenAIIntegration(include_prompts=True)],
-        traces_sample_rate=1.0,
-        send_default_pii=True,
-    )
-    events = capture_events()
-
-    large_content = (
-        "This is a very long message that will exceed our size limits. " * 1000
-    )
-    small_content = "This is a small user message"
-
-    mock_http_response = create_mock_http_response(EXAMPLE_API_RESPONSE_JSON)
-
-    with mock.patch.object(
-        mock_genai_client._api_client, "request", return_value=mock_http_response
-    ):
-        with start_transaction(name="google_genai"):
-            mock_genai_client.models.generate_content(
-                model="gemini-1.5-flash",
-                contents=[large_content, small_content],
-                config=create_test_config(),
-            )
-
-    (event,) = events
-    invoke_span = event["spans"][0]
-    assert SPANDATA.GEN_AI_REQUEST_MESSAGES in invoke_span["data"]
-
-    messages_data = invoke_span["data"][SPANDATA.GEN_AI_REQUEST_MESSAGES]
-    assert isinstance(messages_data, str)
-
-    parsed_messages = json.loads(messages_data)
-    assert isinstance(parsed_messages, list)
-    assert len(parsed_messages) == 1
-    assert parsed_messages[0]["role"] == "user"
-    assert small_content in parsed_messages[0]["content"]
-
-    assert (
-        event["_meta"]["spans"]["0"]["data"]["gen_ai.request.messages"][""]["len"] == 2
-    )
 
 
 # Sample embed content API response JSON
@@ -1012,83 +1091,138 @@ EXAMPLE_EMBED_RESPONSE_JSON = {
 }
 
 
-@pytest.mark.parametrize(
-    "send_default_pii, include_prompts",
-    [
-        (True, True),
-        (True, False),
-        (False, True),
-        (False, False),
-    ],
-)
 def test_embed_content(
-    sentry_init, capture_events, send_default_pii, include_prompts, mock_genai_client
+    sentry_init,
+    capture_items,
+    mock_genai_client,
 ):
     sentry_init(
-        integrations=[GoogleGenAIIntegration(include_prompts=include_prompts)],
+        integrations=[GoogleGenAIIntegration()],
         traces_sample_rate=1.0,
-        send_default_pii=send_default_pii,
+        data_collection={
+            "gen_ai": {
+                "inputs": True,
+                "outputs": True,
+            }
+        },
     )
-    events = capture_events()
 
     # Mock the HTTP response at the _api_client.request() level
     mock_http_response = create_mock_http_response(EXAMPLE_EMBED_RESPONSE_JSON)
+    items = capture_items("span")
 
     with mock.patch.object(
         mock_genai_client._api_client,
         "request",
         return_value=mock_http_response,
     ):
-        with start_transaction(name="google_genai_embeddings"):
-            mock_genai_client.models.embed_content(
-                model="text-embedding-004",
-                contents=[
-                    "What is your name?",
-                    "What is your favorite color?",
-                ],
-            )
-
-    assert len(events) == 1
-    (event,) = events
-
-    assert event["type"] == "transaction"
-    assert event["transaction"] == "google_genai_embeddings"
+        mock_genai_client.models.embed_content(
+            model="text-embedding-004",
+            contents=[
+                "What is your name?",
+                "What is your favorite color?",
+            ],
+        )
 
     # Should have 1 span for embeddings
-    assert len(event["spans"]) == 1
-    (embed_span,) = event["spans"]
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+    assert len(spans) == 1
+    (embed_span,) = spans
 
     # Check embeddings span
-    assert embed_span["op"] == OP.GEN_AI_EMBEDDINGS
-    assert embed_span["description"] == "embeddings text-embedding-004"
-    assert embed_span["data"][SPANDATA.GEN_AI_OPERATION_NAME] == "embeddings"
-    assert embed_span["data"][SPANDATA.GEN_AI_SYSTEM] == "gcp.gemini"
-    assert embed_span["data"][SPANDATA.GEN_AI_REQUEST_MODEL] == "text-embedding-004"
+    assert embed_span["attributes"]["sentry.op"] == OP.GEN_AI_EMBEDDINGS
+    assert embed_span["name"] == "embeddings text-embedding-004"
+    assert embed_span["attributes"][SPANDATA.GEN_AI_OPERATION_NAME] == "embeddings"
+    assert embed_span["attributes"][SPANDATA.GEN_AI_PROVIDER_NAME] == "gcp.gemini"
+    assert (
+        embed_span["attributes"][SPANDATA.GEN_AI_REQUEST_MODEL] == "text-embedding-004"
+    )
 
-    # Check input texts if PII is allowed
-    if send_default_pii and include_prompts:
-        input_texts = json.loads(embed_span["data"][SPANDATA.GEN_AI_EMBEDDINGS_INPUT])
-        assert input_texts == [
-            "What is your name?",
-            "What is your favorite color?",
-        ]
-    else:
-        assert SPANDATA.GEN_AI_EMBEDDINGS_INPUT not in embed_span["data"]
+    input_texts = json.loads(embed_span["attributes"][SPANDATA.GEN_AI_EMBEDDINGS_INPUT])
+    assert input_texts == [
+        "What is your name?",
+        "What is your favorite color?",
+    ]
 
     # Check usage data (sum of token counts from statistics: 10 + 15 = 25)
     # Note: Only available in newer versions with ContentEmbeddingStatistics
-    if SPANDATA.GEN_AI_USAGE_INPUT_TOKENS in embed_span["data"]:
-        assert embed_span["data"][SPANDATA.GEN_AI_USAGE_INPUT_TOKENS] == 25
+    if SPANDATA.GEN_AI_USAGE_INPUT_TOKENS in embed_span["attributes"]:
+        assert embed_span["attributes"][SPANDATA.GEN_AI_USAGE_INPUT_TOKENS] == 25
 
 
-def test_embed_content_string_input(sentry_init, capture_events, mock_genai_client):
+def test_embed_content_no_sensitive_data(
+    sentry_init,
+    capture_items,
+    mock_genai_client,
+):
+    sentry_init(
+        integrations=[GoogleGenAIIntegration()],
+        traces_sample_rate=1.0,
+        data_collection={
+            "gen_ai": {
+                "inputs": False,
+                "outputs": False,
+            }
+        },
+    )
+
+    # Mock the HTTP response at the _api_client.request() level
+    mock_http_response = create_mock_http_response(EXAMPLE_EMBED_RESPONSE_JSON)
+    items = capture_items("span")
+
+    with mock.patch.object(
+        mock_genai_client._api_client,
+        "request",
+        return_value=mock_http_response,
+    ):
+        mock_genai_client.models.embed_content(
+            model="text-embedding-004",
+            contents=[
+                "What is your name?",
+                "What is your favorite color?",
+            ],
+        )
+
+    # Should have 1 span for embeddings
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+    assert len(spans) == 1
+    (embed_span,) = spans
+
+    # Check embeddings span
+    assert embed_span["attributes"]["sentry.op"] == OP.GEN_AI_EMBEDDINGS
+    assert embed_span["name"] == "embeddings text-embedding-004"
+    assert embed_span["attributes"][SPANDATA.GEN_AI_OPERATION_NAME] == "embeddings"
+    assert embed_span["attributes"][SPANDATA.GEN_AI_PROVIDER_NAME] == "gcp.gemini"
+    assert (
+        embed_span["attributes"][SPANDATA.GEN_AI_REQUEST_MODEL] == "text-embedding-004"
+    )
+
+    assert SPANDATA.GEN_AI_EMBEDDINGS_INPUT not in embed_span["attributes"]
+
+    # Check usage data (sum of token counts from statistics: 10 + 15 = 25)
+    # Note: Only available in newer versions with ContentEmbeddingStatistics
+    if SPANDATA.GEN_AI_USAGE_INPUT_TOKENS in embed_span["attributes"]:
+        assert embed_span["attributes"][SPANDATA.GEN_AI_USAGE_INPUT_TOKENS] == 25
+
+
+def test_embed_content_string_input(
+    sentry_init,
+    capture_items,
+    mock_genai_client,
+):
     """Test embed_content with a single string instead of list."""
     sentry_init(
-        integrations=[GoogleGenAIIntegration(include_prompts=True)],
+        integrations=[GoogleGenAIIntegration()],
         traces_sample_rate=1.0,
-        send_default_pii=True,
+        data_collection={
+            "gen_ai": {
+                "inputs": True,
+                "outputs": True,
+            }
+        },
     )
-    events = capture_events()
 
     # Mock response with single embedding
     single_embed_response = {
@@ -1106,52 +1240,54 @@ def test_embed_content_string_input(sentry_init, capture_events, mock_genai_clie
         },
     }
     mock_http_response = create_mock_http_response(single_embed_response)
+    items = capture_items("span")
 
     with mock.patch.object(
         mock_genai_client._api_client, "request", return_value=mock_http_response
     ):
-        with start_transaction(name="google_genai_embeddings"):
-            mock_genai_client.models.embed_content(
-                model="text-embedding-004",
-                contents="Single text input",
-            )
+        mock_genai_client.models.embed_content(
+            model="text-embedding-004",
+            contents="Single text input",
+        )
 
-    (event,) = events
-    (embed_span,) = event["spans"]
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+    (embed_span,) = spans
 
     # Check that single string is handled correctly
-    input_texts = json.loads(embed_span["data"][SPANDATA.GEN_AI_EMBEDDINGS_INPUT])
+    input_texts = json.loads(embed_span["attributes"][SPANDATA.GEN_AI_EMBEDDINGS_INPUT])
+
     assert input_texts == ["Single text input"]
     # Should use token_count from statistics (5), not billable_character_count (10)
     # Note: Only available in newer versions with ContentEmbeddingStatistics
-    if SPANDATA.GEN_AI_USAGE_INPUT_TOKENS in embed_span["data"]:
-        assert embed_span["data"][SPANDATA.GEN_AI_USAGE_INPUT_TOKENS] == 5
+    if SPANDATA.GEN_AI_USAGE_INPUT_TOKENS in embed_span["attributes"]:
+        assert embed_span["attributes"][SPANDATA.GEN_AI_USAGE_INPUT_TOKENS] == 5
 
 
-def test_embed_content_error_handling(sentry_init, capture_events, mock_genai_client):
+def test_embed_content_error_handling(
+    sentry_init,
+    capture_items,
+    mock_genai_client,
+):
     """Test error handling in embed_content."""
     sentry_init(
         integrations=[GoogleGenAIIntegration()],
         traces_sample_rate=1.0,
     )
-    events = capture_events()
+    items = capture_items("event")
 
     # Mock an error at the HTTP level
     with mock.patch.object(
         mock_genai_client._api_client,
         "request",
         side_effect=Exception("Embedding API Error"),
-    ):
-        with start_transaction(name="google_genai_embeddings"):
-            with pytest.raises(Exception, match="Embedding API Error"):
-                mock_genai_client.models.embed_content(
-                    model="text-embedding-004",
-                    contents=["This will fail"],
-                )
+    ), pytest.raises(Exception, match="Embedding API Error"):
+        mock_genai_client.models.embed_content(
+            model="text-embedding-004",
+            contents=["This will fail"],
+        )
 
-    # Should have both transaction and error events
-    assert len(events) == 2
-    error_event, _ = events
+    (error_event,) = (item.payload for item in items)
 
     assert error_event["level"] == "error"
     assert error_event["exception"]["values"][0]["type"] == "Exception"
@@ -1160,14 +1296,15 @@ def test_embed_content_error_handling(sentry_init, capture_events, mock_genai_cl
 
 
 def test_embed_content_without_statistics(
-    sentry_init, capture_events, mock_genai_client
+    sentry_init,
+    capture_items,
+    mock_genai_client,
 ):
     """Test embed_content response without statistics (older package versions)."""
     sentry_init(
         integrations=[GoogleGenAIIntegration()],
         traces_sample_rate=1.0,
     )
-    events = capture_events()
 
     # Response without statistics (typical for older google-genai versions)
     # Embeddings exist but don't have the statistics field
@@ -1182,132 +1319,189 @@ def test_embed_content_without_statistics(
         ],
     }
     mock_http_response = create_mock_http_response(old_version_response)
+    items = capture_items("span")
 
     with mock.patch.object(
         mock_genai_client._api_client, "request", return_value=mock_http_response
     ):
-        with start_transaction(name="google_genai_embeddings"):
-            mock_genai_client.models.embed_content(
-                model="text-embedding-004",
-                contents=["Test without statistics", "Another test"],
-            )
+        mock_genai_client.models.embed_content(
+            model="text-embedding-004",
+            contents=["Test without statistics", "Another test"],
+        )
 
-    (event,) = events
-    (embed_span,) = event["spans"]
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+    (embed_span,) = spans
 
     # No usage tokens since there are no statistics in older versions
     # This is expected and the integration should handle it gracefully
-    assert SPANDATA.GEN_AI_USAGE_INPUT_TOKENS not in embed_span["data"]
+    assert SPANDATA.GEN_AI_USAGE_INPUT_TOKENS not in embed_span["attributes"]
 
 
-def test_embed_content_span_origin(sentry_init, capture_events, mock_genai_client):
+def test_embed_content_span_origin(
+    sentry_init,
+    capture_items,
+    mock_genai_client,
+):
     """Test that embed_content spans have correct origin."""
     sentry_init(
         integrations=[GoogleGenAIIntegration()],
         traces_sample_rate=1.0,
     )
-    events = capture_events()
 
     mock_http_response = create_mock_http_response(EXAMPLE_EMBED_RESPONSE_JSON)
-
+    items = capture_items("span")
     with mock.patch.object(
         mock_genai_client._api_client, "request", return_value=mock_http_response
     ):
-        with start_transaction(name="google_genai_embeddings"):
-            mock_genai_client.models.embed_content(
-                model="text-embedding-004",
-                contents=["Test origin"],
-            )
+        mock_genai_client.models.embed_content(
+            model="text-embedding-004",
+            contents=["Test origin"],
+        )
 
-    (event,) = events
-
-    assert event["contexts"]["trace"]["origin"] == "manual"
-    for span in event["spans"]:
-        assert span["origin"] == "auto.ai.google_genai"
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+    for span in spans:
+        assert span["attributes"]["sentry.origin"] == "auto.ai.google_genai"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "send_default_pii, include_prompts",
-    [
-        (True, True),
-        (True, False),
-        (False, True),
-        (False, False),
-    ],
-)
 async def test_async_embed_content(
-    sentry_init, capture_events, send_default_pii, include_prompts, mock_genai_client
+    sentry_init,
+    capture_items,
+    mock_genai_client,
 ):
     """Test async embed_content method."""
     sentry_init(
-        integrations=[GoogleGenAIIntegration(include_prompts=include_prompts)],
+        integrations=[GoogleGenAIIntegration()],
         traces_sample_rate=1.0,
-        send_default_pii=send_default_pii,
+        data_collection={
+            "gen_ai": {
+                "inputs": True,
+                "outputs": True,
+            }
+        },
     )
-    events = capture_events()
 
     # Mock the async HTTP response
     mock_http_response = create_mock_http_response(EXAMPLE_EMBED_RESPONSE_JSON)
+    items = capture_items("span")
 
     with mock.patch.object(
         mock_genai_client._api_client,
         "async_request",
         return_value=mock_http_response,
     ):
-        with start_transaction(name="google_genai_embeddings_async"):
-            await mock_genai_client.aio.models.embed_content(
-                model="text-embedding-004",
-                contents=[
-                    "What is your name?",
-                    "What is your favorite color?",
-                ],
-            )
-
-    assert len(events) == 1
-    (event,) = events
-
-    assert event["type"] == "transaction"
-    assert event["transaction"] == "google_genai_embeddings_async"
+        await mock_genai_client.aio.models.embed_content(
+            model="text-embedding-004",
+            contents=[
+                "What is your name?",
+                "What is your favorite color?",
+            ],
+        )
 
     # Should have 1 span for embeddings
-    assert len(event["spans"]) == 1
-    (embed_span,) = event["spans"]
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+    assert len(spans) == 1
+    (embed_span,) = spans
 
     # Check embeddings span
-    assert embed_span["op"] == OP.GEN_AI_EMBEDDINGS
-    assert embed_span["description"] == "embeddings text-embedding-004"
-    assert embed_span["data"][SPANDATA.GEN_AI_OPERATION_NAME] == "embeddings"
-    assert embed_span["data"][SPANDATA.GEN_AI_SYSTEM] == "gcp.gemini"
-    assert embed_span["data"][SPANDATA.GEN_AI_REQUEST_MODEL] == "text-embedding-004"
+    assert embed_span["attributes"]["sentry.op"] == OP.GEN_AI_EMBEDDINGS
+    assert embed_span["name"] == "embeddings text-embedding-004"
+    assert embed_span["attributes"][SPANDATA.GEN_AI_OPERATION_NAME] == "embeddings"
+    assert embed_span["attributes"][SPANDATA.GEN_AI_PROVIDER_NAME] == "gcp.gemini"
+    assert (
+        embed_span["attributes"][SPANDATA.GEN_AI_REQUEST_MODEL] == "text-embedding-004"
+    )
 
-    # Check input texts if PII is allowed
-    if send_default_pii and include_prompts:
-        input_texts = json.loads(embed_span["data"][SPANDATA.GEN_AI_EMBEDDINGS_INPUT])
-        assert input_texts == [
-            "What is your name?",
-            "What is your favorite color?",
-        ]
-    else:
-        assert SPANDATA.GEN_AI_EMBEDDINGS_INPUT not in embed_span["data"]
+    input_texts = json.loads(embed_span["attributes"][SPANDATA.GEN_AI_EMBEDDINGS_INPUT])
+    assert input_texts == [
+        "What is your name?",
+        "What is your favorite color?",
+    ]
 
     # Check usage data (sum of token counts from statistics: 10 + 15 = 25)
     # Note: Only available in newer versions with ContentEmbeddingStatistics
-    if SPANDATA.GEN_AI_USAGE_INPUT_TOKENS in embed_span["data"]:
-        assert embed_span["data"][SPANDATA.GEN_AI_USAGE_INPUT_TOKENS] == 25
+    if SPANDATA.GEN_AI_USAGE_INPUT_TOKENS in embed_span["attributes"]:
+        assert embed_span["attributes"][SPANDATA.GEN_AI_USAGE_INPUT_TOKENS] == 25
+
+
+@pytest.mark.asyncio
+async def test_async_embed_content_no_sensitive_data(
+    sentry_init,
+    capture_items,
+    mock_genai_client,
+):
+    """Test async embed_content method."""
+    sentry_init(
+        integrations=[GoogleGenAIIntegration()],
+        traces_sample_rate=1.0,
+        data_collection={
+            "gen_ai": {
+                "inputs": False,
+                "outputs": False,
+            }
+        },
+    )
+
+    # Mock the async HTTP response
+    mock_http_response = create_mock_http_response(EXAMPLE_EMBED_RESPONSE_JSON)
+    items = capture_items("span")
+
+    with mock.patch.object(
+        mock_genai_client._api_client,
+        "async_request",
+        return_value=mock_http_response,
+    ):
+        await mock_genai_client.aio.models.embed_content(
+            model="text-embedding-004",
+            contents=[
+                "What is your name?",
+                "What is your favorite color?",
+            ],
+        )
+
+    # Should have 1 span for embeddings
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+    assert len(spans) == 1
+    (embed_span,) = spans
+
+    # Check embeddings span
+    assert embed_span["attributes"]["sentry.op"] == OP.GEN_AI_EMBEDDINGS
+    assert embed_span["name"] == "embeddings text-embedding-004"
+    assert embed_span["attributes"][SPANDATA.GEN_AI_OPERATION_NAME] == "embeddings"
+    assert embed_span["attributes"][SPANDATA.GEN_AI_PROVIDER_NAME] == "gcp.gemini"
+    assert (
+        embed_span["attributes"][SPANDATA.GEN_AI_REQUEST_MODEL] == "text-embedding-004"
+    )
+
+    assert SPANDATA.GEN_AI_EMBEDDINGS_INPUT not in embed_span["attributes"]
+
+    # Check usage data (sum of token counts from statistics: 10 + 15 = 25)
+    # Note: Only available in newer versions with ContentEmbeddingStatistics
+    if SPANDATA.GEN_AI_USAGE_INPUT_TOKENS in embed_span["attributes"]:
+        assert embed_span["attributes"][SPANDATA.GEN_AI_USAGE_INPUT_TOKENS] == 25
 
 
 @pytest.mark.asyncio
 async def test_async_embed_content_string_input(
-    sentry_init, capture_events, mock_genai_client
+    sentry_init,
+    capture_items,
+    mock_genai_client,
 ):
     """Test async embed_content with a single string instead of list."""
     sentry_init(
-        integrations=[GoogleGenAIIntegration(include_prompts=True)],
+        integrations=[GoogleGenAIIntegration()],
         traces_sample_rate=1.0,
-        send_default_pii=True,
+        data_collection={
+            "gen_ai": {
+                "inputs": True,
+                "outputs": True,
+            }
+        },
     )
-    events = capture_events()
 
     # Mock response with single embedding
     single_embed_response = {
@@ -1325,55 +1519,56 @@ async def test_async_embed_content_string_input(
         },
     }
     mock_http_response = create_mock_http_response(single_embed_response)
+    items = capture_items("span")
 
     with mock.patch.object(
-        mock_genai_client._api_client, "async_request", return_value=mock_http_response
+        mock_genai_client._api_client,
+        "async_request",
+        return_value=mock_http_response,
     ):
-        with start_transaction(name="google_genai_embeddings_async"):
-            await mock_genai_client.aio.models.embed_content(
-                model="text-embedding-004",
-                contents="Single text input",
-            )
+        await mock_genai_client.aio.models.embed_content(
+            model="text-embedding-004",
+            contents="Single text input",
+        )
 
-    (event,) = events
-    (embed_span,) = event["spans"]
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+    (embed_span,) = spans
 
     # Check that single string is handled correctly
-    input_texts = json.loads(embed_span["data"][SPANDATA.GEN_AI_EMBEDDINGS_INPUT])
+    input_texts = json.loads(embed_span["attributes"][SPANDATA.GEN_AI_EMBEDDINGS_INPUT])
     assert input_texts == ["Single text input"]
     # Should use token_count from statistics (5), not billable_character_count (10)
     # Note: Only available in newer versions with ContentEmbeddingStatistics
-    if SPANDATA.GEN_AI_USAGE_INPUT_TOKENS in embed_span["data"]:
-        assert embed_span["data"][SPANDATA.GEN_AI_USAGE_INPUT_TOKENS] == 5
+    if SPANDATA.GEN_AI_USAGE_INPUT_TOKENS in embed_span["attributes"]:
+        assert embed_span["attributes"][SPANDATA.GEN_AI_USAGE_INPUT_TOKENS] == 5
 
 
 @pytest.mark.asyncio
 async def test_async_embed_content_error_handling(
-    sentry_init, capture_events, mock_genai_client
+    sentry_init,
+    capture_items,
+    mock_genai_client,
 ):
     """Test error handling in async embed_content."""
     sentry_init(
         integrations=[GoogleGenAIIntegration()],
         traces_sample_rate=1.0,
     )
-    events = capture_events()
+    items = capture_items("event")
 
     # Mock an error at the HTTP level
     with mock.patch.object(
         mock_genai_client._api_client,
         "async_request",
         side_effect=Exception("Async Embedding API Error"),
-    ):
-        with start_transaction(name="google_genai_embeddings_async"):
-            with pytest.raises(Exception, match="Async Embedding API Error"):
-                await mock_genai_client.aio.models.embed_content(
-                    model="text-embedding-004",
-                    contents=["This will fail"],
-                )
+    ), pytest.raises(Exception, match="Async Embedding API Error"):
+        await mock_genai_client.aio.models.embed_content(
+            model="text-embedding-004",
+            contents=["This will fail"],
+        )
 
-    # Should have both transaction and error events
-    assert len(events) == 2
-    error_event, _ = events
+    (error_event,) = (item.payload for item in items)
 
     assert error_event["level"] == "error"
     assert error_event["exception"]["values"][0]["type"] == "Exception"
@@ -1383,14 +1578,15 @@ async def test_async_embed_content_error_handling(
 
 @pytest.mark.asyncio
 async def test_async_embed_content_without_statistics(
-    sentry_init, capture_events, mock_genai_client
+    sentry_init,
+    capture_items,
+    mock_genai_client,
 ):
     """Test async embed_content response without statistics (older package versions)."""
     sentry_init(
         integrations=[GoogleGenAIIntegration()],
         traces_sample_rate=1.0,
     )
-    events = capture_events()
 
     # Response without statistics (typical for older google-genai versions)
     # Embeddings exist but don't have the statistics field
@@ -1405,64 +1601,75 @@ async def test_async_embed_content_without_statistics(
         ],
     }
     mock_http_response = create_mock_http_response(old_version_response)
+    items = capture_items("span")
 
     with mock.patch.object(
-        mock_genai_client._api_client, "async_request", return_value=mock_http_response
+        mock_genai_client._api_client,
+        "async_request",
+        return_value=mock_http_response,
     ):
-        with start_transaction(name="google_genai_embeddings_async"):
-            await mock_genai_client.aio.models.embed_content(
-                model="text-embedding-004",
-                contents=["Test without statistics", "Another test"],
-            )
+        await mock_genai_client.aio.models.embed_content(
+            model="text-embedding-004",
+            contents=["Test without statistics", "Another test"],
+        )
 
-    (event,) = events
-    (embed_span,) = event["spans"]
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+    (embed_span,) = spans
 
     # No usage tokens since there are no statistics in older versions
     # This is expected and the integration should handle it gracefully
-    assert SPANDATA.GEN_AI_USAGE_INPUT_TOKENS not in embed_span["data"]
+    assert SPANDATA.GEN_AI_USAGE_INPUT_TOKENS not in embed_span["attributes"]
 
 
 @pytest.mark.asyncio
 async def test_async_embed_content_span_origin(
-    sentry_init, capture_events, mock_genai_client
+    sentry_init,
+    capture_items,
+    mock_genai_client,
 ):
     """Test that async embed_content spans have correct origin."""
     sentry_init(
         integrations=[GoogleGenAIIntegration()],
         traces_sample_rate=1.0,
     )
-    events = capture_events()
 
     mock_http_response = create_mock_http_response(EXAMPLE_EMBED_RESPONSE_JSON)
+    items = capture_items("span")
 
     with mock.patch.object(
-        mock_genai_client._api_client, "async_request", return_value=mock_http_response
+        mock_genai_client._api_client,
+        "async_request",
+        return_value=mock_http_response,
     ):
-        with start_transaction(name="google_genai_embeddings_async"):
-            await mock_genai_client.aio.models.embed_content(
-                model="text-embedding-004",
-                contents=["Test origin"],
-            )
+        await mock_genai_client.aio.models.embed_content(
+            model="text-embedding-004",
+            contents=["Test origin"],
+        )
 
-    (event,) = events
-
-    assert event["contexts"]["trace"]["origin"] == "manual"
-    for span in event["spans"]:
-        assert span["origin"] == "auto.ai.google_genai"
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+    for span in spans:
+        assert span["attributes"]["sentry.origin"] == "auto.ai.google_genai"
 
 
 # Integration tests for generate_content with different input message formats
 def test_generate_content_with_content_object(
-    sentry_init, capture_events, mock_genai_client
+    sentry_init,
+    capture_items,
+    mock_genai_client,
 ):
     """Test generate_content with Content object input."""
     sentry_init(
-        integrations=[GoogleGenAIIntegration(include_prompts=True)],
+        integrations=[GoogleGenAIIntegration()],
         traces_sample_rate=1.0,
-        send_default_pii=True,
+        data_collection={
+            "gen_ai": {
+                "inputs": True,
+                "outputs": True,
+            }
+        },
     )
-    events = capture_events()
 
     mock_http_response = create_mock_http_response(EXAMPLE_API_RESPONSE_JSON)
 
@@ -1470,19 +1677,20 @@ def test_generate_content_with_content_object(
     content = genai_types.Content(
         role="user", parts=[genai_types.Part(text="Hello from Content object")]
     )
+    items = capture_items("span")
 
     with mock.patch.object(
         mock_genai_client._api_client, "request", return_value=mock_http_response
     ):
-        with start_transaction(name="google_genai"):
-            mock_genai_client.models.generate_content(
-                model="gemini-1.5-flash", contents=content, config=create_test_config()
-            )
+        mock_genai_client.models.generate_content(
+            model="gemini-1.5-flash", contents=content, config=create_test_config()
+        )
 
-    (event,) = events
-    invoke_span = event["spans"][0]
+    sentry_sdk.flush()
+    invoke_span = next(item.payload for item in items)
 
-    messages = json.loads(invoke_span["data"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+    messages = json.loads(invoke_span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+
     assert len(messages) == 1
     assert messages[0]["role"] == "user"
     assert messages[0]["content"] == [
@@ -1491,33 +1699,40 @@ def test_generate_content_with_content_object(
 
 
 def test_generate_content_with_dict_format(
-    sentry_init, capture_events, mock_genai_client
+    sentry_init,
+    capture_items,
+    mock_genai_client,
 ):
     """Test generate_content with dict format input (ContentDict)."""
     sentry_init(
-        integrations=[GoogleGenAIIntegration(include_prompts=True)],
+        integrations=[GoogleGenAIIntegration()],
         traces_sample_rate=1.0,
-        send_default_pii=True,
+        data_collection={
+            "gen_ai": {
+                "inputs": True,
+                "outputs": True,
+            }
+        },
     )
-    events = capture_events()
 
     mock_http_response = create_mock_http_response(EXAMPLE_API_RESPONSE_JSON)
 
     # Dict format content
     contents = {"role": "user", "parts": [{"text": "Hello from dict format"}]}
+    items = capture_items("span")
 
     with mock.patch.object(
         mock_genai_client._api_client, "request", return_value=mock_http_response
     ):
-        with start_transaction(name="google_genai"):
-            mock_genai_client.models.generate_content(
-                model="gemini-1.5-flash", contents=contents, config=create_test_config()
-            )
+        mock_genai_client.models.generate_content(
+            model="gemini-1.5-flash", contents=contents, config=create_test_config()
+        )
 
-    (event,) = events
-    invoke_span = event["spans"][0]
+    sentry_sdk.flush()
+    invoke_span = next(item.payload for item in items)
 
-    messages = json.loads(invoke_span["data"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+    messages = json.loads(invoke_span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+
     assert len(messages) == 1
     assert messages[0]["role"] == "user"
     assert messages[0]["content"] == [
@@ -1526,15 +1741,21 @@ def test_generate_content_with_dict_format(
 
 
 def test_generate_content_with_file_data(
-    sentry_init, capture_events, mock_genai_client
+    sentry_init,
+    capture_items,
+    mock_genai_client,
 ):
     """Test generate_content with file_data (external file reference)."""
     sentry_init(
-        integrations=[GoogleGenAIIntegration(include_prompts=True)],
+        integrations=[GoogleGenAIIntegration()],
         traces_sample_rate=1.0,
-        send_default_pii=True,
+        data_collection={
+            "gen_ai": {
+                "inputs": True,
+                "outputs": True,
+            }
+        },
     )
-    events = capture_events()
 
     mock_http_response = create_mock_http_response(EXAMPLE_API_RESPONSE_JSON)
 
@@ -1549,19 +1770,20 @@ def test_generate_content_with_file_data(
             genai_types.Part(file_data=file_data),
         ],
     )
+    items = capture_items("span")
 
     with mock.patch.object(
         mock_genai_client._api_client, "request", return_value=mock_http_response
     ):
-        with start_transaction(name="google_genai"):
-            mock_genai_client.models.generate_content(
-                model="gemini-1.5-flash", contents=content, config=create_test_config()
-            )
+        mock_genai_client.models.generate_content(
+            model="gemini-1.5-flash", contents=content, config=create_test_config()
+        )
 
-    (event,) = events
-    invoke_span = event["spans"][0]
+    sentry_sdk.flush()
+    invoke_span = next(item.payload for item in items)
 
-    messages = json.loads(invoke_span["data"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+    messages = json.loads(invoke_span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+
     assert len(messages) == 1
     assert messages[0]["role"] == "user"
     assert len(messages[0]["content"]) == 2
@@ -1576,15 +1798,21 @@ def test_generate_content_with_file_data(
 
 
 def test_generate_content_with_inline_data(
-    sentry_init, capture_events, mock_genai_client
+    sentry_init,
+    capture_items,
+    mock_genai_client,
 ):
     """Test generate_content with inline_data (binary data)."""
     sentry_init(
-        integrations=[GoogleGenAIIntegration(include_prompts=True)],
+        integrations=[GoogleGenAIIntegration()],
         traces_sample_rate=1.0,
-        send_default_pii=True,
+        data_collection={
+            "gen_ai": {
+                "inputs": True,
+                "outputs": True,
+            }
+        },
     )
-    events = capture_events()
 
     mock_http_response = create_mock_http_response(EXAMPLE_API_RESPONSE_JSON)
 
@@ -1598,19 +1826,20 @@ def test_generate_content_with_inline_data(
             genai_types.Part(inline_data=blob),
         ],
     )
+    items = capture_items("span")
 
     with mock.patch.object(
         mock_genai_client._api_client, "request", return_value=mock_http_response
     ):
-        with start_transaction(name="google_genai"):
-            mock_genai_client.models.generate_content(
-                model="gemini-1.5-flash", contents=content, config=create_test_config()
-            )
+        mock_genai_client.models.generate_content(
+            model="gemini-1.5-flash", contents=content, config=create_test_config()
+        )
 
-    (event,) = events
-    invoke_span = event["spans"][0]
+    sentry_sdk.flush()
+    invoke_span = next(item.payload for item in items)
 
-    messages = json.loads(invoke_span["data"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+    messages = json.loads(invoke_span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+
     assert len(messages) == 1
     assert messages[0]["role"] == "user"
     assert len(messages[0]["content"]) == 2
@@ -1622,17 +1851,27 @@ def test_generate_content_with_inline_data(
 
 
 def test_generate_content_with_function_response(
-    sentry_init, capture_events, mock_genai_client
+    sentry_init, capture_items, mock_genai_client
 ):
     """Test generate_content with function_response (tool result)."""
     sentry_init(
-        integrations=[GoogleGenAIIntegration(include_prompts=True)],
+        integrations=[GoogleGenAIIntegration()],
         traces_sample_rate=1.0,
-        send_default_pii=True,
+        data_collection={
+            "gen_ai": {
+                "inputs": True,
+                "outputs": True,
+            }
+        },
     )
-    events = capture_events()
 
     mock_http_response = create_mock_http_response(EXAMPLE_API_RESPONSE_JSON)
+
+    # Conversation with the function call from the model
+    function_call = genai_types.FunctionCall(
+        name="get_weather",
+        args={"location": "Paris"},
+    )
 
     # Conversation with function response (tool result)
     function_response = genai_types.FunctionResponse(
@@ -1643,40 +1882,51 @@ def test_generate_content_with_function_response(
             role="user", parts=[genai_types.Part(text="What's the weather in Paris?")]
         ),
         genai_types.Content(
+            role="model", parts=[genai_types.Part(function_call=function_call)]
+        ),
+        genai_types.Content(
             role="user", parts=[genai_types.Part(function_response=function_response)]
         ),
     ]
 
+    items = capture_items("span")
+
     with mock.patch.object(
         mock_genai_client._api_client, "request", return_value=mock_http_response
     ):
-        with start_transaction(name="google_genai"):
-            mock_genai_client.models.generate_content(
-                model="gemini-1.5-flash", contents=contents, config=create_test_config()
-            )
+        mock_genai_client.models.generate_content(
+            model="gemini-1.5-flash", contents=contents, config=create_test_config()
+        )
 
-    (event,) = events
-    invoke_span = event["spans"][0]
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+    invoke_span = spans[0]
 
-    messages = json.loads(invoke_span["data"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
-    assert len(messages) == 1
+    messages = json.loads(invoke_span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+    assert len(messages) == 2
     # First message is user message
-    assert messages[0]["role"] == "tool"
-    assert messages[0]["content"]["toolCallId"] == "call_123"
-    assert messages[0]["content"]["toolName"] == "get_weather"
-    assert messages[0]["content"]["output"] == '"Sunny, 72F"'
+    assert messages[1]["role"] == "tool"
+    assert messages[1]["content"]["toolCallId"] == "call_123"
+    assert messages[1]["content"]["toolName"] == "get_weather"
+    assert messages[1]["content"]["output"] == "Sunny, 72F"
 
 
 def test_generate_content_with_mixed_string_and_content(
-    sentry_init, capture_events, mock_genai_client
+    sentry_init,
+    capture_items,
+    mock_genai_client,
 ):
     """Test generate_content with mixed string and Content objects in list."""
     sentry_init(
-        integrations=[GoogleGenAIIntegration(include_prompts=True)],
+        integrations=[GoogleGenAIIntegration()],
         traces_sample_rate=1.0,
-        send_default_pii=True,
+        data_collection={
+            "gen_ai": {
+                "inputs": True,
+                "outputs": True,
+            }
+        },
     )
-    events = capture_events()
 
     mock_http_response = create_mock_http_response(EXAMPLE_API_RESPONSE_JSON)
 
@@ -1693,67 +1943,86 @@ def test_generate_content_with_mixed_string_and_content(
         ),
     ]
 
+    items = capture_items("span")
+
     with mock.patch.object(
         mock_genai_client._api_client, "request", return_value=mock_http_response
     ):
-        with start_transaction(name="google_genai"):
-            mock_genai_client.models.generate_content(
-                model="gemini-1.5-flash", contents=contents, config=create_test_config()
-            )
+        mock_genai_client.models.generate_content(
+            model="gemini-1.5-flash", contents=contents, config=create_test_config()
+        )
 
-    (event,) = events
-    invoke_span = event["spans"][0]
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+    invoke_span = spans[0]
 
-    messages = json.loads(invoke_span["data"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
-    assert len(messages) == 1
+    messages = json.loads(invoke_span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+    assert len(messages) == 3
     # User message
-    assert messages[0]["role"] == "user"
-    assert messages[0]["content"] == [{"text": "Tell me a joke", "type": "text"}]
+    assert messages[2]["role"] == "user"
+    assert messages[2]["content"] == [{"text": "Tell me a joke", "type": "text"}]
 
 
 def test_generate_content_with_part_object_directly(
-    sentry_init, capture_events, mock_genai_client
+    sentry_init,
+    capture_items,
+    mock_genai_client,
 ):
     """Test generate_content with Part object directly (not wrapped in Content)."""
     sentry_init(
-        integrations=[GoogleGenAIIntegration(include_prompts=True)],
+        integrations=[GoogleGenAIIntegration()],
         traces_sample_rate=1.0,
-        send_default_pii=True,
+        data_collection={
+            "gen_ai": {
+                "inputs": True,
+                "outputs": True,
+            }
+        },
     )
-    events = capture_events()
 
     mock_http_response = create_mock_http_response(EXAMPLE_API_RESPONSE_JSON)
 
     # Part object directly
     part = genai_types.Part(text="Direct Part object")
+    items = capture_items("span")
 
     with mock.patch.object(
         mock_genai_client._api_client, "request", return_value=mock_http_response
     ):
-        with start_transaction(name="google_genai"):
-            mock_genai_client.models.generate_content(
-                model="gemini-1.5-flash", contents=part, config=create_test_config()
-            )
+        mock_genai_client.models.generate_content(
+            model="gemini-1.5-flash", contents=part, config=create_test_config()
+        )
 
-    (event,) = events
-    invoke_span = event["spans"][0]
+    sentry_sdk.flush()
+    invoke_span = next(item.payload for item in items)
 
-    messages = json.loads(invoke_span["data"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+    messages = json.loads(invoke_span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+
     assert len(messages) == 1
     assert messages[0]["role"] == "user"
     assert messages[0]["content"] == [{"text": "Direct Part object", "type": "text"}]
 
 
 def test_generate_content_with_list_of_dicts(
-    sentry_init, capture_events, mock_genai_client
+    sentry_init, capture_items, mock_genai_client
 ):
-    """Test generate_content with list of dict format inputs."""
+    """
+    Test generate_content with list of dict format inputs.
+
+    We only keep (and assert) the last dict in `content` because we've made popping the last message a form of
+    message truncation to keep the span size within limits. If we were following OTEL conventions, all 3 dicts
+    would be present.
+    """
     sentry_init(
-        integrations=[GoogleGenAIIntegration(include_prompts=True)],
+        integrations=[GoogleGenAIIntegration()],
         traces_sample_rate=1.0,
-        send_default_pii=True,
+        data_collection={
+            "gen_ai": {
+                "inputs": True,
+                "outputs": True,
+            }
+        },
     )
-    events = capture_events()
 
     mock_http_response = create_mock_http_response(EXAMPLE_API_RESPONSE_JSON)
 
@@ -1764,33 +2033,41 @@ def test_generate_content_with_list_of_dicts(
         {"role": "user", "parts": [{"text": "Second user message"}]},
     ]
 
+    items = capture_items("span")
+
     with mock.patch.object(
         mock_genai_client._api_client, "request", return_value=mock_http_response
     ):
-        with start_transaction(name="google_genai"):
-            mock_genai_client.models.generate_content(
-                model="gemini-1.5-flash", contents=contents, config=create_test_config()
-            )
+        mock_genai_client.models.generate_content(
+            model="gemini-1.5-flash", contents=contents, config=create_test_config()
+        )
 
-    (event,) = events
-    invoke_span = event["spans"][0]
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+    invoke_span = spans[0]
 
-    messages = json.loads(invoke_span["data"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
-    assert len(messages) == 1
-    assert messages[0]["role"] == "user"
-    assert messages[0]["content"] == [{"text": "Second user message", "type": "text"}]
+    messages = json.loads(invoke_span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+    assert len(messages) == 3
+    assert messages[2]["role"] == "user"
+    assert messages[2]["content"] == [{"text": "Second user message", "type": "text"}]
 
 
 def test_generate_content_with_dict_inline_data(
-    sentry_init, capture_events, mock_genai_client
+    sentry_init,
+    capture_items,
+    mock_genai_client,
 ):
     """Test generate_content with dict format containing inline_data."""
     sentry_init(
-        integrations=[GoogleGenAIIntegration(include_prompts=True)],
+        integrations=[GoogleGenAIIntegration()],
         traces_sample_rate=1.0,
-        send_default_pii=True,
+        data_collection={
+            "gen_ai": {
+                "inputs": True,
+                "outputs": True,
+            }
+        },
     )
-    events = capture_events()
 
     mock_http_response = create_mock_http_response(EXAMPLE_API_RESPONSE_JSON)
 
@@ -1802,19 +2079,20 @@ def test_generate_content_with_dict_inline_data(
             {"inline_data": {"data": b"fake_binary_data", "mime_type": "image/gif"}},
         ],
     }
+    items = capture_items("span")
 
     with mock.patch.object(
         mock_genai_client._api_client, "request", return_value=mock_http_response
     ):
-        with start_transaction(name="google_genai"):
-            mock_genai_client.models.generate_content(
-                model="gemini-1.5-flash", contents=contents, config=create_test_config()
-            )
+        mock_genai_client.models.generate_content(
+            model="gemini-1.5-flash", contents=contents, config=create_test_config()
+        )
 
-    (event,) = events
-    invoke_span = event["spans"][0]
+    sentry_sdk.flush()
+    invoke_span = next(item.payload for item in items)
 
-    messages = json.loads(invoke_span["data"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+    messages = json.loads(invoke_span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+
     assert len(messages) == 1
     assert messages[0]["role"] == "user"
     assert len(messages[0]["content"]) == 2
@@ -1825,6 +2103,111 @@ def test_generate_content_with_dict_inline_data(
     assert messages[0]["content"][1]["type"] == "blob"
     assert messages[0]["content"][1]["mime_type"] == "image/gif"
     assert messages[0]["content"][1]["content"] == BLOB_DATA_SUBSTITUTE
+
+
+def test_generate_content_without_parts_property_inline_data(
+    sentry_init,
+    capture_items,
+    mock_genai_client,
+):
+    sentry_init(
+        integrations=[GoogleGenAIIntegration()],
+        traces_sample_rate=1.0,
+        data_collection={
+            "gen_ai": {
+                "inputs": True,
+                "outputs": True,
+            }
+        },
+    )
+
+    mock_http_response = create_mock_http_response(EXAMPLE_API_RESPONSE_JSON)
+
+    contents = [
+        {"text": "What's in this image?"},
+        {"inline_data": {"data": b"fake_binary_data", "mime_type": "image/gif"}},
+    ]
+    items = capture_items("span")
+
+    with mock.patch.object(
+        mock_genai_client._api_client, "request", return_value=mock_http_response
+    ):
+        mock_genai_client.models.generate_content(
+            model="gemini-1.5-flash", contents=contents, config=create_test_config()
+        )
+
+    sentry_sdk.flush()
+    invoke_span = next(item.payload for item in items)
+
+    messages = json.loads(invoke_span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+
+    assert len(messages) == 1
+
+    assert len(messages[0]["content"]) == 2
+    assert messages[0]["role"] == "user"
+    assert messages[0]["content"][0] == {
+        "text": "What's in this image?",
+        "type": "text",
+    }
+    assert messages[0]["content"][1]["inline_data"]
+
+    assert messages[0]["content"][1]["inline_data"]["data"] == BLOB_DATA_SUBSTITUTE
+    assert messages[0]["content"][1]["inline_data"]["mime_type"] == "image/gif"
+
+
+def test_generate_content_without_parts_property_inline_data_and_binary_data_within_string(
+    sentry_init,
+    capture_items,
+    mock_genai_client,
+):
+    sentry_init(
+        integrations=[GoogleGenAIIntegration()],
+        traces_sample_rate=1.0,
+        data_collection={
+            "gen_ai": {
+                "inputs": True,
+                "outputs": True,
+            }
+        },
+    )
+
+    mock_http_response = create_mock_http_response(EXAMPLE_API_RESPONSE_JSON)
+
+    contents = [
+        {"text": "What's in this image?"},
+        {
+            "inline_data": {
+                "data": "iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs+9AAAAFUlEQVR42mP8z8BQz0AEYBxVSF+FABJADveWkH6oAAAAAElFTkSuQmCC",
+                "mime_type": "image/png",
+            }
+        },
+    ]
+    items = capture_items("span")
+
+    with mock.patch.object(
+        mock_genai_client._api_client, "request", return_value=mock_http_response
+    ):
+        mock_genai_client.models.generate_content(
+            model="gemini-1.5-flash", contents=contents, config=create_test_config()
+        )
+
+    sentry_sdk.flush()
+    invoke_span = next(item.payload for item in items)
+
+    messages = json.loads(invoke_span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES])
+
+    assert len(messages) == 1
+    assert messages[0]["role"] == "user"
+
+    assert len(messages[0]["content"]) == 2
+    assert messages[0]["content"][0] == {
+        "text": "What's in this image?",
+        "type": "text",
+    }
+    assert messages[0]["content"][1]["inline_data"]
+
+    assert messages[0]["content"][1]["inline_data"]["data"] == BLOB_DATA_SUBSTITUTE
+    assert messages[0]["content"][1]["inline_data"]["mime_type"] == "image/png"
 
 
 # Tests for extract_contents_messages function
@@ -1930,7 +2313,7 @@ def test_extract_contents_messages_function_response():
     assert result[0]["role"] == "tool"
     assert result[0]["content"]["toolCallId"] == "call_123"
     assert result[0]["content"]["toolName"] == "get_weather"
-    assert result[0]["content"]["output"] == '"sunny"'
+    assert result[0]["content"]["output"] == "sunny"
 
 
 def test_extract_contents_messages_function_response_with_output_key():
@@ -1947,7 +2330,7 @@ def test_extract_contents_messages_function_response_with_output_key():
     assert result[0]["content"]["toolCallId"] == "call_456"
     assert result[0]["content"]["toolName"] == "get_time"
     # Should prefer "output" key
-    assert result[0]["content"]["output"] == '"3:00 PM"'
+    assert result[0]["content"]["output"] == "3:00 PM"
 
 
 def test_extract_contents_messages_mixed_parts():
@@ -2146,3 +2529,638 @@ def test_extract_contents_messages_object_with_text_attribute():
     assert len(result) == 1
     assert result[0]["role"] == "user"
     assert result[0]["content"] == [{"text": "Object text", "type": "text"}]
+
+
+DATA_COLLECTION_CHAT_EXPECTED_VALUES = {
+    SPANDATA.GEN_AI_REQUEST_MESSAGES: [{"role": "user", "content": "Tell me a joke"}],
+    SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS: [
+        {"type": "text", "content": "You are a helpful assistant."}
+    ],
+    SPANDATA.GEN_AI_RESPONSE_TEXT: ["Hello! How can I help you today?"],
+}
+
+DATA_COLLECTION_EMBED_EXPECTED_VALUES = {
+    SPANDATA.GEN_AI_EMBEDDINGS_INPUT: [
+        "What is your name?",
+        "What is your favorite color?",
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    "data_collection,expected_present,expected_absent",
+    [
+        pytest.param(
+            {"gen_ai": {"inputs": True, "outputs": False}},
+            [
+                SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS,
+            ],
+            [
+                SPANDATA.GEN_AI_RESPONSE_TEXT,
+            ],
+            id="gen-ai-inputs-enabled-outputs-disabled",
+        ),
+        pytest.param(
+            {"gen_ai": {"inputs": False, "outputs": True}},
+            [
+                SPANDATA.GEN_AI_RESPONSE_TEXT,
+            ],
+            [
+                SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS,
+            ],
+            id="gen-ai-outputs-enabled-inputs-disabled",
+        ),
+    ],
+)
+def test_generate_content_data_collection(
+    sentry_init,
+    capture_items,
+    mock_genai_client,
+    data_collection,
+    expected_present,
+    expected_absent,
+):
+    sentry_init_kwargs = dict(
+        integrations=[GoogleGenAIIntegration()],
+        traces_sample_rate=1.0,
+    )
+    if data_collection is not None:
+        sentry_init_kwargs["data_collection"] = data_collection
+
+    sentry_init(**sentry_init_kwargs)
+
+    mock_http_response = create_mock_http_response(EXAMPLE_API_RESPONSE_JSON)
+    captured = capture_items("span")
+
+    with mock.patch.object(
+        mock_genai_client._api_client, "request", return_value=mock_http_response
+    ):
+        mock_genai_client.models.generate_content(
+            model="gemini-1.5-flash",
+            contents="Tell me a joke",
+            config=create_test_config(
+                temperature=0.7,
+                max_output_tokens=100,
+                system_instruction="You are a helpful assistant.",
+            ),
+        )
+
+    sentry_sdk.flush()
+    spans = [item.payload for item in captured if item.type == "span"]
+    (span,) = [s for s in spans if s["attributes"].get("sentry.op") == OP.GEN_AI_CHAT]
+    span_data = span["attributes"]
+
+    for key in expected_present:
+        assert key in span_data, f"{key} should have been collected"
+        assert json.loads(span_data[key]) == DATA_COLLECTION_CHAT_EXPECTED_VALUES[key]
+
+    for key in expected_absent:
+        assert key not in span_data, f"{key} should not have been collected"
+
+    assert span_data[SPANDATA.GEN_AI_PROVIDER_NAME] == "gcp.gemini"
+    assert span_data[SPANDATA.GEN_AI_REQUEST_MODEL] == "gemini-1.5-flash"
+    assert span_data[SPANDATA.GEN_AI_REQUEST_TEMPERATURE] == 0.7
+    assert span_data[SPANDATA.GEN_AI_REQUEST_MAX_TOKENS] == 100
+    assert span_data[SPANDATA.GEN_AI_USAGE_INPUT_TOKENS] == 10
+    assert span_data[SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS] == 23
+    assert span_data[SPANDATA.GEN_AI_USAGE_TOTAL_TOKENS] == 30
+    assert span_data[SPANDATA.GEN_AI_RESPONSE_FINISH_REASONS] == "STOP"
+
+
+@pytest.mark.parametrize(
+    "data_collection,expected_present,expected_absent",
+    [
+        pytest.param(
+            {"gen_ai": {"inputs": True, "outputs": False}},
+            [SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS],
+            [SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS],
+            id="gen-ai-inputs-enabled-outputs-disabled-drops-tool-calls-only",
+        ),
+        pytest.param(
+            {"gen_ai": {"inputs": False, "outputs": True}},
+            [SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS],
+            [SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS],
+            id="gen-ai-inputs-disabled-outputs-enabled-drops-available-tools-only",
+        ),
+    ],
+)
+def test_generate_content_data_collection_tools(
+    sentry_init,
+    capture_items,
+    mock_genai_client,
+    data_collection,
+    expected_present,
+    expected_absent,
+):
+    sentry_init_kwargs = dict(
+        integrations=[GoogleGenAIIntegration()],
+        traces_sample_rate=1.0,
+    )
+    if data_collection is not None:
+        sentry_init_kwargs["data_collection"] = data_collection
+
+    sentry_init(**sentry_init_kwargs)
+
+    # A declaration rather than a Python callable, so that the client does not
+    # automatically call the function and issue a second request
+    weather_tool = genai_types.Tool(
+        function_declarations=[
+            genai_types.FunctionDeclaration(
+                name="get_weather",
+                description="Get the weather for a location",
+            )
+        ]
+    )
+
+    mock_http_response = create_mock_http_response(
+        {
+            "candidates": [
+                {
+                    "content": {
+                        "role": "model",
+                        "parts": [
+                            {"text": "I'll help you with that."},
+                            {
+                                "functionCall": {
+                                    "name": "get_weather",
+                                    "args": {"location": "San Francisco"},
+                                }
+                            },
+                        ],
+                    },
+                    "finishReason": "STOP",
+                }
+            ],
+            "usageMetadata": {
+                "promptTokenCount": 20,
+                "candidatesTokenCount": 30,
+                "totalTokenCount": 50,
+            },
+        }
+    )
+
+    captured = capture_items("span")
+
+    with mock.patch.object(
+        mock_genai_client._api_client, "request", return_value=mock_http_response
+    ):
+        mock_genai_client.models.generate_content(
+            model="gemini-1.5-flash",
+            contents="What's the weather?",
+            config=create_test_config(tools=[weather_tool]),
+        )
+
+    sentry_sdk.flush()
+    spans = [item.payload for item in captured if item.type == "span"]
+    (span,) = [s for s in spans if s["attributes"].get("sentry.op") == OP.GEN_AI_CHAT]
+    span_data = span["attributes"]
+
+    for key in expected_present:
+        assert key in span_data, f"{key} should have been collected"
+
+    for key in expected_absent:
+        assert key not in span_data, f"{key} should not have been collected"
+
+    if SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS in expected_present:
+        available_tools = json.loads(span_data[SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS])
+        assert [tool["name"] for tool in available_tools] == ["get_weather"]
+
+    if SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS in expected_present:
+        tool_calls = json.loads(span_data[SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS])
+        assert [tool_call["name"] for tool_call in tool_calls] == ["get_weather"]
+        assert json.loads(tool_calls[0]["arguments"]) == {"location": "San Francisco"}
+
+
+@pytest.mark.parametrize(
+    "data_collection,expected_present,expected_absent",
+    [
+        pytest.param(
+            {"gen_ai": {"inputs": True, "outputs": False}},
+            [
+                SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS,
+            ],
+            [
+                SPANDATA.GEN_AI_RESPONSE_TEXT,
+            ],
+            id="gen-ai-inputs-enabled-outputs-disabled",
+        ),
+        pytest.param(
+            {"gen_ai": {"inputs": False, "outputs": True}},
+            [
+                SPANDATA.GEN_AI_RESPONSE_TEXT,
+            ],
+            [
+                SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS,
+            ],
+            id="gen-ai-outputs-enabled-inputs-disabled",
+        ),
+    ],
+)
+def test_streaming_generate_content_data_collection(
+    sentry_init,
+    capture_items,
+    mock_genai_client,
+    data_collection,
+    expected_present,
+    expected_absent,
+):
+    sentry_init_kwargs = dict(
+        integrations=[GoogleGenAIIntegration()],
+        traces_sample_rate=1.0,
+    )
+    if data_collection is not None:
+        sentry_init_kwargs["data_collection"] = data_collection
+
+    sentry_init(**sentry_init_kwargs)
+
+    mock_stream = create_mock_streaming_responses(
+        [
+            {
+                "candidates": [
+                    {"content": {"role": "model", "parts": [{"text": "Hello! "}]}}
+                ],
+                "usageMetadata": {
+                    "promptTokenCount": 10,
+                    "candidatesTokenCount": 2,
+                    "totalTokenCount": 12,
+                },
+                "modelVersion": "gemini-1.5-flash",
+            },
+            {
+                "candidates": [
+                    {"content": {"role": "model", "parts": [{"text": "How can I "}]}}
+                ],
+            },
+            {
+                "candidates": [
+                    {
+                        "content": {
+                            "role": "model",
+                            "parts": [{"text": "help you today?"}],
+                        },
+                        "finishReason": "STOP",
+                    }
+                ],
+                "usageMetadata": {
+                    "promptTokenCount": 10,
+                    "candidatesTokenCount": 7,
+                    "totalTokenCount": 25,
+                },
+            },
+        ]
+    )
+
+    captured = capture_items("span")
+
+    with mock.patch.object(
+        mock_genai_client._api_client, "request_streamed", return_value=mock_stream
+    ):
+        stream = mock_genai_client.models.generate_content_stream(
+            model="gemini-1.5-flash",
+            contents="Tell me a joke",
+            config=create_test_config(
+                system_instruction="You are a helpful assistant."
+            ),
+        )
+        list(stream)
+
+    sentry_sdk.flush()
+    spans = [item.payload for item in captured if item.type == "span"]
+    (span,) = [s for s in spans if s["attributes"].get("sentry.op") == OP.GEN_AI_CHAT]
+    span_data = span["attributes"]
+
+    for key in expected_present:
+        assert key in span_data, f"{key} should have been collected"
+        assert json.loads(span_data[key]) == DATA_COLLECTION_CHAT_EXPECTED_VALUES[key]
+
+    for key in expected_absent:
+        assert key not in span_data, f"{key} should not have been collected"
+
+    assert span_data[SPANDATA.GEN_AI_RESPONSE_STREAMING] is True
+    assert span_data[SPANDATA.GEN_AI_REQUEST_MODEL] == "gemini-1.5-flash"
+    assert span_data[SPANDATA.GEN_AI_RESPONSE_FINISH_REASONS] == "STOP"
+    assert span_data[SPANDATA.GEN_AI_USAGE_INPUT_TOKENS] == 10
+    assert span_data[SPANDATA.GEN_AI_USAGE_TOTAL_TOKENS] == 25
+
+
+@pytest.mark.parametrize(
+    "data_collection,expected_present,expected_absent",
+    [
+        pytest.param(
+            {"gen_ai": {"inputs": True, "outputs": False}},
+            [SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS],
+            [SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS],
+            id="gen-ai-inputs-enabled-outputs-disabled-drops-tool-calls-only",
+        ),
+        pytest.param(
+            {"gen_ai": {"inputs": False, "outputs": True}},
+            [SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS],
+            [SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS],
+            id="gen-ai-inputs-disabled-outputs-enabled-drops-available-tools-only",
+        ),
+    ],
+)
+def test_streaming_generate_content_data_collection_tools(
+    sentry_init,
+    capture_items,
+    mock_genai_client,
+    data_collection,
+    expected_present,
+    expected_absent,
+):
+    sentry_init_kwargs = dict(
+        integrations=[GoogleGenAIIntegration()],
+        traces_sample_rate=1.0,
+    )
+    if data_collection is not None:
+        sentry_init_kwargs["data_collection"] = data_collection
+
+    sentry_init(**sentry_init_kwargs)
+
+    weather_tool = genai_types.Tool(
+        function_declarations=[
+            genai_types.FunctionDeclaration(
+                name="get_weather",
+                description="Get the weather for a location",
+            )
+        ]
+    )
+
+    mock_stream = create_mock_streaming_responses(
+        [
+            {
+                "candidates": [
+                    {
+                        "content": {
+                            "role": "model",
+                            "parts": [{"text": "I'll help you with that."}],
+                        }
+                    }
+                ],
+                "modelVersion": "gemini-1.5-flash",
+            },
+            {
+                "candidates": [
+                    {
+                        "content": {
+                            "role": "model",
+                            "parts": [
+                                {
+                                    "functionCall": {
+                                        "name": "get_weather",
+                                        "args": {"location": "San Francisco"},
+                                    }
+                                }
+                            ],
+                        },
+                        "finishReason": "STOP",
+                    }
+                ],
+            },
+        ]
+    )
+
+    captured = capture_items("span")
+
+    with mock.patch.object(
+        mock_genai_client._api_client, "request_streamed", return_value=mock_stream
+    ):
+        stream = mock_genai_client.models.generate_content_stream(
+            model="gemini-1.5-flash",
+            contents="What's the weather?",
+            config=create_test_config(tools=[weather_tool]),
+        )
+        list(stream)
+
+    sentry_sdk.flush()
+    spans = [item.payload for item in captured if item.type == "span"]
+    (span,) = [s for s in spans if s["attributes"].get("sentry.op") == OP.GEN_AI_CHAT]
+    span_data = span["attributes"]
+
+    for key in expected_present:
+        assert key in span_data, f"{key} should have been collected"
+
+    for key in expected_absent:
+        assert key not in span_data, f"{key} should not have been collected"
+
+    if SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS in expected_present:
+        available_tools = json.loads(span_data[SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS])
+        assert [tool["name"] for tool in available_tools] == ["get_weather"]
+
+    if SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS in expected_present:
+        tool_calls = json.loads(span_data[SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS])
+        assert [tool_call["name"] for tool_call in tool_calls] == ["get_weather"]
+
+
+@pytest.mark.parametrize(
+    "data_collection,expected_present,expected_absent",
+    [
+        pytest.param(
+            {"gen_ai": {"inputs": True, "outputs": False}},
+            [
+                SPANDATA.GEN_AI_EMBEDDINGS_INPUT,
+            ],
+            [],
+            id="gen-ai-inputs-enabled-outputs-disabled",
+        ),
+        pytest.param(
+            {"gen_ai": {"inputs": False, "outputs": True}},
+            [],
+            [
+                SPANDATA.GEN_AI_EMBEDDINGS_INPUT,
+            ],
+            id="gen-ai-outputs-enabled-inputs-disabled",
+        ),
+    ],
+)
+def test_embed_content_data_collection(
+    sentry_init,
+    capture_items,
+    mock_genai_client,
+    data_collection,
+    expected_present,
+    expected_absent,
+):
+    sentry_init_kwargs = dict(
+        integrations=[GoogleGenAIIntegration()],
+        traces_sample_rate=1.0,
+    )
+    if data_collection is not None:
+        sentry_init_kwargs["data_collection"] = data_collection
+
+    sentry_init(**sentry_init_kwargs)
+
+    mock_http_response = create_mock_http_response(EXAMPLE_EMBED_RESPONSE_JSON)
+    captured = capture_items("span")
+
+    with mock.patch.object(
+        mock_genai_client._api_client, "request", return_value=mock_http_response
+    ):
+        mock_genai_client.models.embed_content(
+            model="text-embedding-004",
+            contents=["What is your name?", "What is your favorite color?"],
+        )
+
+    sentry_sdk.flush()
+    spans = [item.payload for item in captured if item.type == "span"]
+    (span,) = [
+        s for s in spans if s["attributes"].get("sentry.op") == OP.GEN_AI_EMBEDDINGS
+    ]
+    span_data = span["attributes"]
+
+    for key in expected_present:
+        assert key in span_data, f"{key} should have been collected"
+        assert json.loads(span_data[key]) == DATA_COLLECTION_EMBED_EXPECTED_VALUES[key]
+
+    for key in expected_absent:
+        assert key not in span_data, f"{key} should not have been collected"
+
+    assert span_data[SPANDATA.GEN_AI_OPERATION_NAME] == "embeddings"
+    assert span_data[SPANDATA.GEN_AI_REQUEST_MODEL] == "text-embedding-004"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "data_collection,expected_present,expected_absent",
+    [
+        pytest.param(
+            {"gen_ai": {"inputs": True, "outputs": False}},
+            [
+                SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS,
+            ],
+            [
+                SPANDATA.GEN_AI_RESPONSE_TEXT,
+            ],
+            id="gen-ai-inputs-enabled-outputs-disabled",
+        ),
+        pytest.param(
+            {"gen_ai": {"inputs": False, "outputs": True}},
+            [
+                SPANDATA.GEN_AI_RESPONSE_TEXT,
+            ],
+            [
+                SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS,
+            ],
+            id="gen-ai-outputs-enabled-inputs-disabled",
+        ),
+    ],
+)
+async def test_async_generate_content_data_collection(
+    sentry_init,
+    capture_items,
+    mock_genai_client,
+    data_collection,
+    expected_present,
+    expected_absent,
+):
+    sentry_init_kwargs = dict(
+        integrations=[GoogleGenAIIntegration()],
+        traces_sample_rate=1.0,
+    )
+    if data_collection is not None:
+        sentry_init_kwargs["data_collection"] = data_collection
+
+    sentry_init(**sentry_init_kwargs)
+
+    mock_http_response = create_mock_http_response(EXAMPLE_API_RESPONSE_JSON)
+    captured = capture_items("span")
+
+    with mock.patch.object(
+        mock_genai_client._api_client, "async_request", return_value=mock_http_response
+    ):
+        await mock_genai_client.aio.models.generate_content(
+            model="gemini-1.5-flash",
+            contents="Tell me a joke",
+            config=create_test_config(
+                system_instruction="You are a helpful assistant."
+            ),
+        )
+
+    sentry_sdk.flush()
+    spans = [item.payload for item in captured if item.type == "span"]
+    (span,) = [s for s in spans if s["attributes"].get("sentry.op") == OP.GEN_AI_CHAT]
+    span_data = span["attributes"]
+
+    for key in expected_present:
+        assert key in span_data, f"{key} should have been collected"
+        assert json.loads(span_data[key]) == DATA_COLLECTION_CHAT_EXPECTED_VALUES[key]
+
+    for key in expected_absent:
+        assert key not in span_data, f"{key} should not have been collected"
+
+    assert span_data[SPANDATA.GEN_AI_REQUEST_MODEL] == "gemini-1.5-flash"
+    assert span_data[SPANDATA.GEN_AI_USAGE_TOTAL_TOKENS] == 30
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "data_collection,expected_present,expected_absent",
+    [
+        pytest.param(
+            {"gen_ai": {"inputs": True, "outputs": False}},
+            [
+                SPANDATA.GEN_AI_EMBEDDINGS_INPUT,
+            ],
+            [],
+            id="gen-ai-inputs-enabled-outputs-disabled",
+        ),
+        pytest.param(
+            {"gen_ai": {"inputs": False, "outputs": True}},
+            [],
+            [
+                SPANDATA.GEN_AI_EMBEDDINGS_INPUT,
+            ],
+            id="gen-ai-outputs-enabled-inputs-disabled",
+        ),
+    ],
+)
+async def test_async_embed_content_data_collection(
+    sentry_init,
+    capture_items,
+    mock_genai_client,
+    data_collection,
+    expected_present,
+    expected_absent,
+):
+    sentry_init_kwargs = dict(
+        integrations=[GoogleGenAIIntegration()],
+        traces_sample_rate=1.0,
+    )
+    if data_collection is not None:
+        sentry_init_kwargs["data_collection"] = data_collection
+
+    sentry_init(**sentry_init_kwargs)
+
+    mock_http_response = create_mock_http_response(EXAMPLE_EMBED_RESPONSE_JSON)
+    captured = capture_items("span")
+
+    with mock.patch.object(
+        mock_genai_client._api_client, "async_request", return_value=mock_http_response
+    ):
+        await mock_genai_client.aio.models.embed_content(
+            model="text-embedding-004",
+            contents=["What is your name?", "What is your favorite color?"],
+        )
+
+    sentry_sdk.flush()
+    spans = [item.payload for item in captured if item.type == "span"]
+    (span,) = [
+        s for s in spans if s["attributes"].get("sentry.op") == OP.GEN_AI_EMBEDDINGS
+    ]
+    span_data = span["attributes"]
+
+    for key in expected_present:
+        assert key in span_data, f"{key} should have been collected"
+        assert json.loads(span_data[key]) == DATA_COLLECTION_EMBED_EXPECTED_VALUES[key]
+
+    for key in expected_absent:
+        assert key not in span_data, f"{key} should not have been collected"
+
+    assert span_data[SPANDATA.GEN_AI_OPERATION_NAME] == "embeddings"
+    assert span_data[SPANDATA.GEN_AI_REQUEST_MODEL] == "text-embedding-004"

@@ -1,15 +1,14 @@
 import os
-import sys
-import pytest
 
+import pytest
 from celery.contrib.testing.worker import start_worker
 
 from sentry_sdk.utils import logger
-
 from tests.integrations.celery.integration_tests import run_beat
 
-
-REDIS_SERVER = "redis://127.0.0.1:6379"
+REDIS_SERVER = (
+    f"redis://{os.environ.get('SENTRY_PYTHON_TEST_REDIS_HOST', '127.0.0.1')}:6379"
+)
 REDIS_DB = 15
 
 
@@ -53,7 +52,6 @@ def celery_init(sentry_init, celery_config):
     return inner
 
 
-@pytest.mark.skipif(sys.version_info < (3, 7), reason="Requires Python 3.7+")
 @pytest.mark.forked
 def test_explanation(celery_init, capture_envelopes):
     """
@@ -92,7 +90,6 @@ def test_explanation(celery_init, capture_envelopes):
     assert len(envelopes) >= 0
 
 
-@pytest.mark.skipif(sys.version_info < (3, 7), reason="Requires Python 3.7+")
 @pytest.mark.forked
 def test_beat_task_crons_success(celery_init, capture_envelopes):
     app = celery_init(
@@ -125,7 +122,6 @@ def test_beat_task_crons_success(celery_init, capture_envelopes):
     assert check_in["status"] == "ok"
 
 
-@pytest.mark.skipif(sys.version_info < (3, 7), reason="Requires Python 3.7+")
 @pytest.mark.forked
 def test_beat_task_crons_error(celery_init, capture_envelopes):
     app = celery_init(

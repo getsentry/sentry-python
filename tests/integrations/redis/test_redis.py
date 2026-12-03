@@ -1,12 +1,12 @@
 from unittest import mock
 
 import pytest
-from fakeredis import FakeStrictRedis
+from fakeredis import FakeRedis
 
-from sentry_sdk import capture_message, start_transaction
-from sentry_sdk.consts import SPANDATA
+import sentry_sdk
+from sentry_sdk import capture_message
+from sentry_sdk.consts import OP, SPANDATA
 from sentry_sdk.integrations.redis import RedisIntegration
-
 
 MOCK_CONNECTION_POOL = mock.MagicMock()
 MOCK_CONNECTION_POOL.connection_kwargs = {
@@ -20,7 +20,7 @@ def test_basic(sentry_init, capture_events):
     sentry_init(integrations=[RedisIntegration()])
     events = capture_events()
 
-    connection = FakeStrictRedis()
+    connection = FakeRedis()
 
     connection.get("foobar")
     capture_message("hi")
@@ -42,174 +42,128 @@ def test_basic(sentry_init, capture_events):
     }
 
 
-@pytest.mark.parametrize(
-    "is_transaction, send_default_pii, expected_first_ten",
-    [
-        (False, False, ["GET 'foo'", "SET 'bar' [Filtered]", "SET 'baz' [Filtered]"]),
-        (True, True, ["GET 'foo'", "SET 'bar' 1", "SET 'baz' 2"]),
-    ],
-)
-def test_redis_pipeline(
-    sentry_init, capture_events, is_transaction, send_default_pii, expected_first_ten
+def test_pii_data_redacted(
+    sentry_init,
+    capture_items,
 ):
     sentry_init(
         integrations=[RedisIntegration()],
         traces_sample_rate=1.0,
-        send_default_pii=send_default_pii,
+        data_collection={"database_query_data": False},
     )
-    events = capture_events()
 
-    connection = FakeStrictRedis()
-    with start_transaction():
-        pipeline = connection.pipeline(transaction=is_transaction)
-        pipeline.get("foo")
-        pipeline.set("bar", 1)
-        pipeline.set("baz", 2)
-        pipeline.execute()
+    connection = FakeRedis()
 
-    (event,) = events
-    (span,) = event["spans"]
-    assert span["op"] == "db.redis"
-    assert span["description"] == "redis.pipeline.execute"
-    assert span["data"][SPANDATA.DB_SYSTEM] == "redis"
-    assert span["data"]["redis.commands"] == {
-        "count": 3,
-        "first_ten": expected_first_ten,
-    }
-    assert span["tags"] == {
-        "redis.transaction": is_transaction,
-        "redis.is_cluster": False,
-    }
+    items = capture_items("span")
 
-
-def test_sensitive_data(sentry_init, capture_events):
-    # fakeredis does not support the AUTH command, so we need to mock it
-    with mock.patch(
-        "sentry_sdk.integrations.redis.utils._COMMANDS_INCLUDING_SENSITIVE_DATA",
-        ["get"],
-    ):
-        sentry_init(
-            integrations=[RedisIntegration()],
-            traces_sample_rate=1.0,
-            send_default_pii=True,
-        )
-        events = capture_events()
-
-        connection = FakeStrictRedis()
-        with start_transaction():
-            connection.get(
-                "this is super secret"
-            )  # because fakeredis does not support AUTH we use GET instead
-
-        (event,) = events
-        spans = event["spans"]
-        assert spans[0]["op"] == "db.redis"
-        assert spans[0]["description"] == "GET [Filtered]"
-
-
-def test_pii_data_redacted(sentry_init, capture_events):
-    sentry_init(
-        integrations=[RedisIntegration()],
-        traces_sample_rate=1.0,
-    )
-    events = capture_events()
-
-    connection = FakeStrictRedis()
-    with start_transaction():
+    with sentry_sdk.start_span(name="custom parent"):
         connection.set("somekey1", "my secret string1")
         connection.set("somekey2", "my secret string2")
         connection.get("somekey2")
         connection.delete("somekey1", "somekey2")
 
-    (event,) = events
-    spans = event["spans"]
-    assert spans[0]["op"] == "db.redis"
-    assert spans[0]["description"] == "SET 'somekey1' [Filtered]"
-    assert spans[1]["description"] == "SET 'somekey2' [Filtered]"
-    assert spans[2]["description"] == "GET 'somekey2'"
-    assert spans[3]["description"] == "DEL 'somekey1' [Filtered]"
+    sentry_sdk.flush()
+
+    assert len(items) == 5
+    set1, set2, get, delete, parent = [item.payload for item in items]
+
+    assert parent["name"] == "custom parent"
+    assert set1["name"] == "SET 'somekey1' [Filtered]"
+    assert set1["attributes"][SPANDATA.DB_QUERY_TEXT] == "SET 'somekey1' [Filtered]"
+    assert set1["attributes"]["sentry.op"] == OP.DB_QUERY
+    assert set2["name"] == "SET 'somekey2' [Filtered]"
+    assert set2["attributes"][SPANDATA.DB_QUERY_TEXT] == "SET 'somekey2' [Filtered]"
+    assert get["name"] == "GET 'somekey2'"
+    assert delete["name"] == "DEL 'somekey1' [Filtered]"
 
 
-def test_pii_data_sent(sentry_init, capture_events):
+@pytest.mark.parametrize(
+    "data_collection, expected_description",
+    [
+        ({"database_query_data": False}, "SET 'somekey1' [Filtered]"),
+        ({"database_query_data": True}, "SET 'somekey1' 'my secret string1'"),
+        ({}, "SET 'somekey1' 'my secret string1'"),
+    ],
+    ids=[
+        "database_query_data_disabled",
+        "database_query_data_enabled",
+        "database_query_data_not_provided_uses_defaults",
+    ],
+)
+def test_data_collection_database_query_data(
+    sentry_init,
+    capture_items,
+    data_collection,
+    expected_description,
+):
     sentry_init(
         integrations=[RedisIntegration()],
         traces_sample_rate=1.0,
-        send_default_pii=True,
+        data_collection=data_collection,
     )
-    events = capture_events()
 
-    connection = FakeStrictRedis()
-    with start_transaction():
+    connection = FakeRedis()
+
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name="custom parent"):
         connection.set("somekey1", "my secret string1")
-        connection.set("somekey2", "my secret string2")
-        connection.get("somekey2")
-        connection.delete("somekey1", "somekey2")
 
-    (event,) = events
-    spans = event["spans"]
-    assert spans[0]["op"] == "db.redis"
-    assert spans[0]["description"] == "SET 'somekey1' 'my secret string1'"
-    assert spans[1]["description"] == "SET 'somekey2' 'my secret string2'"
-    assert spans[2]["description"] == "GET 'somekey2'"
-    assert spans[3]["description"] == "DEL 'somekey1' 'somekey2'"
+    sentry_sdk.flush()
+
+    assert len(items) == 2
+    set_span, parent = [item.payload for item in items]
+
+    assert parent["name"] == "custom parent"
+    assert set_span["name"] == expected_description
+    assert set_span["attributes"][SPANDATA.DB_QUERY_TEXT] == expected_description
+    assert set_span["attributes"]["sentry.op"] == OP.DB_QUERY
 
 
-def test_no_data_truncation_by_default(sentry_init, capture_events):
+def test_no_data_truncation_by_default(sentry_init, capture_items):
     sentry_init(
         integrations=[RedisIntegration()],
         traces_sample_rate=1.0,
-        send_default_pii=True,
+        data_collection={"database_query_data": True},
     )
-    events = capture_events()
 
-    connection = FakeStrictRedis()
-    with start_transaction():
-        long_string = "a" * 100000
+    connection = FakeRedis()
+    long_string = "a" * 100000
+    short_string = "b" * 10
+
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name="custom parent"):
         connection.set("somekey1", long_string)
-        short_string = "b" * 10
         connection.set("somekey2", short_string)
 
-    (event,) = events
-    spans = event["spans"]
-    assert spans[0]["op"] == "db.redis"
-    assert spans[0]["description"] == f"SET 'somekey1' '{long_string}'"
-    assert spans[1]["description"] == f"SET 'somekey2' '{short_string}'"
+    sentry_sdk.flush()
 
+    assert len(items) == 3
+    set1, set2, parent = [item.payload for item in items]
 
-def test_data_truncation_custom(sentry_init, capture_events):
-    sentry_init(
-        integrations=[RedisIntegration(max_data_size=30)],
-        traces_sample_rate=1.0,
-        send_default_pii=True,
+    assert parent["name"] == "custom parent"
+    assert set1["name"] == f"SET 'somekey1' '{long_string}'"
+    assert (
+        set1["attributes"][SPANDATA.DB_QUERY_TEXT] == f"SET 'somekey1' '{long_string}'"
     )
-    events = capture_events()
-
-    connection = FakeStrictRedis()
-    with start_transaction():
-        long_string = "a" * 100000
-        connection.set("somekey1", long_string)
-        short_string = "b" * 10
-        connection.set("somekey2", short_string)
-
-    (event,) = events
-    spans = event["spans"]
-    assert spans[0]["op"] == "db.redis"
-    assert spans[0]["description"] == "SET 'somekey1' '%s..." % (
-        long_string[: 30 - len("...") - len("SET 'somekey1' '")],
+    assert set1["attributes"]["sentry.op"] == OP.DB_QUERY
+    assert set2["name"] == f"SET 'somekey2' '{short_string}'"
+    assert (
+        set2["attributes"][SPANDATA.DB_QUERY_TEXT] == f"SET 'somekey2' '{short_string}'"
     )
-    assert spans[1]["description"] == "SET 'somekey2' '%s'" % (short_string,)
 
 
 def test_breadcrumbs(sentry_init, capture_events):
     sentry_init(
-        integrations=[RedisIntegration(max_data_size=30)],
-        send_default_pii=True,
+        integrations=[RedisIntegration()],
+        data_collection={"database_query_data": True},
     )
     events = capture_events()
 
-    connection = FakeStrictRedis()
+    connection = FakeRedis()
 
-    long_string = "a" * 100000
+    long_string = "a" * 30
     connection.set("somekey1", long_string)
     short_string = "b" * 10
     connection.set("somekey2", short_string)
@@ -220,7 +174,7 @@ def test_breadcrumbs(sentry_init, capture_events):
     crumbs = event["breadcrumbs"]["values"]
 
     assert crumbs[0] == {
-        "message": "SET 'somekey1' 'aaaaaaaaaaa...",
+        "message": "SET 'somekey1' '" + 30 * "a" + "'",
         "type": "redis",
         "category": "redis",
         "data": {
@@ -245,63 +199,78 @@ def test_breadcrumbs(sentry_init, capture_events):
     }
 
 
-def test_db_connection_attributes_client(sentry_init, capture_events):
+def test_db_connection_attributes_client(sentry_init, capture_items):
     sentry_init(
         traces_sample_rate=1.0,
         integrations=[RedisIntegration()],
     )
-    events = capture_events()
 
-    with start_transaction():
-        connection = FakeStrictRedis(connection_pool=MOCK_CONNECTION_POOL)
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name="custom parent"):
+        connection = FakeRedis(connection_pool=MOCK_CONNECTION_POOL)
         connection.get("foobar")
 
-    (event,) = events
-    (span,) = event["spans"]
+    sentry_sdk.flush()
 
-    assert span["op"] == "db.redis"
-    assert span["description"] == "GET 'foobar'"
-    assert span["data"][SPANDATA.DB_SYSTEM] == "redis"
-    assert span["data"][SPANDATA.DB_NAME] == "1"
-    assert span["data"][SPANDATA.SERVER_ADDRESS] == "localhost"
-    assert span["data"][SPANDATA.SERVER_PORT] == 63791
+    assert len(items) == 2
+    redis_span, parent_span = items[0].payload, items[1].payload
+
+    assert parent_span["name"] == "custom parent"
+    assert redis_span["name"] == "GET 'foobar'"
+    attrs = redis_span["attributes"]
+    assert attrs["sentry.op"] == OP.DB_QUERY
+    assert attrs[SPANDATA.DB_QUERY_TEXT] == "GET 'foobar'"
+    assert attrs[SPANDATA.DB_SYSTEM_NAME] == "redis"
+    assert attrs[SPANDATA.DB_DRIVER_NAME] == "redis-py"
+    assert attrs[SPANDATA.DB_NAMESPACE] == "1"
+    assert attrs[SPANDATA.SERVER_ADDRESS] == "localhost"
+    assert attrs[SPANDATA.SERVER_PORT] == 63791
 
 
-def test_db_connection_attributes_pipeline(sentry_init, capture_events):
+def test_db_connection_attributes_pipeline(sentry_init, capture_items):
     sentry_init(
         traces_sample_rate=1.0,
         integrations=[RedisIntegration()],
     )
-    events = capture_events()
 
-    with start_transaction():
-        connection = FakeStrictRedis(connection_pool=MOCK_CONNECTION_POOL)
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name="custom parent"):
+        connection = FakeRedis(connection_pool=MOCK_CONNECTION_POOL)
         pipeline = connection.pipeline(transaction=False)
         pipeline.get("foo")
         pipeline.set("bar", 1)
         pipeline.set("baz", 2)
         pipeline.execute()
 
-    (event,) = events
-    (span,) = event["spans"]
+    sentry_sdk.flush()
 
-    assert span["op"] == "db.redis"
-    assert span["description"] == "redis.pipeline.execute"
-    assert span["data"][SPANDATA.DB_SYSTEM] == "redis"
-    assert span["data"][SPANDATA.DB_NAME] == "1"
-    assert span["data"][SPANDATA.SERVER_ADDRESS] == "localhost"
-    assert span["data"][SPANDATA.SERVER_PORT] == 63791
+    assert len(items) == 2
+    pipeline_span, parent_span = items[0].payload, items[1].payload
+
+    assert parent_span["name"] == "custom parent"
+    assert pipeline_span["name"] == "redis.pipeline.execute"
+    attrs = pipeline_span["attributes"]
+    assert attrs["sentry.op"] == OP.DB_QUERY
+    assert attrs[SPANDATA.DB_SYSTEM_NAME] == "redis"
+    assert attrs[SPANDATA.DB_DRIVER_NAME] == "redis-py"
+    assert attrs[SPANDATA.DB_NAMESPACE] == "1"
+    assert attrs[SPANDATA.SERVER_ADDRESS] == "localhost"
+    assert attrs[SPANDATA.SERVER_PORT] == 63791
 
 
-def test_span_origin(sentry_init, capture_events):
+def test_span_origin(sentry_init, capture_items):
     sentry_init(
         integrations=[RedisIntegration()],
         traces_sample_rate=1.0,
     )
-    events = capture_events()
 
-    connection = FakeStrictRedis()
-    with start_transaction(name="custom_transaction"):
+    connection = FakeRedis()
+
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name="custom parent"):
         # default case
         connection.set("somekey", "somevalue")
 
@@ -311,9 +280,13 @@ def test_span_origin(sentry_init, capture_events):
         pipeline.set("anotherkey", 1)
         pipeline.execute()
 
-    (event,) = events
+    sentry_sdk.flush()
 
-    assert event["contexts"]["trace"]["origin"] == "manual"
+    assert len(items) == 3
+    set_span, pipeline_span, parent_span = [item.payload for item in items]
 
-    for span in event["spans"]:
-        assert span["origin"] == "auto.db.redis"
+    assert parent_span["name"] == "custom parent"
+    assert parent_span["attributes"]["sentry.origin"] == "manual"
+    assert set_span["attributes"]["sentry.origin"] == "auto.db.redis"
+    assert set_span["attributes"][SPANDATA.DB_QUERY_TEXT] == "SET 'somekey' 'somevalue'"
+    assert pipeline_span["attributes"]["sentry.origin"] == "auto.db.redis"

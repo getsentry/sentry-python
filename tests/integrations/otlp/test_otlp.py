@@ -1,25 +1,30 @@
 import pytest
 import responses
-
 from opentelemetry import trace
+from opentelemetry.context import attach, detach
+from opentelemetry.exporter.otlp.proto.http import __version__
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.propagate import get_global_textmap, set_global_textmap
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.trace import (
-    get_tracer_provider,
-    set_tracer_provider,
     ProxyTracerProvider,
     format_span_id,
     format_trace_id,
     get_current_span,
+    get_tracer_provider,
+    set_tracer_provider,
 )
-from opentelemetry.context import attach, detach
-from opentelemetry.propagate import get_global_textmap, set_global_textmap
 from opentelemetry.util._once import Once
-from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import BatchSpanProcessor
-from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 
-from sentry_sdk.integrations.otlp import OTLPIntegration, SentryOTLPPropagator
+from sentry_sdk.integrations.otlp import (
+    OTLPIntegration,
+    SentryOTLPPropagator,
+)
 from sentry_sdk.scope import get_external_propagation_context
+from sentry_sdk.utils import parse_version
 
+OTLP_EXPORTER_VERSION = parse_version(__version__)
 
 original_propagator = get_global_textmap()
 
@@ -30,6 +35,11 @@ def mock_otlp_ingest():
     responses.add(
         responses.POST,
         url="https://bla.ingest.sentry.io/api/12312012/integration/otlp/v1/traces/",
+        status=200,
+    )
+    responses.add(
+        responses.POST,
+        url="https://my-collector.example.com/v1/traces",
         status=200,
     )
 
@@ -75,6 +85,15 @@ def test_sets_new_tracer_provider_with_otlp_exporter(sentry_init):
         exporter._endpoint
         == "https://bla.ingest.sentry.io/api/12312012/integration/otlp/v1/traces/"
     )
+
+    if OTLP_EXPORTER_VERSION is not None and OTLP_EXPORTER_VERSION >= (1, 45):
+        assert "x-sentry-auth" in exporter._client._headers
+        assert (
+            "Sentry sentry_key=mysecret, sentry_version=7, sentry_client=sentry.python/"
+            in exporter._client._headers["x-sentry-auth"]
+        )
+        return
+
     assert "X-Sentry-Auth" in exporter._headers
     assert (
         "Sentry sentry_key=mysecret, sentry_version=7, sentry_client=sentry.python/"
@@ -104,6 +123,14 @@ def test_uses_existing_tracer_provider_with_otlp_exporter(sentry_init):
         exporter._endpoint
         == "https://bla.ingest.sentry.io/api/12312012/integration/otlp/v1/traces/"
     )
+    if OTLP_EXPORTER_VERSION is not None and OTLP_EXPORTER_VERSION >= (1, 45):
+        assert "x-sentry-auth" in exporter._client._headers
+        assert (
+            "Sentry sentry_key=mysecret, sentry_version=7, sentry_client=sentry.python/"
+            in exporter._client._headers["x-sentry-auth"]
+        )
+        return
+
     assert "X-Sentry-Auth" in exporter._headers
     assert (
         "Sentry sentry_key=mysecret, sentry_version=7, sentry_client=sentry.python/"
@@ -124,26 +151,22 @@ def test_does_not_setup_exporter_when_disabled(sentry_init):
     assert tracer_provider is existing_tracer_provider
 
 
-def test_sets_propagator(sentry_init):
+def test_does_not_set_propagator_by_default(sentry_init):
     sentry_init(
         dsn="https://mysecret@bla.ingest.sentry.io/12312012",
         integrations=[OTLPIntegration()],
     )
 
-    propagator = get_global_textmap()
-    assert isinstance(get_global_textmap(), SentryOTLPPropagator)
-    assert propagator is not original_propagator
+    assert get_global_textmap() is original_propagator
 
 
-def test_does_not_set_propagator_if_disabled(sentry_init):
+def test_sets_propagator_if_enabled(sentry_init):
     sentry_init(
         dsn="https://mysecret@bla.ingest.sentry.io/12312012",
-        integrations=[OTLPIntegration(setup_propagator=False)],
+        integrations=[OTLPIntegration(setup_propagator=True)],
     )
 
-    propagator = get_global_textmap()
-    assert not isinstance(propagator, SentryOTLPPropagator)
-    assert propagator is original_propagator
+    assert isinstance(get_global_textmap(), SentryOTLPPropagator)
 
 
 def test_otel_propagation_context(sentry_init):
@@ -167,7 +190,7 @@ def test_otel_propagation_context(sentry_init):
 def test_propagator_inject_head_of_trace(sentry_init):
     sentry_init(
         dsn="https://mysecret@bla.ingest.sentry.io/12312012",
-        integrations=[OTLPIntegration()],
+        integrations=[OTLPIntegration(setup_propagator=True)],
     )
 
     tracer = trace.get_tracer(__name__)
@@ -191,7 +214,7 @@ def test_propagator_inject_head_of_trace(sentry_init):
 def test_propagator_inject_continue_trace(sentry_init):
     sentry_init(
         dsn="https://mysecret@bla.ingest.sentry.io/12312012",
-        integrations=[OTLPIntegration()],
+        integrations=[OTLPIntegration(setup_propagator=True)],
     )
 
     tracer = trace.get_tracer(__name__)
@@ -231,6 +254,80 @@ def test_propagator_inject_continue_trace(sentry_init):
         assert carrier["baggage"] == incoming_headers["baggage"]
 
     detach(token)
+
+
+def test_collector_url_sets_endpoint(sentry_init):
+    sentry_init(
+        dsn="https://mysecret@bla.ingest.sentry.io/12312012",
+        integrations=[
+            OTLPIntegration(collector_url="https://my-collector.example.com/v1/traces")
+        ],
+    )
+
+    tracer_provider = get_tracer_provider()
+    assert isinstance(tracer_provider, TracerProvider)
+
+    (span_processor,) = tracer_provider._active_span_processor._span_processors
+    assert isinstance(span_processor, BatchSpanProcessor)
+
+    exporter = span_processor.span_exporter
+    assert isinstance(exporter, OTLPSpanExporter)
+    assert exporter._endpoint == "https://my-collector.example.com/v1/traces"
+
+    if OTLP_EXPORTER_VERSION is not None and OTLP_EXPORTER_VERSION >= (1, 45):
+        assert (
+            exporter._client._headers is None
+            or "x-sentry-auth" not in exporter._client._headers
+        )
+        return
+
+    assert exporter._headers is None or "X-Sentry-Auth" not in exporter._headers
+
+
+def test_collector_url_takes_precedence_over_dsn(sentry_init):
+    sentry_init(
+        dsn="https://mysecret@bla.ingest.sentry.io/12312012",
+        integrations=[
+            OTLPIntegration(collector_url="https://my-collector.example.com/v1/traces")
+        ],
+    )
+
+    tracer_provider = get_tracer_provider()
+    assert isinstance(tracer_provider, TracerProvider)
+
+    (span_processor,) = tracer_provider._active_span_processor._span_processors
+    exporter = span_processor.span_exporter
+    assert isinstance(exporter, OTLPSpanExporter)
+    # Should use collector_url, NOT the DSN-derived endpoint
+    assert exporter._endpoint == "https://my-collector.example.com/v1/traces"
+    assert (
+        exporter._endpoint
+        != "https://bla.ingest.sentry.io/api/12312012/integration/otlp/v1/traces/"
+    )
+
+
+def test_collector_url_none_falls_back_to_dsn(sentry_init):
+    sentry_init(
+        dsn="https://mysecret@bla.ingest.sentry.io/12312012",
+        integrations=[OTLPIntegration(collector_url=None)],
+    )
+
+    tracer_provider = get_tracer_provider()
+    assert isinstance(tracer_provider, TracerProvider)
+
+    (span_processor,) = tracer_provider._active_span_processor._span_processors
+    exporter = span_processor.span_exporter
+    assert isinstance(exporter, OTLPSpanExporter)
+    assert (
+        exporter._endpoint
+        == "https://bla.ingest.sentry.io/api/12312012/integration/otlp/v1/traces/"
+    )
+
+    if OTLP_EXPORTER_VERSION is not None and OTLP_EXPORTER_VERSION >= (1, 45):
+        assert "x-sentry-auth" in exporter._client._headers
+        return
+
+    assert "X-Sentry-Auth" in exporter._headers
 
 
 def test_capture_exceptions_enabled(sentry_init, capture_events):

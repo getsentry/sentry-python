@@ -1,21 +1,22 @@
-from typing import TYPE_CHECKING, Any, List, TypedDict, Optional, Union
+from typing import TYPE_CHECKING, Any, List, Optional, TypedDict
 
+import sentry_sdk
 from sentry_sdk.ai.utils import set_data_normalized
 from sentry_sdk.consts import SPANDATA
-from sentry_sdk.scope import should_send_default_pii
+from sentry_sdk.traces import Span
 from sentry_sdk.utils import (
     safe_serialize,
 )
+
 from .utils import (
-    extract_tool_calls,
-    extract_finish_reasons,
-    extract_contents_text,
-    extract_usage_data,
     UsageData,
+    extract_contents_text,
+    extract_finish_reasons,
+    extract_tool_calls,
+    extract_usage_data,
 )
 
 if TYPE_CHECKING:
-    from sentry_sdk.tracing import Span
     from google.genai.types import GenerateContentResponse
 
 
@@ -95,18 +96,12 @@ def accumulate_streaming_response(
 
 
 def set_span_data_for_streaming_response(
-    span: "Span", integration: "Any", accumulated_response: "AccumulatedResponse"
+    span: "Span",
+    integration: "Any",
+    accumulated_response: "AccumulatedResponse",
 ) -> None:
     """Set span data for accumulated streaming response."""
-    if (
-        should_send_default_pii()
-        and integration.include_prompts
-        and accumulated_response.get("text")
-    ):
-        span.set_data(
-            SPANDATA.GEN_AI_RESPONSE_TEXT,
-            safe_serialize([accumulated_response["text"]]),
-        )
+    client = sentry_sdk.get_client()
 
     if accumulated_response.get("finish_reasons"):
         set_data_normalized(
@@ -115,46 +110,57 @@ def set_span_data_for_streaming_response(
             accumulated_response["finish_reasons"],
         )
 
-    if accumulated_response.get("tool_calls"):
-        span.set_data(
-            SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS,
-            safe_serialize(accumulated_response["tool_calls"]),
-        )
+    response_id = accumulated_response.get("id")
+    if response_id is not None:
+        span.set_attribute(SPANDATA.GEN_AI_RESPONSE_ID, response_id)
 
-    if accumulated_response.get("id"):
-        span.set_data(SPANDATA.GEN_AI_RESPONSE_ID, accumulated_response["id"])
-    if accumulated_response.get("model"):
-        span.set_data(SPANDATA.GEN_AI_RESPONSE_MODEL, accumulated_response["model"])
+    response_model = accumulated_response.get("model")
+    if response_model is not None:
+        span.set_attribute(SPANDATA.GEN_AI_RESPONSE_MODEL, response_model)
 
     if accumulated_response["usage_metadata"] is None:
         return
 
     if accumulated_response["usage_metadata"]["input_tokens"]:
-        span.set_data(
+        span.set_attribute(
             SPANDATA.GEN_AI_USAGE_INPUT_TOKENS,
             accumulated_response["usage_metadata"]["input_tokens"],
         )
 
     if accumulated_response["usage_metadata"]["input_tokens_cached"]:
-        span.set_data(
-            SPANDATA.GEN_AI_USAGE_INPUT_TOKENS_CACHED,
+        span.set_attribute(
+            SPANDATA.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS,
             accumulated_response["usage_metadata"]["input_tokens_cached"],
         )
 
     if accumulated_response["usage_metadata"]["output_tokens"]:
-        span.set_data(
+        span.set_attribute(
             SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS,
             accumulated_response["usage_metadata"]["output_tokens"],
         )
 
     if accumulated_response["usage_metadata"]["output_tokens_reasoning"]:
-        span.set_data(
-            SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS_REASONING,
+        span.set_attribute(
+            SPANDATA.GEN_AI_USAGE_REASONING_OUTPUT_TOKENS,
             accumulated_response["usage_metadata"]["output_tokens_reasoning"],
         )
 
     if accumulated_response["usage_metadata"]["total_tokens"]:
-        span.set_data(
+        span.set_attribute(
             SPANDATA.GEN_AI_USAGE_TOTAL_TOKENS,
             accumulated_response["usage_metadata"]["total_tokens"],
         )
+
+    if accumulated_response.get("tool_calls"):
+        if client.options["data_collection"]["gen_ai"]["outputs"]:
+            span.set_attribute(
+                SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS,
+                safe_serialize(accumulated_response["tool_calls"]),
+            )
+
+    if accumulated_response.get("text"):
+        if client.options["data_collection"]["gen_ai"]["outputs"]:
+            span.set_attribute(
+                SPANDATA.GEN_AI_RESPONSE_TEXT,
+                safe_serialize([accumulated_response["text"]]),
+            )

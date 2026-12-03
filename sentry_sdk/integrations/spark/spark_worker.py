@@ -1,22 +1,20 @@
 import sys
+from typing import TYPE_CHECKING
 
 import sentry_sdk
 from sentry_sdk.integrations import Integration
 from sentry_sdk.utils import (
     capture_internal_exceptions,
+    event_hint_with_exc_info,
     exc_info_from_error,
     single_exception_from_error_tuple,
     walk_exception_chain,
-    event_hint_with_exc_info,
 )
 
-from typing import TYPE_CHECKING
-
 if TYPE_CHECKING:
-    from typing import Any
-    from typing import Optional
+    from typing import Any, Optional
 
-    from sentry_sdk._types import ExcInfo, Event, Hint
+    from sentry_sdk._types import Event, ExcInfo, Hint
 
 
 class SparkWorkerIntegration(Integration):
@@ -24,7 +22,7 @@ class SparkWorkerIntegration(Integration):
 
     @staticmethod
     def setup_once() -> None:
-        import pyspark.daemon as original_daemon
+        import pyspark.daemon as original_daemon  # noqa: PLC0415
 
         original_daemon.worker_main = _sentry_worker_main
 
@@ -59,7 +57,7 @@ def _capture_exception(exc_info: "ExcInfo") -> None:
 
 
 def _tag_task_context() -> None:
-    from pyspark.taskcontext import TaskContext
+    from pyspark.taskcontext import TaskContext  # noqa: PLC0415
 
     scope = sentry_sdk.get_isolation_scope()
 
@@ -100,7 +98,7 @@ def _tag_task_context() -> None:
 
 
 def _sentry_worker_main(*args: "Optional[Any]", **kwargs: "Optional[Any]") -> None:
-    import pyspark.worker as original_worker
+    import pyspark.worker as original_worker  # noqa: PLC0415
 
     try:
         original_worker.main(*args, **kwargs)

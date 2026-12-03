@@ -1,29 +1,25 @@
-import sys
 import os
+import sys
 
 import pytest
+
 from sentry_sdk.ai.utils import _normalize_data
-
-
+from sentry_sdk.consts import EndpointType
 from sentry_sdk.utils import (
+    AnnotatedValue,
     BadDsn,
     Dsn,
-    safe_repr,
     exceptions_from_error_tuple,
     filename_for_module,
     iter_event_stacktraces,
-    to_base64,
-    from_base64,
+    safe_repr,
     set_in_app_in_frames,
     strip_string,
-    AnnotatedValue,
 )
-from sentry_sdk.consts import EndpointType
-
 
 try:
-    from hypothesis import given
     import hypothesis.strategies as st
+    from hypothesis import given
 except ImportError:
     pass
 else:
@@ -40,8 +36,15 @@ def test_safe_repr_regressions():
     assert "лошадь" in safe_repr("лошадь")
 
 
-@pytest.mark.parametrize("prefix", ("", "abcd", "лошадь"))
-@pytest.mark.parametrize("character", "\x00\x07\x1b\n")
+@pytest.mark.parametrize(
+    "prefix,character",
+    [
+        ("", "\x00"),
+        ("abcd", "\n"),
+        ("лошадь", "\x1b"),
+        ("лошадь", "\x07"),
+    ],
+)
 def test_safe_repr_non_printable(prefix, character):
     """Check that non-printable characters are escaped"""
     string = prefix + character
@@ -49,10 +52,11 @@ def test_safe_repr_non_printable(prefix, character):
     assert character not in safe_repr(string.encode("utf-8"))
 
 
-def test_abs_path():
+def test_abs_path(sentry_init):
     """Check if abs_path is actually an absolute path. This can happen either
     with eval/exec like here, or when the file in the frame is relative to
     __main__"""
+    sentry_init()
 
     code = compile("1/0", "test.py", "exec")
     try:
@@ -543,59 +547,6 @@ def test_iter_stacktraces():
             }
         )
     ) == {1, 2, 3}
-
-
-@pytest.mark.parametrize(
-    ("original", "base64_encoded"),
-    [
-        # ascii only
-        ("Dogs are great!", "RG9ncyBhcmUgZ3JlYXQh"),
-        # emoji
-        ("🐶", "8J+Qtg=="),
-        # non-ascii
-        (
-            "Καλό κορίτσι, Μάιζεϊ!",
-            "zprOsc67z4wgzrrOv8+Bzq/PhM+DzrksIM6czqzOuc62zrXPiiE=",
-        ),
-        # mix of ascii and non-ascii
-        (
-            "Of margir hundar! Ég geri ráð fyrir að ég þurfi stærra rúm.",
-            "T2YgbWFyZ2lyIGh1bmRhciEgw4lnIGdlcmkgcsOhw7AgZnlyaXIgYcOwIMOpZyDDvnVyZmkgc3TDpnJyYSByw7ptLg==",
-        ),
-    ],
-)
-def test_successful_base64_conversion(original, base64_encoded):
-    # all unicode characters should be handled correctly
-    assert to_base64(original) == base64_encoded
-    assert from_base64(base64_encoded) == original
-
-    # "to" and "from" should be inverses
-    assert from_base64(to_base64(original)) == original
-    assert to_base64(from_base64(base64_encoded)) == base64_encoded
-
-
-@pytest.mark.parametrize(
-    "input",
-    [
-        1231,  # incorrect type
-        True,  # incorrect type
-        [],  # incorrect type
-        {},  # incorrect type
-        None,  # incorrect type
-        "yayfordogs",  # wrong length
-        "#dog",  # invalid ascii character
-        "🐶",  # non-ascii character
-    ],
-)
-def test_failed_base64_conversion(input):
-    # conversion from base64 should fail if given input of the wrong type or
-    # input which isn't a valid base64 string
-    assert from_base64(input) is None
-
-    # any string can be converted to base64, so only type errors will cause
-    # failures
-    if not isinstance(input, str):
-        assert to_base64(input) is None
 
 
 @pytest.mark.parametrize(

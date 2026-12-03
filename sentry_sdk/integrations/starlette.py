@@ -1,144 +1,130 @@
-import asyncio
 import functools
-import warnings
+import json
+import sys
 from collections.abc import Set
+from contextlib import nullcontext
 from copy import deepcopy
 from json import JSONDecodeError
+from typing import TYPE_CHECKING
 
 import sentry_sdk
-from sentry_sdk.consts import OP
+from sentry_sdk._types import OVER_SIZE_LIMIT_SUBSTITUTE
+from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.data_collection import _apply_key_value_collection_filtering
 from sentry_sdk.integrations import (
+    _DEFAULT_FAILED_REQUEST_STATUS_CODES,
     DidNotEnable,
     Integration,
-    _DEFAULT_FAILED_REQUEST_STATUS_CODES,
+    _check_minimum_version,
 )
+from sentry_sdk.integrations._asgi_common import _RootPathInPath
 from sentry_sdk.integrations._wsgi_common import (
     DEFAULT_HTTP_METHODS_TO_CAPTURE,
-    HttpCodeRangeContainer,
     _is_json_content_type,
     request_body_within_bounds,
 )
 from sentry_sdk.integrations.asgi import SentryAsgiMiddleware
-from sentry_sdk.scope import should_send_default_pii
-from sentry_sdk.tracing import (
-    SOURCE_FOR_STYLE,
-    TransactionSource,
-)
+from sentry_sdk.traces import SegmentNameSource, Span
 from sentry_sdk.utils import (
     AnnotatedValue,
     capture_internal_exceptions,
     ensure_integration_enabled,
     event_from_exception,
     parse_version,
-    transaction_from_function,
 )
 
-from typing import TYPE_CHECKING
-
 if TYPE_CHECKING:
-    from typing import Any, Awaitable, Callable, Container, Dict, Optional, Tuple, Union
+    from typing import (
+        Any,
+        Awaitable,
+        Callable,
+        Container,
+        Dict,
+        Optional,
+        Tuple,
+    )
 
-    from sentry_sdk._types import Event, HttpStatusCodeRange
-
+    from sentry_sdk._types import Event
 try:
-    import starlette  # type: ignore
+    import starlette
     from starlette import __version__ as STARLETTE_VERSION
-    from starlette.applications import Starlette  # type: ignore
-    from starlette.datastructures import UploadFile  # type: ignore
-    from starlette.middleware import Middleware  # type: ignore
-    from starlette.middleware.authentication import (  # type: ignore
+    from starlette.applications import Starlette
+    from starlette.datastructures import (
+        UploadFile,
+    )
+    from starlette.middleware import Middleware
+    from starlette.middleware.authentication import (
         AuthenticationMiddleware,
     )
-    from starlette.requests import Request  # type: ignore
-    from starlette.routing import Match  # type: ignore
-    from starlette.types import ASGIApp, Receive, Scope as StarletteScope, Send  # type: ignore
+    from starlette.middleware.exceptions import ExceptionMiddleware
+    from starlette.requests import Request
+    from starlette.routing import Match
+    from starlette.types import ASGIApp, Receive, Send
+    from starlette.types import Scope as StarletteScope
 except ImportError:
-    raise DidNotEnable("Starlette is not installed")
-
-try:
-    # Starlette 0.20
-    from starlette.middleware.exceptions import ExceptionMiddleware  # type: ignore
-except ImportError:
-    # Startlette 0.19.1
-    from starlette.exceptions import ExceptionMiddleware  # type: ignore
+    raise DidNotEnable("Starlette is not installed or incompatible")
 
 try:
     # Optional dependency of Starlette to parse form data.
     try:
         # python-multipart 0.0.13 and later
-        import python_multipart as multipart  # type: ignore
+        import python_multipart as multipart
     except ImportError:
         # python-multipart 0.0.12 and earlier
         import multipart  # type: ignore
 except ImportError:
-    multipart = None
+    multipart = None  # type: ignore[assignment]
+
+
+# Vendored: https://github.com/Kludex/starlette/blob/0a29b5ccdcbd1285c75c4fdb5d62ae1d244a21b0/starlette/_utils.py#L11-L17
+if sys.version_info >= (3, 13):  # pragma: no cover
+    from inspect import iscoroutinefunction
+else:
+    from asyncio import iscoroutinefunction
 
 
 _DEFAULT_TRANSACTION_NAME = "generic Starlette request"
-
-TRANSACTION_STYLE_VALUES = ("endpoint", "url")
 
 
 class StarletteIntegration(Integration):
     identifier = "starlette"
     origin = f"auto.http.{identifier}"
 
-    transaction_style = ""
-
     def __init__(
         self,
-        transaction_style: str = "url",
-        failed_request_status_codes: "Union[Set[int], list[HttpStatusCodeRange], None]" = _DEFAULT_FAILED_REQUEST_STATUS_CODES,
+        failed_request_status_codes: "Set[int]" = _DEFAULT_FAILED_REQUEST_STATUS_CODES,
         middleware_spans: bool = False,
         http_methods_to_capture: "tuple[str, ...]" = DEFAULT_HTTP_METHODS_TO_CAPTURE,
     ):
-        if transaction_style not in TRANSACTION_STYLE_VALUES:
-            raise ValueError(
-                "Invalid value for transaction_style: %s (must be in %s)"
-                % (transaction_style, TRANSACTION_STYLE_VALUES)
-            )
-        self.transaction_style = transaction_style
         self.middleware_spans = middleware_spans
         self.http_methods_to_capture = tuple(map(str.upper, http_methods_to_capture))
 
-        if isinstance(failed_request_status_codes, Set):
-            self.failed_request_status_codes: "Container[int]" = (
-                failed_request_status_codes
-            )
-        else:
-            warnings.warn(
-                "Passing a list or None for failed_request_status_codes is deprecated. "
-                "Please pass a set of int instead.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-
-            if failed_request_status_codes is None:
-                self.failed_request_status_codes = _DEFAULT_FAILED_REQUEST_STATUS_CODES
-            else:
-                self.failed_request_status_codes = HttpCodeRangeContainer(
-                    failed_request_status_codes
-                )
+        self.failed_request_status_codes: "Container[int]" = failed_request_status_codes
 
     @staticmethod
     def setup_once() -> None:
         version = parse_version(STARLETTE_VERSION)
-
+        _check_minimum_version(StarletteIntegration, version)
         if version is None:
-            raise DidNotEnable(
-                "Unparsable Starlette version: {}".format(STARLETTE_VERSION)
-            )
+            return
 
         patch_middlewares()
-        patch_asgi_app()
+        # Starlette tolerates both starting with:
+        # https://github.com/Kludex/starlette/commit/e8f0dcd54e4ceec47e02c45f5275374e292339ad.
+        root_path_in_path = (
+            _RootPathInPath.EITHER if version >= (0, 33) else _RootPathInPath.EXCLUDED
+        )
+        patch_asgi_app(root_path_in_path=root_path_in_path)
         patch_request_response()
 
         if version >= (0, 24):
             patch_templates()
 
 
-def _enable_span_for_middleware(middleware_class: "Any") -> type:
-    old_call = middleware_class.__call__
+def _enable_span_for_middleware(
+    middleware_class: "Any",
+) -> "Any":
+    old_call: "Callable[..., Awaitable[Any]]" = middleware_class.__call__
 
     async def _create_span_call(
         app: "Any",
@@ -147,17 +133,26 @@ def _enable_span_for_middleware(middleware_class: "Any") -> type:
         send: "Callable[[Dict[str, Any]], Awaitable[None]]",
         **kwargs: "Any",
     ) -> None:
-        integration = sentry_sdk.get_client().get_integration(StarletteIntegration)
+        client = sentry_sdk.get_client()
+        integration = client.get_integration(StarletteIntegration)
         if integration is None:
             return await old_call(app, scope, receive, send, **kwargs)
 
-        # Update transaction name with middleware name
-        name, source = _get_transaction_from_middleware(app, scope, integration)
+        route_path, name_source = _http_route_and_source_from_router(scope)
 
-        if name is not None:
+        server_span = sentry_sdk.get_current_scope()._server_segment_span
+        if (
+            server_span is not None
+            and route_path is not None
+            and name_source == SegmentNameSource.ROUTE
+        ):
+            server_span.set_attribute(SPANDATA.HTTP_ROUTE, route_path)
+
+        # Update transaction name with middleware name
+        if route_path is not None:
             sentry_sdk.get_current_scope().set_transaction_name(
-                name,
-                source=source,
+                route_path,
+                source=name_source,
             )
 
         if not integration.middleware_spans:
@@ -165,21 +160,26 @@ def _enable_span_for_middleware(middleware_class: "Any") -> type:
 
         middleware_name = app.__class__.__name__
 
-        with sentry_sdk.start_span(
-            op=OP.MIDDLEWARE_STARLETTE,
-            name=middleware_name,
-            origin=StarletteIntegration.origin,
-        ) as middleware_span:
-            middleware_span.set_tag("starlette.middleware_name", middleware_name)
+        def _start_middleware_span(op: str, name: str) -> "Any":
+            if sentry_sdk.get_current_span() is None:
+                return nullcontext()
 
+            return sentry_sdk.start_span(
+                name=name,
+                attributes={
+                    "sentry.op": op,
+                    "sentry.origin": StarletteIntegration.origin,
+                    "middleware.name": middleware_name,
+                },
+            )
+
+        with _start_middleware_span(op=OP.MIDDLEWARE, name=middleware_name):
             # Creating spans for the "receive" callback
             async def _sentry_receive(*args: "Any", **kwargs: "Any") -> "Any":
-                with sentry_sdk.start_span(
-                    op=OP.MIDDLEWARE_STARLETTE_RECEIVE,
+                with _start_middleware_span(
+                    op=OP.MIDDLEWARE,
                     name=getattr(receive, "__qualname__", str(receive)),
-                    origin=StarletteIntegration.origin,
-                ) as span:
-                    span.set_tag("starlette.middleware_name", middleware_name)
+                ):
                     return await receive(*args, **kwargs)
 
             receive_name = getattr(receive, "__name__", str(receive))
@@ -188,12 +188,10 @@ def _enable_span_for_middleware(middleware_class: "Any") -> type:
 
             # Creating spans for the "send" callback
             async def _sentry_send(*args: "Any", **kwargs: "Any") -> "Any":
-                with sentry_sdk.start_span(
-                    op=OP.MIDDLEWARE_STARLETTE_SEND,
+                with _start_middleware_span(
+                    op=OP.MIDDLEWARE,
                     name=getattr(send, "__qualname__", str(send)),
-                    origin=StarletteIntegration.origin,
-                ) as span:
-                    span.set_tag("starlette.middleware_name", middleware_name)
+                ):
                     return await send(*args, **kwargs)
 
             send_name = getattr(send, "__name__", str(send))
@@ -218,7 +216,6 @@ def _enable_span_for_middleware(middleware_class: "Any") -> type:
 def _capture_exception(exception: BaseException, handled: "Any" = False) -> None:
     event, hint = event_from_exception(
         exception,
-        client_options=sentry_sdk.get_client().options,
         mechanism={"type": StarletteIntegration.identifier, "handled": handled},
     )
 
@@ -291,8 +288,8 @@ def patch_exception_middleware(middleware_class: "Any") -> None:
             # Also add the user (that was eventually set by be Authentication middle
             # that was called before this middleware). This is done because the authentication
             # middleware sets the user in the scope and then (in the same function)
-            # calls this exception middelware. In case there is no exception (or no handler
-            # for the type of exception occuring) then the exception bubbles up and setting the
+            # calls this exception middleware. In case there is no exception (or no handler
+            # for the type of exception occurring) then the exception bubbles up and setting the
             # user information into the sentry scope is done in auth middleware and the
             # ASGI middleware will then send everything to Sentry and this is fine.
             # But if there is an exception happening that the exception middleware here
@@ -314,7 +311,8 @@ def _add_user_to_sentry_scope(scope: "Dict[str, Any]") -> None:
     if "user" not in scope:
         return
 
-    if not should_send_default_pii():
+    client_options = sentry_sdk.get_client().options
+    if not client_options["data_collection"]["user_info"]:
         return
 
     user_info: "Dict[str, Any]" = {}
@@ -352,8 +350,8 @@ def patch_authentication_middleware(middleware_class: "Any") -> None:
             receive: "Callable[[], Awaitable[Dict[str, Any]]]",
             send: "Callable[[Dict[str, Any]], Awaitable[None]]",
         ) -> None:
-            await old_call(self, scope, receive, send)
             _add_user_to_sentry_scope(scope)
+            await old_call(self, scope, receive, send)
 
         middleware_class.__call__ = _sentry_authenticationmiddleware_call
 
@@ -366,7 +364,6 @@ def patch_middlewares() -> None:
     old_middleware_init = Middleware.__init__
 
     not_yet_patched = "_sentry_middleware_init" not in str(old_middleware_init)
-
     if not_yet_patched:
 
         def _sentry_middleware_init(
@@ -384,10 +381,10 @@ def patch_middlewares() -> None:
             if cls == ExceptionMiddleware:
                 patch_exception_middleware(cls)
 
-        Middleware.__init__ = _sentry_middleware_init
+        Middleware.__init__ = _sentry_middleware_init  # type: ignore[method-assign]
 
 
-def patch_asgi_app() -> None:
+def patch_asgi_app(root_path_in_path: "_RootPathInPath") -> None:
     """
     Instrument Starlette ASGI app using the SentryAsgiMiddleware.
     """
@@ -403,7 +400,6 @@ def patch_asgi_app() -> None:
         middleware = SentryAsgiMiddleware(
             lambda *a, **kw: old_app(self, *a, **kw),
             mechanism_type=StarletteIntegration.identifier,
-            transaction_style=integration.transaction_style,
             span_origin=StarletteIntegration.origin,
             http_methods_to_capture=(
                 integration.http_methods_to_capture
@@ -411,11 +407,12 @@ def patch_asgi_app() -> None:
                 else DEFAULT_HTTP_METHODS_TO_CAPTURE
             ),
             asgi_version=3,
+            root_path_in_path=root_path_in_path,
         )
 
         return await middleware(scope, receive, send)
 
-    Starlette.__call__ = _sentry_patched_asgi_app
+    Starlette.__call__ = _sentry_patched_asgi_app  # type: ignore[method-assign]
 
 
 # This was vendored in from Starlette to support Starlette 0.19.1 because
@@ -424,9 +421,137 @@ def _is_async_callable(obj: "Any") -> bool:
     while isinstance(obj, functools.partial):
         obj = obj.func
 
-    return asyncio.iscoroutinefunction(obj) or (
-        callable(obj) and asyncio.iscoroutinefunction(obj.__call__)
+    return iscoroutinefunction(obj) or (
+        callable(obj) and iscoroutinefunction(obj.__call__)  # type: ignore[operator]
     )
+
+
+def _get_cached_request_body_attribute(
+    client: "sentry_sdk.client.BaseClient", request: "Request"
+) -> "Optional[str]":
+    """
+    Returns a stringified JSON representation of the request body if the request body is cached and within size bounds.
+    """
+    if "content-length" not in request.headers:
+        return None
+
+    try:
+        content_length = int(request.headers["content-length"])
+    except ValueError:
+        return None
+
+    if content_length and not request_body_within_bounds(client, content_length):
+        return OVER_SIZE_LIMIT_SUBSTITUTE
+
+    if hasattr(request, "_json"):
+        return json.dumps(request._json)
+
+    formdata_body = getattr(request, "_form", None)
+    if formdata_body is None:
+        return None
+
+    form_data = {}
+    for key, val in formdata_body.items():
+        is_file = isinstance(val, UploadFile)
+        form_data[key] = val if not is_file else "[Unparsable]"
+
+    return json.dumps(form_data)
+
+
+async def _wrap_async_handler(
+    handler: "Callable[..., Awaitable[Any]]", *args: "Any", **kwargs: "Any"
+) -> "Any":
+    """
+    Wraps an asynchronous handler function to attach request info to errors and the server segment span.
+    The request body cached on the Starlette Request object is attached to streamed spans, but consuming the request body in the event
+    processor can still cause application hangs.
+    """
+    client = sentry_sdk.get_client()
+    integration = client.get_integration(StarletteIntegration)
+    if integration is None:
+        return await handler(*args, **kwargs)
+
+    request = args[0]
+
+    route_path, name_source = _http_route_and_source_from_router(request.scope)
+
+    server_span = sentry_sdk.get_current_scope()._server_segment_span
+    if (
+        server_span is not None
+        and route_path is not None
+        and name_source == SegmentNameSource.ROUTE
+    ):
+        server_span.set_attribute(SPANDATA.HTTP_ROUTE, route_path)
+
+    sentry_sdk.get_current_scope().set_transaction_name(
+        route_path if route_path is not None else _DEFAULT_TRANSACTION_NAME,
+        source=name_source,
+    )
+
+    sentry_scope = sentry_sdk.get_isolation_scope()
+    extractor = StarletteRequestExtractor(request)
+    attach_request_data = (
+        "incoming_request" in client.options["data_collection"]["http_bodies"]
+    )
+
+    def _make_request_event_processor(
+        req: "Any", integration: "Any"
+    ) -> "Callable[[Event, dict[str, Any]], Event]":
+        def event_processor(event: "Event", hint: "Dict[str, Any]") -> "Event":
+            # Add info from request to event
+            request_info = event.get("request", {})
+
+            info = extractor.extract_request_info()
+            if info:
+                if "cookies" in info:
+                    request_info["cookies"] = info["cookies"]
+                if "data" in info and attach_request_data:
+                    request_info["data"] = info["data"]
+            event["request"] = deepcopy(request_info)
+
+            return event
+
+        return event_processor
+
+    sentry_scope._name = StarletteIntegration.identifier
+    sentry_scope.add_event_processor(
+        _make_request_event_processor(request, integration)
+    )
+
+    try:
+        return await handler(*args, **kwargs)
+    finally:
+        current_span = sentry_sdk.get_current_span()
+
+        if type(current_span) is Span:
+            if attach_request_data:
+                request_body = _get_cached_request_body_attribute(
+                    client=client, request=request
+                )
+                if request_body:
+                    current_span._segment.set_attribute(
+                        SPANDATA.HTTP_REQUEST_BODY_DATA,
+                        request_body,
+                    )
+
+
+def _update_active_thread() -> None:
+    span = sentry_sdk.get_current_span()
+    if type(span) is Span:
+        span._segment._update_active_thread()
+
+
+def _wrap_sync_handler(handler: "Callable[..., Any]") -> "Callable[..., Any]":
+    if getattr(handler, "_sentry_patched", False):
+        return handler
+
+    @functools.wraps(handler)
+    def _sentry_sync_handler(*args: "Any", **kwargs: "Any") -> "Any":
+        _update_active_thread()
+        return handler(*args, **kwargs)
+
+    _sentry_sync_handler._sentry_patched = True  # type: ignore[attr-defined]
+    return _sentry_sync_handler
 
 
 def patch_request_response() -> None:
@@ -439,49 +564,7 @@ def patch_request_response() -> None:
         if is_coroutine:
 
             async def _sentry_async_func(*args: "Any", **kwargs: "Any") -> "Any":
-                integration = sentry_sdk.get_client().get_integration(
-                    StarletteIntegration
-                )
-                if integration is None:
-                    return await old_func(*args, **kwargs)
-
-                request = args[0]
-
-                _set_transaction_name_and_source(
-                    sentry_sdk.get_current_scope(),
-                    integration.transaction_style,
-                    request,
-                )
-
-                sentry_scope = sentry_sdk.get_isolation_scope()
-                extractor = StarletteRequestExtractor(request)
-                info = await extractor.extract_request_info()
-
-                def _make_request_event_processor(
-                    req: "Any", integration: "Any"
-                ) -> "Callable[[Event, dict[str, Any]], Event]":
-                    def event_processor(
-                        event: "Event", hint: "Dict[str, Any]"
-                    ) -> "Event":
-                        # Add info from request to event
-                        request_info = event.get("request", {})
-                        if info:
-                            if "cookies" in info:
-                                request_info["cookies"] = info["cookies"]
-                            if "data" in info:
-                                request_info["data"] = info["data"]
-                        event["request"] = deepcopy(request_info)
-
-                        return event
-
-                    return event_processor
-
-                sentry_scope._name = StarletteIntegration.identifier
-                sentry_scope.add_event_processor(
-                    _make_request_event_processor(request, integration)
-                )
-
-                return await old_func(*args, **kwargs)
+                return await _wrap_async_handler(old_func, *args, **kwargs)
 
             func = _sentry_async_func
 
@@ -489,24 +572,33 @@ def patch_request_response() -> None:
 
             @functools.wraps(old_func)
             def _sentry_sync_func(*args: "Any", **kwargs: "Any") -> "Any":
-                integration = sentry_sdk.get_client().get_integration(
-                    StarletteIntegration
-                )
+                client = sentry_sdk.get_client()
+
+                integration = client.get_integration(StarletteIntegration)
                 if integration is None:
                     return old_func(*args, **kwargs)
 
-                current_scope = sentry_sdk.get_current_scope()
-                if current_scope.transaction is not None:
-                    current_scope.transaction.update_active_thread()
+                _update_active_thread()
 
                 sentry_scope = sentry_sdk.get_isolation_scope()
-                if sentry_scope.profile is not None:
-                    sentry_scope.profile.update_active_thread_id()
 
                 request = args[0]
 
-                _set_transaction_name_and_source(
-                    sentry_scope, integration.transaction_style, request
+                route_path, name_source = _http_route_and_source_from_router(
+                    request.scope
+                )
+
+                server_span = sentry_sdk.get_current_scope()._server_segment_span
+                if (
+                    server_span is not None
+                    and route_path is not None
+                    and name_source == SegmentNameSource.ROUTE
+                ):
+                    server_span.set_attribute(SPANDATA.HTTP_ROUTE, route_path)
+
+                sentry_sdk.get_current_scope().set_transaction_name(
+                    route_path if route_path is not None else _DEFAULT_TRANSACTION_NAME,
+                    source=name_source,
                 )
 
                 extractor = StarletteRequestExtractor(request)
@@ -548,11 +640,15 @@ def patch_templates() -> None:
     # (markupsafe is a dependency of Jinja2)
     # In this case we do not need to patch the Jinja2Templates class
     try:
-        from markupsafe import Markup
+        from markupsafe import Markup  # noqa: PLC0415
     except ImportError:
         return  # Nothing to do
 
-    from starlette.templating import Jinja2Templates  # type: ignore
+    # https://github.com/Kludex/starlette/commit/96479daca2e4bd8157f68d914fd162aa94eff73a
+    try:
+        from starlette.templating import Jinja2Templates  # noqa: PLC0415
+    except ImportError:
+        return
 
     old_jinja2templates_init = Jinja2Templates.__init__
 
@@ -580,7 +676,7 @@ def patch_templates() -> None:
 
             return old_jinja2templates_init(self, *args, **kwargs)
 
-        Jinja2Templates.__init__ = _sentry_jinja2templates_init
+        Jinja2Templates.__init__ = _sentry_jinja2templates_init  # type: ignore[method-assign]
 
 
 class StarletteRequestExtractor:
@@ -589,21 +685,19 @@ class StarletteRequestExtractor:
     (like form data or cookies) and adds it to the Sentry event.
     """
 
-    request: "Request" = None
-
     def __init__(self: "StarletteRequestExtractor", request: "Request") -> None:
         self.request = request
 
     def extract_cookies_from_request(
         self: "StarletteRequestExtractor",
     ) -> "Optional[Dict[str, Any]]":
-        cookies: "Optional[Dict[str, Any]]" = None
-        if should_send_default_pii():
-            cookies = self.cookies()
+        client_options = sentry_sdk.get_client().options
+        return _apply_key_value_collection_filtering(
+            items=self.cookies(),
+            behaviour=client_options["data_collection"]["cookies"],
+        )
 
-        return cookies
-
-    async def extract_request_info(
+    def extract_request_info(
         self: "StarletteRequestExtractor",
     ) -> "Optional[Dict[str, Any]]":
         client = sentry_sdk.get_client()
@@ -612,11 +706,15 @@ class StarletteRequestExtractor:
 
         with capture_internal_exceptions():
             # Add cookies
-            if should_send_default_pii():
-                request_info["cookies"] = self.cookies()
+            cookies = _apply_key_value_collection_filtering(
+                items=self.cookies(),
+                behaviour=client.options["data_collection"]["cookies"],
+            )
+            if cookies:
+                request_info["cookies"] = cookies
 
             # If there is no body, just return the cookies
-            content_length = await self.content_length()
+            content_length = self.content_length()
             if not content_length:
                 return request_info
 
@@ -627,32 +725,30 @@ class StarletteRequestExtractor:
                 request_info["data"] = AnnotatedValue.removed_because_over_size_limit()
                 return request_info
 
-            # Add JSON body, if it is a JSON request
-            json = await self.json()
-            if json:
-                request_info["data"] = json
+            if hasattr(self.request, "_json"):
+                request_info["data"] = self.request._json
                 return request_info
 
-            # Add form as key/value pairs, if request has form data
-            form = await self.form()
-            if form:
-                form_data = {}
-                for key, val in form.items():
-                    is_file = isinstance(val, UploadFile)
-                    form_data[key] = (
-                        val
-                        if not is_file
-                        else AnnotatedValue.removed_because_raw_data()
-                    )
-
-                request_info["data"] = form_data
+            formdata_body = getattr(self.request, "_form", None)
+            if formdata_body is None and hasattr(self.request, "_body"):
+                # Raw data, do not add body just an annotation
+                request_info["data"] = AnnotatedValue.removed_because_raw_data()
                 return request_info
 
-            # Raw data, do not add body just an annotation
-            request_info["data"] = AnnotatedValue.removed_because_raw_data()
+            if formdata_body is None:
+                return request_info
+
+            form_data = {}
+            for key, val in formdata_body.items():
+                is_file = isinstance(val, UploadFile)
+                form_data[key] = (
+                    val if not is_file else AnnotatedValue.removed_because_raw_data()
+                )
+
+            request_info["data"] = form_data
             return request_info
 
-    async def content_length(self: "StarletteRequestExtractor") -> "Optional[int]":
+    def content_length(self: "StarletteRequestExtractor") -> "Optional[int]":
         if "content-length" in self.request.headers:
             return int(self.request.headers["content-length"])
 
@@ -685,55 +781,21 @@ class StarletteRequestExtractor:
             return None
 
 
-def _transaction_name_from_router(scope: "StarletteScope") -> "Optional[str]":
+def _http_route_and_source_from_router(
+    scope: "StarletteScope",
+) -> "Tuple[Optional[str], SegmentNameSource]":
     router = scope.get("router")
     if not router:
-        return None
+        return None, SegmentNameSource.ROUTE
 
     for route in router.routes:
         match = route.matches(scope)
         if match[0] == Match.FULL:
             try:
-                return route.path
+                return route.path, SegmentNameSource.ROUTE
             except AttributeError:
-                # routes added via app.host() won't have a path attribute
-                return scope.get("path")
+                # Host routes have no path template, so fall back to the
+                # concrete request path and classify it as a URL.
+                return scope.get("path"), SegmentNameSource.URL
 
-    return None
-
-
-def _set_transaction_name_and_source(
-    scope: "sentry_sdk.Scope", transaction_style: str, request: "Any"
-) -> None:
-    name = None
-    source = SOURCE_FOR_STYLE[transaction_style]
-
-    if transaction_style == "endpoint":
-        endpoint = request.scope.get("endpoint")
-        if endpoint:
-            name = transaction_from_function(endpoint) or None
-
-    elif transaction_style == "url":
-        name = _transaction_name_from_router(request.scope)
-
-    if name is None:
-        name = _DEFAULT_TRANSACTION_NAME
-        source = TransactionSource.ROUTE
-
-    scope.set_transaction_name(name, source=source)
-
-
-def _get_transaction_from_middleware(
-    app: "Any", asgi_scope: "Dict[str, Any]", integration: "StarletteIntegration"
-) -> "Tuple[Optional[str], Optional[str]]":
-    name = None
-    source = None
-
-    if integration.transaction_style == "endpoint":
-        name = transaction_from_function(app.__class__)
-        source = TransactionSource.COMPONENT
-    elif integration.transaction_style == "url":
-        name = _transaction_name_from_router(asgi_scope)
-        source = TransactionSource.ROUTE
-
-    return name, source
+    return None, SegmentNameSource.ROUTE

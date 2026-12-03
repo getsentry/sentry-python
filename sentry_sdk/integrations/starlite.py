@@ -1,32 +1,40 @@
+from contextlib import nullcontext
 from copy import deepcopy
 
 import sentry_sdk
-from sentry_sdk.consts import OP
-from sentry_sdk.integrations import DidNotEnable, Integration
+from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.data_collection import _apply_key_value_collection_filtering
+from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
 from sentry_sdk.integrations.asgi import SentryAsgiMiddleware
-from sentry_sdk.scope import should_send_default_pii
-from sentry_sdk.tracing import SOURCE_FOR_STYLE, TransactionSource
+from sentry_sdk.traces import SegmentNameSource
 from sentry_sdk.utils import (
     ensure_integration_enabled,
     event_from_exception,
+    package_version,
     transaction_from_function,
 )
 
 try:
+    from pydantic import BaseModel
     from starlite import Request, Starlite, State  # type: ignore
     from starlite.handlers.base import BaseRouteHandler  # type: ignore
     from starlite.middleware import DefineMiddleware  # type: ignore
     from starlite.plugins.base import get_plugin_for_value  # type: ignore
     from starlite.routes.http import HTTPRoute  # type: ignore
-    from starlite.utils import ConnectionDataExtractor, is_async_callable, Ref  # type: ignore
-    from pydantic import BaseModel  # type: ignore
+    from starlite.utils import (  # type: ignore
+        ConnectionDataExtractor,
+        Ref,
+        is_async_callable,
+    )
 except ImportError:
-    raise DidNotEnable("Starlite is not installed")
+    raise DidNotEnable("Starlite is not installed or incompatible")
 
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from typing import Any, Optional, Union
+
+    from starlite import MiddlewareProtocol
     from starlite.types import (  # type: ignore
         ASGIApp,
         Hint,
@@ -35,11 +43,13 @@ if TYPE_CHECKING:
         Message,
         Middleware,
         Receive,
-        Scope as StarliteScope,
         Send,
         WebSocketReceiveMessage,
     )
-    from starlite import MiddlewareProtocol
+    from starlite.types import (
+        Scope as StarliteScope,
+    )
+
     from sentry_sdk._types import Event
 
 
@@ -52,6 +62,9 @@ class StarliteIntegration(Integration):
 
     @staticmethod
     def setup_once() -> None:
+        version = package_version("starlite")
+        _check_minimum_version(StarliteIntegration, version)
+
         patch_app_init()
         patch_middlewares()
         patch_http_route_handle()
@@ -63,8 +76,6 @@ class SentryStarliteASGIMiddleware(SentryAsgiMiddleware):
     ) -> None:
         super().__init__(
             app=app,
-            unsafe_context_data=False,
-            transaction_style="endpoint",
             mechanism_type="asgi",
             span_origin=span_origin,
             asgi_version=3,
@@ -117,7 +128,7 @@ def patch_middlewares() -> None:
 
 def enable_span_for_middleware(middleware: "Middleware") -> "Middleware":
     if (
-        not hasattr(middleware, "__call__")  # noqa: B004
+        not hasattr(middleware, "__call__")
         or middleware is SentryStarliteASGIMiddleware
     ):
         return middleware
@@ -133,29 +144,36 @@ def enable_span_for_middleware(middleware: "Middleware") -> "Middleware":
         receive: "Receive",
         send: "Send",
     ) -> None:
-        if sentry_sdk.get_client().get_integration(StarliteIntegration) is None:
+        client = sentry_sdk.get_client()
+        if client.get_integration(StarliteIntegration) is None:
             return await old_call(self, scope, receive, send)
 
         middleware_name = self.__class__.__name__
-        with sentry_sdk.start_span(
-            op=OP.MIDDLEWARE_STARLITE,
-            name=middleware_name,
-            origin=StarliteIntegration.origin,
-        ) as middleware_span:
-            middleware_span.set_tag("starlite.middleware_name", middleware_name)
 
+        def _start_middleware_span(op: str, name: str) -> "Any":
+            if sentry_sdk.get_current_span() is None:
+                return nullcontext()
+
+            return sentry_sdk.start_span(
+                name=name,
+                attributes={
+                    "sentry.op": op,
+                    "sentry.origin": StarliteIntegration.origin,
+                    SPANDATA.MIDDLEWARE_NAME: middleware_name,
+                },
+            )
+
+        with _start_middleware_span(op=OP.MIDDLEWARE, name=middleware_name):
             # Creating spans for the "receive" callback
             async def _sentry_receive(
                 *args: "Any", **kwargs: "Any"
             ) -> "Union[HTTPReceiveMessage, WebSocketReceiveMessage]":
                 if sentry_sdk.get_client().get_integration(StarliteIntegration) is None:
                     return await receive(*args, **kwargs)
-                with sentry_sdk.start_span(
-                    op=OP.MIDDLEWARE_STARLITE_RECEIVE,
+                with _start_middleware_span(
+                    op=OP.MIDDLEWARE,
                     name=getattr(receive, "__qualname__", str(receive)),
-                    origin=StarliteIntegration.origin,
-                ) as span:
-                    span.set_tag("starlite.middleware_name", middleware_name)
+                ):
                     return await receive(*args, **kwargs)
 
             receive_name = getattr(receive, "__name__", str(receive))
@@ -166,12 +184,10 @@ def enable_span_for_middleware(middleware: "Middleware") -> "Middleware":
             async def _sentry_send(message: "Message") -> None:
                 if sentry_sdk.get_client().get_integration(StarliteIntegration) is None:
                     return await send(message)
-                with sentry_sdk.start_span(
-                    op=OP.MIDDLEWARE_STARLITE_SEND,
+                with _start_middleware_span(
+                    op=OP.MIDDLEWARE,
                     name=getattr(send, "__qualname__", str(send)),
-                    origin=StarliteIntegration.origin,
-                ) as span:
-                    span.set_tag("starlite.middleware_name", middleware_name)
+                ):
                     return await send(message)
 
             send_name = getattr(send, "__name__", str(send))
@@ -197,7 +213,8 @@ def patch_http_route_handle() -> None:
     async def handle_wrapper(
         self: "HTTPRoute", scope: "HTTPScope", receive: "Receive", send: "Send"
     ) -> None:
-        if sentry_sdk.get_client().get_integration(StarliteIntegration) is None:
+        client = sentry_sdk.get_client()
+        if client.get_integration(StarliteIntegration) is None:
             return await old_handle(self, scope, receive, send)
 
         sentry_scope = sentry_sdk.get_isolation_scope()
@@ -211,39 +228,46 @@ def patch_http_route_handle() -> None:
 
         request_data = await body
 
-        def event_processor(event: "Event", _: "Hint") -> "Event":
-            route_handler = scope.get("route_handler")
+        route_handler = scope.get("route_handler")
 
+        name = None
+        func = None
+        if route_handler.name is not None:
+            name = route_handler.name
+        elif isinstance(route_handler.fn, Ref):
+            func = route_handler.fn.value
+        else:
+            func = route_handler.fn
+        if func is not None:
+            name = transaction_from_function(func)
+
+        source = SegmentNameSource.COMPONENT
+
+        if not name:
+            name = _DEFAULT_TRANSACTION_NAME
+            source = SegmentNameSource.ROUTE
+
+        sentry_sdk.set_transaction_name(name, source)
+        sentry_scope.set_transaction_name(name, source)
+
+        def event_processor(event: "Event", _: "Hint") -> "Event":
             request_info = event.get("request", {})
             request_info["content_length"] = len(scope.get("_body", b""))
-            if should_send_default_pii():
-                request_info["cookies"] = extracted_request_data["cookies"]
-            if request_data is not None:
+
+            cookies = _apply_key_value_collection_filtering(
+                items=extracted_request_data["cookies"],
+                behaviour=client.options["data_collection"]["cookies"],
+            )
+            if cookies:
+                request_info["cookies"] = cookies
+
+            should_attach_request_body = (
+                "incoming_request" in client.options["data_collection"]["http_bodies"]
+            )
+            if request_data is not None and should_attach_request_body:
                 request_info["data"] = request_data
 
-            func = None
-            if route_handler.name is not None:
-                tx_name = route_handler.name
-            elif isinstance(route_handler.fn, Ref):
-                func = route_handler.fn.value
-            else:
-                func = route_handler.fn
-            if func is not None:
-                tx_name = transaction_from_function(func)
-
-            tx_info = {"source": SOURCE_FOR_STYLE["endpoint"]}
-
-            if not tx_name:
-                tx_name = _DEFAULT_TRANSACTION_NAME
-                tx_info = {"source": TransactionSource.ROUTE}
-
-            event.update(
-                {
-                    "request": deepcopy(request_info),
-                    "transaction": tx_name,
-                    "transaction_info": tx_info,
-                }
-            )
+            event["request"] = deepcopy(request_info)
             return event
 
         sentry_scope._name = StarliteIntegration.identifier
@@ -275,15 +299,17 @@ def retrieve_user_from_scope(scope: "StarliteScope") -> "Optional[dict[str, Any]
 @ensure_integration_enabled(StarliteIntegration)
 def exception_handler(exc: Exception, scope: "StarliteScope", _: "State") -> None:
     user_info: "Optional[dict[str, Any]]" = None
-    if should_send_default_pii():
+    client_options = sentry_sdk.get_client().options
+
+    if client_options["data_collection"]["user_info"]:
         user_info = retrieve_user_from_scope(scope)
+
     if user_info and isinstance(user_info, dict):
         sentry_scope = sentry_sdk.get_isolation_scope()
         sentry_scope.set_user(user_info)
 
     event, hint = event_from_exception(
         exc,
-        client_options=sentry_sdk.get_client().options,
         mechanism={"type": StarliteIntegration.identifier, "handled": False},
     )
 

@@ -1,36 +1,37 @@
 import os
+import platform
 import subprocess
 import sys
-import platform
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPResponse
+from typing import TYPE_CHECKING
 
 import sentry_sdk
-from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.consts import _SENTRY_HEADER_NAMES, OP, SPANDATA
 from sentry_sdk.integrations import Integration
 from sentry_sdk.scope import add_global_event_processor
+from sentry_sdk.traces import BAGGAGE_HEADER_NAME, SENTRY_TRACE_HEADER_NAME, Span
 from sentry_sdk.tracing_utils import (
+    Baggage,
     EnvironHeaders,
-    should_propagate_trace,
+    add_http_breadcrumb,
     add_http_request_source,
+    get_url_attributes,
+    should_propagate_trace,
 )
 from sentry_sdk.utils import (
     SENSITIVE_DATA_SUBSTITUTE,
+    _get_aws_sigv4_signed_headers_from_authorization_header,
+    _get_aws_sigv4_signed_headers_from_url_query_string,
     capture_internal_exceptions,
     ensure_integration_enabled,
     is_sentry_url,
     logger,
-    safe_repr,
     parse_url,
+    safe_repr,
 )
 
-from typing import TYPE_CHECKING
-
 if TYPE_CHECKING:
-    from typing import Any
-    from typing import Callable
-    from typing import Dict
-    from typing import Optional
-    from typing import List
+    from typing import Any, Callable, Dict, List, Optional, Set
 
     from sentry_sdk._types import Event, Hint
 
@@ -40,6 +41,11 @@ _RUNTIME_CONTEXT: "dict[str, object]" = {
     "version": "%s.%s.%s" % (sys.version_info[:3]),
     "build": sys.version,
 }
+try:
+    from botocore.awsrequest import AWSHTTPConnection, AWSHTTPSConnection
+except ImportError:
+    AWSHTTPConnection = None  # type: ignore[misc,assignment]
+    AWSHTTPSConnection = None  # type: ignore[misc,assignment]
 
 
 class StdlibIntegration(Integration):
@@ -54,7 +60,8 @@ class StdlibIntegration(Integration):
         def add_python_runtime_context(
             event: "Event", hint: "Hint"
         ) -> "Optional[Event]":
-            if sentry_sdk.get_client().get_integration(StdlibIntegration) is not None:
+            client = sentry_sdk.get_client()
+            if client.get_integration(StdlibIntegration) is not None:
                 contexts = event.setdefault("contexts", {})
                 if isinstance(contexts, dict) and "runtime" not in contexts:
                     contexts["runtime"] = _RUNTIME_CONTEXT
@@ -62,9 +69,188 @@ class StdlibIntegration(Integration):
             return event
 
 
+def _complete_span(span: "Span") -> None:
+    with capture_internal_exceptions():
+        add_http_request_source(span)
+    span.end()
+
+
+def _get_wrapped_putheader(
+    original_putheader: "Callable[..., Any]",
+) -> "Callable[..., Any]":
+    """Record existing `sentry-trace` and SigV4-signed propagation headers to skip."""
+
+    def putheader(self: "HTTPConnection", header: "Any", *values: "Any") -> "Any":
+        rv = original_putheader(self, header, *values)
+
+        headers_to_skip: "Optional[Set[str]]" = getattr(
+            self, "_sentrysdk_headers_to_skip", None
+        )
+        if headers_to_skip is None:
+            return rv
+
+        if isinstance(header, bytes):
+            normalized_header = header.decode("ascii", "ignore").lower()
+        elif isinstance(header, str):
+            normalized_header = header.lower()
+        else:
+            return rv
+
+        # existing `sentry-trace`: skip so it is not duplicated.
+        if normalized_header == SENTRY_TRACE_HEADER_NAME:
+            headers_to_skip.add(normalized_header)
+
+        # `baggage` with Sentry members (e.g. merged by the boto3 integration
+        # before signing): skip so Sentry members are not duplicated.
+        if normalized_header == BAGGAGE_HEADER_NAME and values:
+            with capture_internal_exceptions():
+                baggage = values[0]
+                if isinstance(baggage, bytes):
+                    baggage = baggage.decode("latin-1")
+                if any(
+                    Baggage.SENTRY_PREFIX_REGEX.match(item.strip())
+                    for item in baggage.split(",")
+                ):
+                    headers_to_skip.add(normalized_header)
+
+        if normalized_header == "authorization" and values:
+            with capture_internal_exceptions():
+                authorization = values[0]
+                if isinstance(authorization, bytes):
+                    authorization = authorization.decode("latin-1")
+                # `SignedHeaders` lists fields covered by SigV4.
+                signed_headers = (
+                    _get_aws_sigv4_signed_headers_from_authorization_header(
+                        authorization
+                    )
+                )
+                # skip signed `sentry-trace` and `baggage`.
+                headers_to_skip.update(
+                    _SENTRY_HEADER_NAMES.intersection(signed_headers)
+                )
+
+        return rv
+
+    return putheader
+
+
+def _get_wrapped_endheaders(
+    original_endheaders: "Callable[..., Any]",
+) -> "Callable[..., Any]":
+    """
+    Add unsigned propagation headers immediately before sending.
+
+    `sentry-trace`: add if missing; leave an existing or signed value as-is.
+    `baggage`: add if missing; append if unsigned since multiple fields are
+    allowed and combined (https://www.w3.org/TR/baggage/#baggage-http-header-format);
+    leave a signed value as-is since it is part of the SigV4 signature.
+    """
+
+    def endheaders(self: "HTTPConnection", *args: "Any", **kwargs: "Any") -> "Any":
+        real_url = getattr(self, "_sentrysdk_real_url", None)
+        span = getattr(self, "_sentrysdk_span", None)
+
+        try:
+            if real_url is not None:
+                with capture_internal_exceptions():
+                    headers_to_skip = getattr(self, "_sentrysdk_headers_to_skip", None)
+
+                    if headers_to_skip is not None:
+                        # presigned URLs list signed names in the query string.
+                        query_signed_headers = (
+                            _get_aws_sigv4_signed_headers_from_url_query_string(
+                                real_url
+                            )
+                        )
+                        headers_to_skip.update(
+                            _SENTRY_HEADER_NAMES.intersection(query_signed_headers)
+                        )
+
+                        for (
+                            header_name,
+                            header_value,
+                        ) in sentry_sdk.get_current_scope().iter_trace_propagation_headers(
+                            span=span
+                        ):
+                            # skip signed headers and an existing `sentry-trace`.
+                            if header_name.lower() in headers_to_skip:
+                                continue
+
+                            logger.debug(
+                                "[Tracing] Adding `{key}` header {value} to outgoing request to {real_url}.".format(
+                                    key=header_name,
+                                    value=header_value,
+                                    real_url=real_url,
+                                )
+                            )
+                            self.putheader(header_name, header_value)
+            return original_endheaders(self, *args, **kwargs)
+        finally:
+            self._sentrysdk_real_url = None  # type: ignore[attr-defined]
+
+    return endheaders
+
+
+def _get_wrapped_putrequest(
+    original_putrequest: "Callable[..., Any]",
+) -> "Callable[..., Any]":
+    """Start `headers_to_skip` before headers are written."""
+
+    def putrequest(
+        self: "HTTPConnection", method: str, url: str, *args: "Any", **kwargs: "Any"
+    ) -> "Any":
+        # existing `sentry-trace` and SigV4-signed propagation headers are skipped.
+        self._sentrysdk_headers_to_skip = set()  # type: ignore[attr-defined]
+
+        try:
+            rv = original_putrequest(self, method, url, *args, **kwargs)
+        except BaseException:
+            # do not leave partial request state on a reusable connection when
+            # the underlying request setup fails.
+            self._sentrysdk_headers_to_skip = None  # type: ignore[attr-defined]
+            raise
+
+        return rv
+
+    return putrequest
+
+
+def _patch_aws_connection() -> None:
+    """
+    Patch AWS connection classes so trace propagation does not break SigV4.
+
+    Botocore signs the request before headers reach HTTPConnection. Wait until
+    `endheaders()` to add unsigned propagation headers, after `putheader()` has
+    recorded existing `sentry-trace` and signed field names.
+    """
+    if AWSHTTPConnection is not None:
+        AWSHTTPConnection.putheader = _get_wrapped_putheader(  # type: ignore[method-assign]
+            AWSHTTPConnection.putheader
+        )
+        AWSHTTPConnection.endheaders = _get_wrapped_endheaders(  # type: ignore[method-assign]
+            AWSHTTPConnection.endheaders
+        )
+        AWSHTTPConnection.putrequest = _get_wrapped_putrequest(  # type: ignore[method-assign]
+            AWSHTTPConnection.putrequest
+        )
+
+    if AWSHTTPSConnection is not None:
+        AWSHTTPSConnection.putheader = _get_wrapped_putheader(  # type: ignore[method-assign]
+            AWSHTTPSConnection.putheader
+        )
+        AWSHTTPSConnection.endheaders = _get_wrapped_endheaders(  # type: ignore[method-assign]
+            AWSHTTPSConnection.endheaders
+        )
+        AWSHTTPSConnection.putrequest = _get_wrapped_putrequest(  # type: ignore[method-assign]
+            AWSHTTPSConnection.putrequest
+        )
+
+
 def _install_httplib() -> None:
     real_putrequest = HTTPConnection.putrequest
     real_getresponse = HTTPConnection.getresponse
+    real_read = HTTPResponse.read
+    real_close = HTTPResponse.close
 
     def putrequest(
         self: "HTTPConnection", method: str, url: str, *args: "Any", **kwargs: "Any"
@@ -99,26 +285,63 @@ def _install_httplib() -> None:
         with capture_internal_exceptions():
             parsed_url = parse_url(real_url, sanitize=False)
 
-        span = sentry_sdk.start_span(
-            op=OP.HTTP_CLIENT,
-            name="%s %s"
-            % (method, parsed_url.url if parsed_url else SENSITIVE_DATA_SUBSTITUTE),
-            origin="auto.http.stdlib.httplib",
-        )
-        span.set_data(SPANDATA.HTTP_METHOD, method)
-        if parsed_url is not None:
-            span.set_data("url", parsed_url.url)
-            span.set_data(SPANDATA.HTTP_QUERY, parsed_url.query)
-            span.set_data(SPANDATA.HTTP_FRAGMENT, parsed_url.fragment)
+        span: "Optional[Span]" = None
+        breadcrumb: "dict[str, Any]" = {}
+
+        url_attributes = get_url_attributes(client, parsed_url)
+
+        breadcrumb[SPANDATA.HTTP_REQUEST_METHOD] = method
+        breadcrumb.update(url_attributes)
+
+        parent_span = sentry_sdk.get_current_span()
+        if parent_span is not None:
+            is_inactive_boto3_span = (
+                client.get_integration("boto3") is not None
+                and parent_span.get_attributes().get(SPANDATA.SENTRY_ORIGIN)
+                == getattr(client.get_integration("boto3"), "origin", None)
+                and not getattr(parent_span, "active", True)
+            )
+            # fmt: off
+            span = sentry_sdk.start_span(
+                name="%s %s"
+                % (
+                    method,
+                    parsed_url.url if parsed_url else SENSITIVE_DATA_SUBSTITUTE,
+                ),
+                attributes={
+                    "sentry.origin": "auto.http.stdlib.httplib",
+                    "sentry.op": OP.HTTP_CLIENT,
+                    SPANDATA.HTTP_REQUEST_METHOD: method,
+                },
+                # boto3 integration owns span's lifecycle; keep child inactive so it
+                # can't restore boto3 span later on.
+                active = not is_inactive_boto3_span,
+            )
+            # fmt: on
+
+            for key, value in url_attributes.items():
+                span.set_attribute(key, value)
 
         # for proxies, these point to the proxy host/port
         if tunnel_host:
-            span.set_data(SPANDATA.NETWORK_PEER_ADDRESS, self.host)
-            span.set_data(SPANDATA.NETWORK_PEER_PORT, self.port)
+            if span:
+                span.set_attribute(SPANDATA.NETWORK_PEER_ADDRESS, self.host)
+                span.set_attribute(SPANDATA.NETWORK_PEER_PORT, self.port)
+
+            breadcrumb.update(
+                {
+                    SPANDATA.NETWORK_PEER_ADDRESS: self.host,
+                    SPANDATA.NETWORK_PEER_PORT: self.port,
+                }
+            )
 
         rv = real_putrequest(self, method, url, *args, **kwargs)
 
-        if should_propagate_trace(client, real_url):
+        # if `_sentrysdk_headers_to_skip` is set, inject headers in `endheaders()`
+        # after botocore has supplied the final headers.
+        if should_propagate_trace(client, real_url) and not hasattr(
+            self, "_sentrysdk_headers_to_skip"
+        ):
             for (
                 key,
                 value,
@@ -131,32 +354,90 @@ def _install_httplib() -> None:
                     )
                 )
                 self.putheader(key, value)
+        elif should_propagate_trace(client, real_url):
+            self._sentrysdk_real_url = real_url  # type: ignore[attr-defined]
 
         self._sentrysdk_span = span  # type: ignore[attr-defined]
+        self._sentrysdk_breadcrumb = breadcrumb  # type: ignore[attr-defined]
 
         return rv
 
     def getresponse(self: "HTTPConnection", *args: "Any", **kwargs: "Any") -> "Any":
         span = getattr(self, "_sentrysdk_span", None)
-
-        if span is None:
-            return real_getresponse(self, *args, **kwargs)
+        breadcrumb = getattr(self, "_sentrysdk_breadcrumb", None)
 
         try:
             rv = real_getresponse(self, *args, **kwargs)
+        except BaseException as ex:
+            if span:
+                _complete_span(span)
+            if (
+                breadcrumb
+                and "getresponse() got an unexpected keyword argument 'buffering'"
+                not in str(ex)
+            ):
+                # the exception msg check is needed for Python 3.6/requests compat
+                add_http_breadcrumb(None, breadcrumb)
+            raise
 
-            span.set_http_status(int(rv.status))
-            span.set_data("reason", rv.reason)
-        finally:
-            span.finish()
+        status_code = int(rv.status)
 
-            with capture_internal_exceptions():
-                add_http_request_source(span)
+        if breadcrumb:
+            breadcrumb[SPANDATA.HTTP_STATUS_CODE] = status_code
+
+        if span is None:
+            if breadcrumb:
+                add_http_breadcrumb(status_code, breadcrumb)
+            return rv
+
+        span.status = "error" if status_code >= 400 else "ok"
+        span.set_attribute(SPANDATA.HTTP_STATUS_CODE, status_code)
+
+        # getresponse doesn't include actually reading the response body. This
+        # is done in read(). So if the metadata/headers suggest there's a body to
+        # read, don't finish the span just yet, but save it for ending it later.
+        has_body = rv.chunked or (rv.length is not None and rv.length > 0)
+        if has_body:
+            rv._sentrysdk_span = span  # type: ignore[attr-defined]
+        else:
+            _complete_span(span)
+
+        if breadcrumb:
+            # Regardless of whether the response itself has been fully read or not,
+            # the breadcrumb can now be emitted since we now have the status code.
+            add_http_breadcrumb(status_code, breadcrumb)
 
         return rv
 
+    def read(self: "HTTPResponse", *args: "Any", **kwargs: "Any") -> "Any":
+        try:
+            return real_read(self, *args, **kwargs)
+        finally:
+            span = getattr(self, "_sentrysdk_span", None)
+            # read() might be called multiple times to consume a single body,
+            # so we can't just end the span when read() is done. Instead,
+            # try to figure out whether the response body has been fully read.
+            if span and (self.fp is None or self.closed):
+                self._sentrysdk_span = None  # type: ignore[attr-defined]
+                _complete_span(span)
+
+    def close(self: "HTTPResponse") -> None:
+        # We patch close() as a best effort fallback in case the span is not
+        # ended yet in getresponse() or read().
+
+        try:
+            real_close(self)
+        finally:
+            span = getattr(self, "_sentrysdk_span", None)
+            if span is not None:
+                self._sentrysdk_span = None  # type: ignore[attr-defined]
+                _complete_span(span)
+
+    _patch_aws_connection()
     HTTPConnection.putrequest = putrequest  # type: ignore[method-assign]
     HTTPConnection.getresponse = getresponse  # type: ignore[method-assign]
+    HTTPResponse.read = read  # type: ignore[method-assign]
+    HTTPResponse.close = close  # type: ignore[assignment,method-assign]
 
 
 def _init_argument(
@@ -226,10 +507,22 @@ def _install_subprocess() -> None:
 
         env = None
 
+        sentry_sdk.add_breadcrumb(
+            type="subprocess",
+            category="subprocess",
+            message=description,
+            data={"subprocess.cwd": cwd} if cwd else {},
+        )
+
+        if sentry_sdk.get_current_span() is None:
+            return old_popen_init(self, *a, **kw)
+
         with sentry_sdk.start_span(
-            op=OP.SUBPROCESS,
             name=description,
-            origin="auto.subprocess.stdlib.subprocess",
+            attributes={
+                "sentry.op": OP.SUBPROCESS,
+                "sentry.origin": "auto.subprocess.stdlib.subprocess",
+            },
         ) as span:
             for k, v in sentry_sdk.get_current_scope().iter_trace_propagation_headers(
                 span=span
@@ -244,12 +537,10 @@ def _install_subprocess() -> None:
                     )
                 env["SUBPROCESS_" + k.upper().replace("-", "_")] = v
 
-            if cwd:
-                span.set_data("subprocess.cwd", cwd)
-
             rv = old_popen_init(self, *a, **kw)
 
-            span.set_tag("subprocess.pid", self.pid)
+            span.set_attribute(SPANDATA.PROCESS_PID, self.pid)
+
             return rv
 
     subprocess.Popen.__init__ = sentry_patched_popen_init  # type: ignore
@@ -260,11 +551,16 @@ def _install_subprocess() -> None:
     def sentry_patched_popen_wait(
         self: "subprocess.Popen[Any]", *a: "Any", **kw: "Any"
     ) -> "Any":
+        if sentry_sdk.get_current_span() is None:
+            return old_popen_wait(self, *a, **kw)
         with sentry_sdk.start_span(
-            op=OP.SUBPROCESS_WAIT,
-            origin="auto.subprocess.stdlib.subprocess",
+            name=OP.SUBPROCESS_WAIT,
+            attributes={
+                "sentry.op": OP.SUBPROCESS_WAIT,
+                "sentry.origin": "auto.subprocess.stdlib.subprocess",
+            },
         ) as span:
-            span.set_tag("subprocess.pid", self.pid)
+            span.set_attribute(SPANDATA.PROCESS_PID, self.pid)
             return old_popen_wait(self, *a, **kw)
 
     subprocess.Popen.wait = sentry_patched_popen_wait  # type: ignore
@@ -275,11 +571,16 @@ def _install_subprocess() -> None:
     def sentry_patched_popen_communicate(
         self: "subprocess.Popen[Any]", *a: "Any", **kw: "Any"
     ) -> "Any":
+        if sentry_sdk.get_current_span() is None:
+            return old_popen_communicate(self, *a, **kw)
         with sentry_sdk.start_span(
-            op=OP.SUBPROCESS_COMMUNICATE,
-            origin="auto.subprocess.stdlib.subprocess",
+            name=OP.SUBPROCESS_COMMUNICATE,
+            attributes={
+                "sentry.op": OP.SUBPROCESS_COMMUNICATE,
+                "sentry.origin": "auto.subprocess.stdlib.subprocess",
+            },
         ) as span:
-            span.set_tag("subprocess.pid", self.pid)
+            span.set_attribute(SPANDATA.PROCESS_PID, self.pid)
             return old_popen_communicate(self, *a, **kw)
 
     subprocess.Popen.communicate = sentry_patched_popen_communicate  # type: ignore

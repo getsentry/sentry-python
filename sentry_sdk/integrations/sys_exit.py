@@ -2,9 +2,9 @@ import functools
 import sys
 
 import sentry_sdk
-from sentry_sdk.utils import capture_internal_exceptions, event_from_exception
-from sentry_sdk.integrations import Integration
 from sentry_sdk._types import TYPE_CHECKING
+from sentry_sdk.integrations import Integration
+from sentry_sdk.utils import capture_internal_exceptions, event_from_exception
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -59,7 +59,6 @@ class SysExitIntegration(Integration):
 def _capture_exception(exc: "SystemExit") -> None:
     event, hint = event_from_exception(
         exc,
-        client_options=sentry_sdk.get_client().options,
         mechanism={"type": SysExitIntegration.identifier, "handled": False},
     )
     sentry_sdk.capture_event(event, hint=hint)

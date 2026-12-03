@@ -1,58 +1,51 @@
-import sentry_sdk
-from sentry_sdk.consts import OP, SPANDATA, SPANSTATUS
-from sentry_sdk.scope import should_send_default_pii
-
-from ..consts import SPAN_ORIGIN
-from ..utils import _set_agent_data
-
 from typing import TYPE_CHECKING
 
+import sentry_sdk
+from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.traces import Span, SpanStatus
+
+from ..consts import SPAN_ORIGIN
+
 if TYPE_CHECKING:
-    import agents
     from typing import Any
+
+    import agents
 
 
 def execute_tool_span(
-    tool: "agents.Tool", *args: "Any", **kwargs: "Any"
-) -> "sentry_sdk.tracing.Span":
-    span = sentry_sdk.start_span(
-        op=OP.GEN_AI_EXECUTE_TOOL,
+    tool: "agents.FunctionTool", *args: "Any", **kwargs: "Any"
+) -> "Span":
+    return sentry_sdk.start_span(
         name=f"execute_tool {tool.name}",
-        origin=SPAN_ORIGIN,
+        attributes={
+            "sentry.op": OP.GEN_AI_EXECUTE_TOOL,
+            "sentry.origin": SPAN_ORIGIN,
+            SPANDATA.GEN_AI_OPERATION_NAME: "execute_tool",
+            SPANDATA.GEN_AI_TOOL_NAME: tool.name,
+            SPANDATA.GEN_AI_TOOL_DESCRIPTION: tool.description,
+        },
     )
-
-    span.set_data(SPANDATA.GEN_AI_OPERATION_NAME, "execute_tool")
-
-    if tool.__class__.__name__ == "FunctionTool":
-        span.set_data(SPANDATA.GEN_AI_TOOL_TYPE, "function")
-
-    span.set_data(SPANDATA.GEN_AI_TOOL_NAME, tool.name)
-    span.set_data(SPANDATA.GEN_AI_TOOL_DESCRIPTION, tool.description)
-
-    if should_send_default_pii():
-        input = args[1]
-        span.set_data(SPANDATA.GEN_AI_TOOL_INPUT, input)
-
-    return span
 
 
 def update_execute_tool_span(
-    span: "sentry_sdk.tracing.Span",
+    span: "Span",
     agent: "agents.Agent",
     tool: "agents.Tool",
     result: "Any",
 ) -> None:
-    _set_agent_data(span, agent)
+    client = sentry_sdk.get_client()
+
+    span.set_attribute(SPANDATA.GEN_AI_AGENT_NAME, agent.name)
 
     if isinstance(result, str) and result.startswith(
         "An error occurred while running the tool"
     ):
-        span.set_status(SPANSTATUS.INTERNAL_ERROR)
+        span.status = SpanStatus.ERROR
 
-    if should_send_default_pii():
-        span.set_data(SPANDATA.GEN_AI_TOOL_OUTPUT, result)
+    if client.options["data_collection"]["gen_ai"]["outputs"]:
+        span.set_attribute(SPANDATA.GEN_AI_TOOL_CALL_RESULT, result)
 
     # Add conversation ID from agent
     conv_id = getattr(agent, "_sentry_conversation_id", None)
     if conv_id:
-        span.set_data(SPANDATA.GEN_AI_CONVERSATION_ID, conv_id)
+        span.set_attribute(SPANDATA.GEN_AI_CONVERSATION_ID, conv_id)

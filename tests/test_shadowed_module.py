@@ -1,13 +1,13 @@
-import sys
 import ast
-import types
-import pkgutil
 import importlib
 import pathlib
+import pkgutil
+import sys
+import types
+
 import pytest
 
 from sentry_sdk import integrations
-from sentry_sdk.integrations import _DEFAULT_INTEGRATIONS, Integration
 
 
 def pytest_generate_tests(metafunc):
@@ -65,9 +65,6 @@ def find_unrecognized_dependencies(tree):
     return unrecognized_dependencies
 
 
-@pytest.mark.skipif(
-    sys.version_info < (3, 7), reason="asyncpg imports __future__.annotations"
-)
 def test_shadowed_modules_when_importing_integrations(
     sentry_init, integration_submodule_name
 ):

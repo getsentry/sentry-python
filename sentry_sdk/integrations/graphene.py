@@ -2,28 +2,30 @@ from contextlib import contextmanager
 
 import sentry_sdk
 from sentry_sdk.consts import OP
-from sentry_sdk.integrations import _check_minimum_version, DidNotEnable, Integration
-from sentry_sdk.scope import should_send_default_pii
+from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
 from sentry_sdk.utils import (
     capture_internal_exceptions,
     ensure_integration_enabled,
     event_from_exception,
-    package_version,
+    parse_version,
 )
 
 try:
+    from graphene import __version__ as GRAPHENE_VERSION  # type: ignore
     from graphene.types import schema as graphene_schema  # type: ignore
 except ImportError:
-    raise DidNotEnable("graphene is not installed")
+    raise DidNotEnable("graphene is not installed or incompatible")
 
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from collections.abc import Generator
     from typing import Any, Dict, Union
+
     from graphene.language.source import Source  # type: ignore
     from graphql.execution import ExecutionResult
     from graphql.type import GraphQLSchema
+
     from sentry_sdk._types import Event
 
 
@@ -32,7 +34,7 @@ class GrapheneIntegration(Integration):
 
     @staticmethod
     def setup_once() -> None:
-        version = package_version("graphene")
+        version = parse_version(GRAPHENE_VERSION)
         _check_minimum_version(GrapheneIntegration, version)
 
         _patch_graphql()
@@ -56,11 +58,9 @@ def _patch_graphql() -> None:
             result = old_graphql_sync(schema, source, *args, **kwargs)
 
         with capture_internal_exceptions():
-            client = sentry_sdk.get_client()
             for error in result.errors or []:
                 event, hint = event_from_exception(
                     error,
-                    client_options=client.options,
                     mechanism={
                         "type": GrapheneIntegration.identifier,
                         "handled": False,
@@ -87,11 +87,9 @@ def _patch_graphql() -> None:
             result = await old_graphql_async(schema, source, *args, **kwargs)
 
         with capture_internal_exceptions():
-            client = sentry_sdk.get_client()
             for error in result.errors or []:
                 event, hint = event_from_exception(
                     error,
-                    client_options=client.options,
                     mechanism={
                         "type": GrapheneIntegration.identifier,
                         "handled": False,
@@ -106,10 +104,11 @@ def _patch_graphql() -> None:
 
 
 def _event_processor(event: "Event", hint: "Dict[str, Any]") -> "Event":
-    if should_send_default_pii():
+    client_options = sentry_sdk.get_client().options
+
+    if client_options["data_collection"]["graphql"]["document"]:
         request_info = event.setdefault("request", {})
         request_info["api_target"] = "graphql"
-
     elif event.get("request", {}).get("data"):
         del event["request"]["data"]
 
@@ -120,7 +119,7 @@ def _event_processor(event: "Event", hint: "Dict[str, Any]") -> "Event":
 def graphql_span(
     schema: "GraphQLSchema", source: "Union[str, Source]", kwargs: "Dict[str, Any]"
 ) -> "Generator[None, None, None]":
-    operation_name = kwargs.get("operation_name")
+    operation_name = kwargs.get("operation_name") or "<unknown graphql operation>"
 
     operation_type = "query"
     op = OP.GRAPHQL_QUERY
@@ -141,17 +140,27 @@ def graphql_span(
         },
     )
 
-    scope = sentry_sdk.get_current_scope()
-    if scope.span:
-        _graphql_span = scope.span.start_child(op=op, name=operation_name)
-    else:
-        _graphql_span = sentry_sdk.start_span(op=op, name=operation_name)
+    client_options = sentry_sdk.get_client().options
 
-    _graphql_span.set_data("graphql.document", source)
-    _graphql_span.set_data("graphql.operation.name", operation_name)
-    _graphql_span.set_data("graphql.operation.type", operation_type)
+    if sentry_sdk.get_current_span() is None:
+        yield
+        return
+
+    additional_attributes = {}
+    if client_options["data_collection"]["graphql"]["document"]:
+        additional_attributes["graphql.document"] = source
+
+    _graphql_span = sentry_sdk.start_span(
+        name=operation_name,
+        attributes={
+            "sentry.op": op,
+            "graphql.operation.name": operation_name,
+            "graphql.operation.type": operation_type,
+            **additional_attributes,
+        },
+    )
 
     try:
         yield
     finally:
-        _graphql_span.finish()
+        _graphql_span.end()

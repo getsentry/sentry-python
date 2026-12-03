@@ -1,9 +1,9 @@
 import copy
+from threading import Lock
+from typing import TYPE_CHECKING, Any
+
 import sentry_sdk
 from sentry_sdk._lru_cache import LRUCache
-from threading import Lock
-
-from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from typing import TypedDict
@@ -57,9 +57,10 @@ def add_feature_flag(flag: str, result: bool) -> None:
     Records a flag and its value to be sent on subsequent error events.
     We recommend you do this on flag evaluations. Flags are buffered per Sentry scope.
     """
+
     flags = sentry_sdk.get_isolation_scope().flags
     flags.set(flag, result)
 
     span = sentry_sdk.get_current_span()
-    if span:
-        span.set_flag(f"flag.evaluation.{flag}", result)
+    if span is not None:
+        span.set_attribute(f"flag.evaluation.{flag}", result)

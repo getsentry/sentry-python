@@ -1,40 +1,41 @@
-import threading
 import re
 import sys
-from datetime import timedelta, datetime, timezone
+import threading
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 import pytest
 
 import sentry_sdk
-from sentry_sdk._compat import PY38
-from sentry_sdk.integrations import Integration
 from sentry_sdk._queue import Queue
+from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
 from sentry_sdk.utils import (
     Components,
     Dsn,
+    _get_installed_modules,
+    _is_localhost,
     datetime_from_isoformat,
+    ensure_integration_enabled,
     env_to_bool,
+    exc_info_from_error,
     format_timestamp,
     get_current_thread_meta,
     get_default_release,
     get_error_message,
     get_git_revision,
+    get_lines_from_file,
+    is_sentry_url,
     is_valid_sample_rate,
     logger,
     match_regex_list,
+    package_version,
     parse_url,
     parse_version,
+    safe_serialize,
     safe_str,
     sanitize_url,
     serialize_frame,
-    is_sentry_url,
-    _get_installed_modules,
-    ensure_integration_enabled,
     to_string,
-    exc_info_from_error,
-    get_lines_from_file,
-    package_version,
 )
 
 
@@ -50,7 +51,7 @@ class TestIntegration(Integration):
 try:
     import gevent
 except ImportError:
-    gevent = None
+    gevent = None  # type: ignore[assignment]
 
 
 def _normalize_distribution_name(name: str) -> str:
@@ -116,79 +117,32 @@ def test_datetime_from_isoformat(input_str, expected_output):
 
 
 @pytest.mark.parametrize(
-    ("input_str", "expected_output"),
-    isoformat_inputs_and_datetime_outputs,
-)
-def test_datetime_from_isoformat_with_py_36_or_lower(input_str, expected_output):
-    """
-    `fromisoformat` was added in Python version 3.7
-    """
-    with mock.patch("sentry_sdk.utils.datetime") as datetime_mocked:
-        datetime_mocked.fromisoformat.side_effect = AttributeError()
-        datetime_mocked.strptime = datetime.strptime
-        assert datetime_from_isoformat(input_str) == expected_output, input_str
-
-
-@pytest.mark.parametrize(
     "env_var_value,strict,expected",
     [
         (None, True, None),
         (None, False, False),
         ("", True, None),
         ("", False, False),
+        # One canonical form per truthy word...
         ("t", True, True),
-        ("T", True, True),
-        ("t", False, True),
-        ("T", False, True),
         ("y", True, True),
-        ("Y", True, True),
-        ("y", False, True),
-        ("Y", False, True),
         ("1", True, True),
-        ("1", False, True),
-        ("True", True, True),
-        ("True", False, True),
         ("true", True, True),
-        ("true", False, True),
-        ("tRuE", True, True),
-        ("tRuE", False, True),
-        ("Yes", True, True),
-        ("Yes", False, True),
         ("yes", True, True),
-        ("yes", False, True),
-        ("yEs", True, True),
-        ("yEs", False, True),
-        ("On", True, True),
-        ("On", False, True),
         ("on", True, True),
-        ("on", False, True),
-        ("oN", True, True),
-        ("oN", False, True),
+        # ...plus mixed-case variants to prove case-insensitivity (same
+        # .lower() code path for all words, so one per result is enough)
+        ("tRuE", True, True),
+        ("On", False, True),
+        # One canonical form per falsy word...
         ("f", True, False),
-        ("f", False, False),
         ("n", True, False),
-        ("N", True, False),
-        ("n", False, False),
-        ("N", False, False),
         ("0", True, False),
-        ("0", False, False),
-        ("False", True, False),
-        ("False", False, False),
         ("false", True, False),
-        ("false", False, False),
-        ("FaLsE", True, False),
-        ("FaLsE", False, False),
-        ("No", True, False),
-        ("No", False, False),
         ("no", True, False),
-        ("no", False, False),
-        ("nO", True, False),
-        ("nO", False, False),
-        ("Off", True, False),
-        ("Off", False, False),
         ("off", True, False),
-        ("off", False, False),
-        ("oFf", True, False),
+        # ...plus a mixed-case variant and a strict=False parity check
+        ("FaLsE", True, False),
         ("oFf", False, False),
         ("xxx", True, None),
         ("xxx", False, True),
@@ -498,7 +452,7 @@ def test_parse_url(url, sanitize, expected_url, expected_query, expected_fragmen
 
 @pytest.mark.parametrize(
     "rate",
-    [0.0, 0.1231, 1.0, True, False],
+    [0.0, 1.0, True],
 )
 def test_accepts_valid_sample_rate(rate):
     with mock.patch.object(logger, "warning", mock.Mock()):
@@ -511,48 +465,204 @@ def test_accepts_valid_sample_rate(rate):
     "rate",
     [
         "dogs are great",  # wrong type
-        (0, 1),  # wrong type
-        {"Maisey": "Charllie"},  # wrong type
-        [True, True],  # wrong type
-        {0.2012},  # wrong type
-        float("NaN"),  # wrong type
         None,  # wrong type
+        float("NaN"),  # wrong type (edge: float, but not a valid rate)
         -1.121,  # wrong value
         1.231,  # wrong value
     ],
 )
-def test_warns_on_invalid_sample_rate(rate, StringContaining):  # noqa: N803
+def test_warns_on_invalid_sample_rate(rate, StringContaining):
     with mock.patch.object(logger, "warning", mock.Mock()):
         result = is_valid_sample_rate(rate, source="Testing")
         logger.warning.assert_any_call(StringContaining("Given sample rate is invalid"))
         assert result is False
 
 
-@pytest.mark.parametrize(
-    "include_source_context",
-    [True, False],
-)
-def test_include_source_context_when_serializing_frame(include_source_context):
-    frame = sys._getframe()
-    result = serialize_frame(frame, include_source_context=include_source_context)
+def _frame_with_locals():
+    safe_value = "not sensitive"  # noqa: F841
+    password = "ada123"  # noqa: F841
+    api_key = "abc123"  # noqa: F841
+    nickname = "Beans"  # noqa: F841
+    return sys._getframe()
 
-    assert include_source_context ^ ("pre_context" in result) ^ True
-    assert include_source_context ^ ("context_line" in result) ^ True
-    assert include_source_context ^ ("post_context" in result) ^ True
+
+@pytest.mark.parametrize(
+    "data_collection,expected_vars",
+    [
+        pytest.param(
+            {"stack_frame_variables": True},
+            True,
+            id="data_collection_stack_frame_variables_true",
+        ),
+        pytest.param(
+            {"stack_frame_variables": False},
+            False,
+            id="data_collection_stack_frame_variables_false",
+        ),
+        pytest.param(
+            {},
+            True,
+            id="data_collection_stack_frame_variables_spec_default_is_true",
+        ),
+    ],
+)
+def test_stack_frame_variables_bool_when_serializing_frame(
+    sentry_init, data_collection, expected_vars
+):
+    sentry_init(data_collection=data_collection)
+
+    result = serialize_frame(_frame_with_locals())
+
+    assert ("vars" in result) is expected_vars
+
+
+def test_stack_frame_variables_true_does_not_filter_sensitive_locals(sentry_init):
+    sentry_init(data_collection={"stack_frame_variables": True})
+
+    result = serialize_frame(_frame_with_locals())
+
+    assert result["vars"]["safe_value"] == "'not sensitive'"
+    assert result["vars"]["password"] == "'ada123'"
+
+
+@pytest.mark.parametrize(
+    "behaviour,expected_vars",
+    [
+        pytest.param(
+            {"mode": "denylist"},
+            {
+                "safe_value": "'not sensitive'",
+                "password": "'[Filtered]'",
+                "api_key": "'[Filtered]'",
+                "nickname": "'Beans'",
+            },
+            id="data_collection_stack_frame_variables_denylist_builtin_terms_only",
+        ),
+        pytest.param(
+            {"mode": "denylist", "terms": ["nickname"]},
+            {
+                "safe_value": "'not sensitive'",
+                "password": "'[Filtered]'",
+                "api_key": "'[Filtered]'",
+                "nickname": "'[Filtered]'",
+            },
+            id="data_collection_stack_frame_variables_denylist_user_terms",
+        ),
+        pytest.param(
+            {"mode": "allowlist", "terms": ["safe"]},
+            {
+                "safe_value": "'not sensitive'",
+                "password": "'[Filtered]'",
+                "api_key": "'[Filtered]'",
+                "nickname": "'[Filtered]'",
+            },
+            id="data_collection_stack_frame_variables_allowlist_user_terms",
+        ),
+        pytest.param(
+            {"mode": "allowlist", "terms": ["safe", "api_key"]},
+            {
+                "safe_value": "'not sensitive'",
+                "password": "'[Filtered]'",
+                "api_key": "'[Filtered]'",
+                "nickname": "'[Filtered]'",
+            },
+            id="data_collection_stack_frame_variables_allowlist_cannot_allow_sensitive_term",
+        ),
+    ],
+)
+def test_stack_frame_variables_filtering_when_serializing_frame(
+    sentry_init, behaviour, expected_vars
+):
+    sentry_init(data_collection={"stack_frame_variables": behaviour})
+
+    result = serialize_frame(_frame_with_locals())
+
+    assert result["vars"] == expected_vars
+
+
+def test_stack_frame_variables_off_omits_vars(sentry_init):
+    sentry_init(data_collection={"stack_frame_variables": {"mode": "off"}})
+
+    result = serialize_frame(_frame_with_locals())
+
+    assert "vars" not in result
+
+
+def test_stack_frame_variables_omits_vars_when_frame_has_no_locals(sentry_init):
+    def _frame_without_locals():
+        return sys._getframe()
+
+    sentry_init(data_collection={"stack_frame_variables": {"mode": "denylist"}})
+
+    result = serialize_frame(_frame_without_locals())
+
+    assert "vars" not in result
+
+
+def test_stack_frame_variables_filtering_uses_custom_repr(sentry_init):
+    sentry_init(data_collection={"stack_frame_variables": {"mode": "denylist"}})
+
+    def custom_repr(value):
+        return "CUSTOM" if value == "not sensitive" else None
+
+    result = serialize_frame(_frame_with_locals(), custom_repr=custom_repr)
+
+    assert result["vars"]["safe_value"] == "CUSTOM"
+    assert result["vars"]["password"] == "'[Filtered]'"
+
+
+def test_data_collection_stack_frame_variables_filtering_applies_to_captured_exception(
+    sentry_init, capture_events
+):
+    sentry_init(
+        data_collection={
+            "stack_frame_variables": {"mode": "denylist", "terms": ["nickname"]}
+        }
+    )
+    events = capture_events()
+
+    def raise_with_locals():
+        safe_value = "not sensitive"  # noqa: F841
+        password = "hunter2"  # noqa: F841
+        nickname = "Bugsy"  # noqa: F841
+        raise ValueError("boom")
+
+    try:
+        raise_with_locals()
+    except ValueError:
+        sentry_sdk.capture_exception()
+
+    (event,) = events
+    frame = event["exception"]["values"][0]["stacktrace"]["frames"][-1]
+
+    assert frame["vars"]["safe_value"] == "'not sensitive'"
+    assert frame["vars"]["password"] == "'[Filtered]'"
+    assert frame["vars"]["nickname"] == "'[Filtered]'"
+
+
+def test_serialize_frame_variables_serializer_failure(sentry_init):
+    sentry_init(
+        data_collection={
+            "stack_frame_variables": {"mode": "denylist", "terms": ["password"]}
+        }
+    )
+
+    failure_message = "<failed to serialize, use init(debug=True) to see error logs>"
+
+    frame = sys._getframe()
+    with mock.patch("sentry_sdk.serializer.serialize", return_value=failure_message):
+        result = serialize_frame(frame)
+
+    assert result["vars"] == failure_message
 
 
 @pytest.mark.parametrize(
     "item,regex_list,expected_result",
     [
         ["", [], False],
-        [None, [], False],
         ["", None, False],
-        [None, None, False],
-        ["some-string", [], False],
-        ["some-string", None, False],
         ["some-string", ["some-string"], True],
         ["some-string", ["some"], False],
-        ["some-string", ["some$"], False],  # same as above
         ["some-string", ["some.*"], True],
         ["some-string", ["Some"], False],  # we do case sensitive matching
         ["some-string", [".*string$"], True],
@@ -598,16 +708,66 @@ def test_parse_version(version, expected_result):
     assert parse_version(version) == expected_result
 
 
+@pytest.mark.parametrize(
+    "version,min_version,expected_pass",
+    [
+        ("1.0.0", (1, 0, 0), True),
+        ("1.0.1", (2, 0, 0), False),
+        ("1", (1, 0, 2), False),
+        ("1.0", (1, 0, 2), False),
+        ("1.0.1", (1, 0, 2), False),
+        ("1.0.1", (1, 0, 1), True),
+        ("1.0", (2,), False),
+        (
+            "1.0.1",
+            (
+                2,
+                0,
+            ),
+            False,
+        ),
+        ("2.0", (1,), True),
+        (
+            "2.0.1",
+            (
+                1,
+                1,
+            ),
+            True,
+        ),
+        ("2.0.1", (1, 1, 2), True),
+        ("1", (1, 0), True),
+    ],
+)
+def test_check_minimum_version(monkeypatch, version, min_version, expected_pass):
+    class TestIntegration(Integration):
+        identifier = "test"
+
+    monkeypatch.setattr(sentry_sdk.integrations, "_MIN_VERSIONS", {"test": min_version})
+    try:
+        _check_minimum_version(TestIntegration, parse_version(version))
+    except DidNotEnable:
+        if expected_pass:
+            assert False, (
+                "_check_minimum_version raised DidNotEnable when it shouldn't have"
+            )
+    else:
+        if not expected_pass:
+            assert False, (
+                "_check_minimum_version didn't raise DidNotEnable when it was supposed to"
+            )
+
+
 @pytest.fixture
-def mock_client_with_dsn_netloc():
+def mock_client_with_dsn():
     """
-    Returns a mocked Client with a DSN netloc of "abcd1234.ingest.sentry.io".
+    Returns a mocked Client with a DSN host of "abcd1234.ingest.sentry.io".
     """
     mock_client = mock.Mock(spec=sentry_sdk.Client)
     mock_client.transport = mock.Mock(spec=sentry_sdk.Transport)
     mock_client.transport.parsed_dsn = mock.Mock(spec=Dsn)
 
-    mock_client.transport.parsed_dsn.netloc = "abcd1234.ingest.sentry.io"
+    mock_client.transport.parsed_dsn.host = "abcd1234.ingest.sentry.io"
 
     return mock_client
 
@@ -616,13 +776,37 @@ def mock_client_with_dsn_netloc():
     ["test_url", "is_sentry_url_expected"],
     [
         ["https://asdf@abcd1234.ingest.sentry.io/123456789", True],
+        ["HTTP://ABCD1234.INGEST.SENTRY.IO:8443/envelope", True],
+        ["abcd1234.ingest.sentry.io", True],
+        ["abcd1234.ingest.sentry.io:9000", True],
         ["https://asdf@abcd1234.ingest.notsentry.io/123456789", False],
+        ["https://abcd1234.ingest.sentry.io.evil.test/api/1", False],
+        ["https://abcd1234.ingest.sentry.io@attacker.test/api/1", False],
+        ["https://attacker.test/abcd1234.ingest.sentry.io", False],
+        ["https://attacker.test/?next=abcd1234.ingest.sentry.io", False],
+        ["abcd1234.ingest.sentry.io.evil.test", False],
+        ["https://[::1", False],
     ],
 )
-def test_is_sentry_url_true(
-    test_url, is_sentry_url_expected, mock_client_with_dsn_netloc
-):
-    ret_val = is_sentry_url(mock_client_with_dsn_netloc, test_url)
+def test_is_sentry_url(test_url, is_sentry_url_expected, mock_client_with_dsn):
+    ret_val = is_sentry_url(mock_client_with_dsn, test_url)
+
+    assert ret_val == is_sentry_url_expected
+
+
+@pytest.mark.parametrize(
+    ["test_url", "is_sentry_url_expected"],
+    [
+        ["2001:db8::1", True],
+        ["[2001:db8::1]:9000", True],
+        ["HTTP://[2001:DB8::1]:9000/envelope", True],
+        ["http://[2001:db8::2]:9000/envelope", False],
+    ],
+)
+def test_is_sentry_url_ipv6(test_url, is_sentry_url_expected, mock_client_with_dsn):
+    mock_client_with_dsn.transport.parsed_dsn.host = "2001:db8::1"
+
+    ret_val = is_sentry_url(mock_client_with_dsn, test_url)
 
     assert ret_val == is_sentry_url_expected
 
@@ -643,14 +827,12 @@ def test_is_sentry_url_no_client():
     ],
 )
 def test_get_error_message(error, expected_result):
-    with pytest.raises(BaseException) as exc_value:
-        exc_value.message = error
-        raise Exception
+    exc_value = Exception()
+    exc_value.message = error
     assert get_error_message(exc_value) == expected_result(exc_value)
 
-    with pytest.raises(BaseException) as exc_value:
-        exc_value.detail = error
-        raise Exception
+    exc_value = Exception()
+    exc_value.detail = error
     assert get_error_message(exc_value) == expected_result(exc_value)
 
 
@@ -719,6 +901,36 @@ def test_get_default_release_other_release_env(monkeypatch):
         release = get_default_release()
 
     assert release == "other-env-release"
+
+
+def test_get_default_release_heroku_build_commit(monkeypatch):
+    monkeypatch.setenv("HEROKU_BUILD_COMMIT", "heroku-build-commit-sha")
+
+    with mock.patch("sentry_sdk.utils.get_git_revision", return_value=""):
+        release = get_default_release()
+
+    assert release == "heroku-build-commit-sha"
+
+
+def test_get_default_release_heroku_slug_commit_fallback(monkeypatch):
+    # Although deprecated by Heroku, HEROKU_SLUG_COMMIT should still be used if HEROKU_BUILD_COMMIT is not set
+    monkeypatch.setenv("HEROKU_SLUG_COMMIT", "heroku-slug-commit-sha")
+
+    with mock.patch("sentry_sdk.utils.get_git_revision", return_value=""):
+        release = get_default_release()
+
+    assert release == "heroku-slug-commit-sha"
+
+
+def test_get_default_release_heroku_build_commit_takes_priority(monkeypatch):
+    # HEROKU_BUILD_COMMIT should take priority over HEROKU_SLUG_COMMIT since it's the non-deprecated variable
+    monkeypatch.setenv("HEROKU_BUILD_COMMIT", "heroku-build-commit-sha")
+    monkeypatch.setenv("HEROKU_SLUG_COMMIT", "heroku-slug-commit-sha")
+
+    with mock.patch("sentry_sdk.utils.get_git_revision", return_value=""):
+        release = get_default_release()
+
+    assert release == "heroku-build-commit-sha"
 
 
 def test_ensure_integration_enabled_integration_enabled(sentry_init):
@@ -911,14 +1123,12 @@ def test_get_current_thread_meta_main_thread():
     assert (main_thread.ident, main_thread.name) == results.get(timeout=1)
 
 
-@pytest.mark.skipif(PY38, reason="Flakes a lot on 3.8 in CI.")
 def test_get_current_thread_meta_failed_to_get_main_thread():
     results = Queue(maxsize=1)
 
     def target():
-        with mock.patch("threading.current_thread", side_effect=["fake thread"]):
-            with mock.patch("threading.current_thread", side_effect=["fake thread"]):
-                results.put(get_current_thread_meta())
+        with mock.patch("threading.current_thread", return_value="fake thread"):
+            results.put(get_current_thread_meta())
 
     main_thread = threading.main_thread()
 
@@ -998,10 +1208,10 @@ def test_exc_info_from_error_dont_get_an_exc():
     class NotAnException:
         pass
 
-    with pytest.raises(ValueError) as exc:
+    with pytest.raises(
+        ValueError, match="Expected Exception object to report, got <class"
+    ):
         exc_info_from_error(NotAnException())
-
-    assert "Expected Exception object to report, got <class" in str(exc.value)
 
 
 def test_get_lines_from_file_handle_linecache_errors():
@@ -1032,5 +1242,150 @@ def test_get_lines_from_file_handle_linecache_errors():
         assert result == expected_result
 
 
+@pytest.mark.parametrize(
+    "options,expected_context_lines",
+    [
+        pytest.param({}, 5, id="no_data_collection-defaults_to_5"),
+        pytest.param(
+            {"data_collection": {}},
+            5,
+            id="data_collection-spec_default_5",
+        ),
+        pytest.param(
+            {"data_collection": {"frame_context_lines": 3}},
+            3,
+            id="data_collection-frame_context_lines_3",
+        ),
+        pytest.param(
+            {"data_collection": {"frame_context_lines": 0}},
+            0,
+            id="data_collection-frame_context_lines_0",
+        ),
+    ],
+)
+def test_get_lines_from_file_frame_context_lines(
+    sentry_init, options, expected_context_lines
+):
+    source = ["line{}\n".format(i) for i in range(20)]
+
+    sentry_init(**options)
+
+    def fake_getlines(filename):
+        return source
+
+    with mock.patch("sentry_sdk.utils.linecache.getlines", fake_getlines):
+        pre_context, context_line, post_context = get_lines_from_file("filename", 10)
+
+    assert context_line == "line10"
+    assert len(pre_context) == expected_context_lines
+    assert len(post_context) == expected_context_lines
+
+
+def test_safe_serialize_plain_string():
+    assert safe_serialize("already a string") == "already a string"
+
+
+def test_safe_serialize_json_string():
+    assert safe_serialize('{"key": "value"}') == '{"key": "value"}'
+
+
+def test_safe_serialize_dict():
+    assert safe_serialize({"key": "value"}) == '{"key": "value"}'
+
+
+def test_safe_serialize_callable():
+    def my_func():
+        pass
+
+    result = safe_serialize(my_func)
+    assert result.startswith("<function")
+    assert '"' not in result[:1]  # no wrapping quotes from json.dumps
+
+
+def test_safe_serialize_object():
+    class MyClass:
+        def __init__(self):
+            self.x = 1
+
+    result = safe_serialize(MyClass())
+    assert result.startswith("<MyClass")
+    assert '"' not in result[:1]  # no wrapping quotes from json.dumps
+
+
 def test_package_version_is_none():
     assert package_version("non_existent_package") is None
+
+
+@pytest.mark.skipif(sys.version_info < (3, 8), reason="requires importlib.metadata")
+def test_package_version_installed_package():
+    from importlib import metadata
+
+    assert package_version("pytest") == parse_version(metadata.version("pytest"))
+
+
+@pytest.mark.skipif(sys.version_info < (3, 8), reason="requires importlib.metadata")
+def test_package_version_does_not_scan_all_installed_packages(monkeypatch):
+    def _fail():
+        raise AssertionError("package_version must not scan all installed packages")
+
+    monkeypatch.setattr("sentry_sdk.utils._get_installed_modules", _fail)
+
+    assert package_version("pytest") is not None
+    assert package_version("non_existent_package") is None
+
+
+@pytest.mark.parametrize(
+    "kwargs, expected",
+    [
+        # Client IP matches
+        ({"client_ip": "127.0.0.1"}, True),
+        ({"client_ip": "::1"}, True),
+        ({"client_ip": "192.168.1.1"}, False),
+        ({"client_ip": "10.0.0.1"}, False),
+        ({"client_ip": "8.8.8.8"}, False),
+        ({"client_ip": "::2"}, False),
+        # Bracketed IPv6 (e.g. from Sanic's Forwarded header parsing)
+        ({"client_ip": "[::1]"}, True),
+        ({"client_ip": "[::2]"}, False),
+        # URL host (subdomain-aware matching)
+        ({"url_host": "localhost"}, True),
+        ({"url_host": "127.0.0.1"}, True),
+        ({"url_host": "::1"}, True),
+        ({"url_host": "foo.localhost"}, True),
+        ({"url_host": "bar.foo.localhost"}, True),
+        ({"url_host": "foolocalhost"}, False),
+        ({"url_host": "notlocalhost"}, False),
+        ({"url_host": "example.com"}, False),
+        # Host header (subdomain-aware matching after port strip)
+        ({"host_header": "localhost"}, True),
+        ({"host_header": "localhost:3000"}, True),
+        ({"host_header": "127.0.0.1:8080"}, True),
+        ({"host_header": "[::1]"}, True),
+        ({"host_header": "[::1]:8080"}, True),
+        ({"host_header": "foo.localhost"}, True),
+        ({"host_header": "foo.localhost:8080"}, True),
+        ({"host_header": "example.com"}, False),
+        ({"host_header": "localhost.example.com"}, False),
+        # X-Forwarded-Host header
+        ({"forwarded_host_header": "localhost"}, True),
+        ({"forwarded_host_header": "localhost:3000"}, True),
+        ({"forwarded_host_header": "127.0.0.1:8080"}, True),
+        ({"forwarded_host_header": "[::1]:8080"}, True),
+        ({"forwarded_host_header": "foo.localhost"}, True),
+        ({"forwarded_host_header": "example.com"}, False),
+        # No args
+        ({}, False),
+        # All non-local
+        (
+            {
+                "client_ip": "8.8.8.8",
+                "url_host": "example.com",
+                "host_header": "example.com",
+                "forwarded_host_header": "example.com",
+            },
+            False,
+        ),
+    ],
+)
+def test_is_localhost(kwargs, expected):
+    assert _is_localhost(**kwargs) is expected

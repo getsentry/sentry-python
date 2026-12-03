@@ -1,24 +1,21 @@
 import sys
-from functools import wraps
+from typing import TYPE_CHECKING
 
 from sentry_sdk.consts import SPANDATA
 from sentry_sdk.integrations import DidNotEnable
+from sentry_sdk.traces import Span
 from sentry_sdk.utils import capture_internal_exceptions, reraise
+
 from ..spans import (
     invoke_agent_span,
-    end_invoke_agent_span,
-    handoff_span,
+    update_invoke_agent_span,
 )
-from ..utils import _record_exception_on_span
-
-from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from typing import Any, Optional, Callable, Awaitable
-
-    from sentry_sdk.tracing import Span
+    from typing import Any, Awaitable, Callable, Coroutine, Optional
 
     from agents.run_internal.run_steps import SingleStepResult
+
 
 try:
     import agents
@@ -38,17 +35,9 @@ def _get_current_agent(
     return getattr(context_wrapper, "_sentry_current_agent", None)
 
 
-def _close_streaming_workflow_span(agent: "Optional[agents.Agent]") -> None:
-    """Close the workflow span for streaming executions if it exists."""
-    if agent and hasattr(agent, "_sentry_workflow_span"):
-        workflow_span = agent._sentry_workflow_span
-        workflow_span.__exit__(*sys.exc_info())
-        delattr(agent, "_sentry_workflow_span")
-
-
 def _maybe_start_agent_span(
-    context_wrapper: "agents.RunContextWrapper",
-    agent: "agents.Agent",
+    context_wrapper: "Optional[agents.RunContextWrapper]",
+    agent: "Optional[agents.Agent]",
     should_run_agent_start_hooks: bool,
     span_kwargs: "dict[str, Any]",
     is_streaming: bool = False,
@@ -66,16 +55,22 @@ def _maybe_start_agent_span(
     if _has_active_agent_span(context_wrapper):
         current_agent = _get_current_agent(context_wrapper)
         if current_agent and current_agent != agent:
-            end_invoke_agent_span(context_wrapper, current_agent)
+            span = getattr(context_wrapper, "_sentry_agent_span", None)
+            if span:
+                update_invoke_agent_span(span=span, agent=agent)
+                span.__exit__(None, None, None)
+                delattr(context_wrapper, "_sentry_agent_span")
 
     # Store the agent on the context wrapper so we can access it later
-    context_wrapper._sentry_current_agent = agent
+    context_wrapper._sentry_current_agent = agent  # type: ignore[attr-defined]
     span = invoke_agent_span(context_wrapper, agent, span_kwargs)
-    context_wrapper._sentry_agent_span = span
+    context_wrapper._sentry_agent_span = span  # type: ignore[attr-defined]
     agent._sentry_agent_span = span
 
-    if is_streaming:
-        span.set_data(SPANDATA.GEN_AI_RESPONSE_STREAMING, True)
+    if not is_streaming:
+        return span
+
+    span.set_attribute(SPANDATA.GEN_AI_RESPONSE_STREAMING, True)
 
     return span
 
@@ -90,21 +85,36 @@ async def _run_single_turn(
     - creates agent invocation spans if there is no already active agent invocation span.
     - ends the agent invocation span if and only if an exception is raised in `_run_single_turn()`.
     """
-    agent = kwargs.get("agent")
-    context_wrapper = kwargs.get("context_wrapper")
+    # openai-agents >= 0.14 passes `bindings: AgentBindings` instead of `agent`.
+    bindings = kwargs.get("bindings")
+    agent: "Optional[agents.Agent]" = (
+        getattr(bindings, "public_agent", None)
+        if bindings is not None
+        else kwargs.get("agent")
+    )
+    context_wrapper: "Optional[agents.RunContextWrapper]" = kwargs.get(
+        "context_wrapper"
+    )
     should_run_agent_start_hooks = kwargs.get("should_run_agent_start_hooks", False)
 
     span = _maybe_start_agent_span(
         context_wrapper, agent, should_run_agent_start_hooks, kwargs
     )
 
+    if span is None or span.end_timestamp is not None:
+        return await original_run_single_turn(*args, **kwargs)
+
     try:
         result = await original_run_single_turn(*args, **kwargs)
-    except Exception as exc:
-        if span is not None and span.timestamp is None:
-            _record_exception_on_span(span, exc)
-            end_invoke_agent_span(context_wrapper, agent)
-        reraise(*sys.exc_info())
+    except Exception:
+        exc_info = sys.exc_info()
+        with capture_internal_exceptions():
+            span = getattr(context_wrapper, "_sentry_agent_span", None)
+            if span:
+                update_invoke_agent_span(span=span, agent=agent)
+                span.__exit__(*exc_info)
+                delattr(context_wrapper, "_sentry_agent_span")
+        reraise(*exc_info)
 
     return result
 
@@ -120,7 +130,7 @@ async def _run_single_turn_streamed(
     - ends the agent invocation span if and only if `_run_single_turn_streamed()` raises an exception.
 
     Note: Unlike _run_single_turn which uses keyword-only arguments (*,),
-    _run_single_turn_streamed uses positional arguments. The call signature is:
+    _run_single_turn_streamed uses positional arguments. The call signature <v0.14 is:
     _run_single_turn_streamed(
         streamed_result,              # args[0]
         agent,                        # args[1]
@@ -132,9 +142,26 @@ async def _run_single_turn_streamed(
         all_tools,                    # args[7]
         server_conversation_tracker,  # args[8] (optional)
     )
+
+    The call signature >=v0.14 is:
+    _run_single_turn_streamed(
+        streamed_result,              # args[0]
+        bindings,                     # args[1]
+        hooks,                        # args[2]
+        context_wrapper,              # args[3]
+        run_config,                   # args[4]
+        should_run_agent_start_hooks, # args[5]
+        tool_use_tracker,             # args[6]
+        all_tools,                    # args[7]
+        server_conversation_tracker,  # args[8] (optional)
+    )
     """
     streamed_result = args[0] if len(args) > 0 else kwargs.get("streamed_result")
-    agent = args[1] if len(args) > 1 else kwargs.get("agent")
+    # openai-agents >= 0.14 passes `bindings: AgentBindings` at args[1] instead of `agent`.
+    agent_or_bindings = (
+        args[1] if len(args) > 1 else kwargs.get("bindings", kwargs.get("agent"))
+    )
+    agent = getattr(agent_or_bindings, "public_agent", agent_or_bindings)
     context_wrapper = args[3] if len(args) > 3 else kwargs.get("context_wrapper")
     should_run_agent_start_hooks = bool(
         args[5] if len(args) > 5 else kwargs.get("should_run_agent_start_hooks", False)
@@ -152,22 +179,26 @@ async def _run_single_turn_streamed(
         is_streaming=True,
     )
 
+    if span is None or span.end_timestamp is not None:
+        return await original_run_single_turn_streamed(*args, **kwargs)
+
     try:
         result = await original_run_single_turn_streamed(*args, **kwargs)
-    except Exception as exc:
+    except Exception:
         exc_info = sys.exc_info()
         with capture_internal_exceptions():
-            if span is not None and span.timestamp is None:
-                _record_exception_on_span(span, exc)
-                end_invoke_agent_span(context_wrapper, agent)
-            _close_streaming_workflow_span(agent)
+            span = getattr(context_wrapper, "_sentry_agent_span", None)
+            if span:
+                update_invoke_agent_span(span=span, agent=agent)
+                span.__exit__(*exc_info)
+                delattr(context_wrapper, "_sentry_agent_span")
         reraise(*exc_info)
 
     return result
 
 
 async def _execute_handoffs(
-    original_execute_handoffs: "Callable[..., SingleStepResult]",
+    original_execute_handoffs: "Callable[..., Coroutine[Any, Any, SingleStepResult]]",
     *args: "Any",
     **kwargs: "Any",
 ) -> "SingleStepResult":
@@ -175,18 +206,13 @@ async def _execute_handoffs(
     Patched execute_handoffs that
     - creates and manages handoff spans.
     - ends the agent invocation span.
-    - ends the workflow span if the response is streamed and an exception is raised in `execute_handoffs()`.
     """
 
-    context_wrapper = kwargs.get("context_wrapper")
-    run_handoffs = kwargs.get("run_handoffs")
-    agent = kwargs.get("agent")
-
-    # Create Sentry handoff span for the first handoff (agents library only processes the first one)
-    if run_handoffs:
-        first_handoff = run_handoffs[0]
-        handoff_agent_name = first_handoff.handoff.agent_name
-        handoff_span(context_wrapper, agent, handoff_agent_name)
+    context_wrapper: "Optional[agents.RunContextWrapper]" = kwargs.get(
+        "context_wrapper"
+    )
+    # openai-agents >= 0.14 renamed `agent` to `public_agent`.
+    agent: "Optional[agents.Agent]" = kwargs.get("public_agent", kwargs.get("agent"))
 
     # Call original method with all parameters
     try:
@@ -194,38 +220,55 @@ async def _execute_handoffs(
     except Exception:
         exc_info = sys.exc_info()
         with capture_internal_exceptions():
-            _close_streaming_workflow_span(agent)
+            span = getattr(context_wrapper, "_sentry_agent_span", None)
+            if span:
+                update_invoke_agent_span(span=span, agent=agent)
+                span.__exit__(*exc_info)
+                delattr(context_wrapper, "_sentry_agent_span")
         reraise(*exc_info)
-    finally:
-        # End span for current agent after handoff processing is complete
-        if agent and context_wrapper and _has_active_agent_span(context_wrapper):
-            end_invoke_agent_span(context_wrapper, agent)
+
+    span = getattr(context_wrapper, "_sentry_agent_span", None)
+    if span:
+        update_invoke_agent_span(span=span, agent=agent)
+        span.__exit__(None, None, None)
+        delattr(context_wrapper, "_sentry_agent_span")
 
     return result
 
 
 async def _execute_final_output(
-    original_execute_final_output: "Callable[..., SingleStepResult]",
+    original_execute_final_output: "Callable[..., Coroutine[Any, Any, SingleStepResult]]",
     *args: "Any",
     **kwargs: "Any",
 ) -> "SingleStepResult":
     """
-    Patched execute_final_output that
-    - ends the agent invocation span.
-    - ends the workflow span if the response is streamed.
+    Patched execute_final_output that ends the agent invocation span.
     """
 
-    agent = kwargs.get("agent")
+    # openai-agents >= 0.14 renamed `agent` to `public_agent`.
+    agent = kwargs.get("public_agent", kwargs.get("agent"))
     context_wrapper = kwargs.get("context_wrapper")
     final_output = kwargs.get("final_output")
 
+    if not agent or not context_wrapper or not _has_active_agent_span(context_wrapper):
+        return await original_execute_final_output(*args, **kwargs)
+
     try:
         result = await original_execute_final_output(*args, **kwargs)
-    finally:
+    except Exception:
+        exc_info = sys.exc_info()
         with capture_internal_exceptions():
-            if agent and context_wrapper and _has_active_agent_span(context_wrapper):
-                end_invoke_agent_span(context_wrapper, agent, final_output)
-            # For streaming, close the workflow span (non-streaming uses context manager in _create_run_wrapper)
-            _close_streaming_workflow_span(agent)
+            span = getattr(context_wrapper, "_sentry_agent_span", None)
+            if span:
+                update_invoke_agent_span(span=span, agent=agent, output=final_output)
+                span.__exit__(*exc_info)
+                delattr(context_wrapper, "_sentry_agent_span")
+        reraise(*exc_info)
+
+    span = getattr(context_wrapper, "_sentry_agent_span", None)
+    if span:
+        update_invoke_agent_span(span=span, agent=agent, output=final_output)
+        span.__exit__(None, None, None)
+        delattr(context_wrapper, "_sentry_agent_span")
 
     return result

@@ -1,11 +1,10 @@
 from importlib import import_module
 
 import sentry_sdk
-from sentry_sdk import get_client, capture_event
-from sentry_sdk.integrations import _check_minimum_version, DidNotEnable, Integration
-from sentry_sdk.integrations.logging import ignore_logger
+from sentry_sdk import capture_event, get_client
+from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
 from sentry_sdk.integrations._wsgi_common import request_body_within_bounds
-from sentry_sdk.scope import should_send_default_pii
+from sentry_sdk.integrations.logging import ignore_logger_for_events
 from sentry_sdk.utils import (
     capture_internal_exceptions,
     ensure_integration_enabled,
@@ -18,14 +17,21 @@ try:
     # (ariadne.graphql is also a function)
     ariadne_graphql = import_module("ariadne.graphql")
 except ImportError:
-    raise DidNotEnable("ariadne is not installed")
+    raise DidNotEnable("ariadne is not installed or incompatible")
 
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from typing import Any, Dict, List, Optional
-    from ariadne.types import GraphQLError, GraphQLResult, GraphQLSchema, QueryParser  # type: ignore
+
+    from ariadne.types import (  # type: ignore
+        GraphQLError,
+        GraphQLResult,
+        GraphQLSchema,
+        QueryParser,
+    )
     from graphql.language.ast import DocumentNode
+
     from sentry_sdk._types import Event, EventProcessor
 
 
@@ -37,7 +43,7 @@ class AriadneIntegration(Integration):
         version = package_version("ariadne")
         _check_minimum_version(AriadneIntegration, version)
 
-        ignore_logger("ariadne")
+        ignore_logger_for_events("ariadne")
 
         _patch_graphql()
 
@@ -74,7 +80,6 @@ def _patch_graphql() -> None:
                 for error in errors:
                     event, hint = event_from_exception(
                         error,
-                        client_options=client.options,
                         mechanism={
                             "type": AriadneIntegration.identifier,
                             "handled": False,
@@ -99,7 +104,6 @@ def _patch_graphql() -> None:
                 for error in result.errors or []:
                     event, hint = event_from_exception(
                         error,
-                        client_options=client.options,
                         mechanism={
                             "type": AriadneIntegration.identifier,
                             "handled": False,
@@ -128,14 +132,23 @@ def _make_request_event_processor(data: "GraphQLSchema") -> "EventProcessor":
                 )
             except (TypeError, ValueError):
                 return event
+            client_options = sentry_sdk.get_client().options
 
-            if should_send_default_pii() and request_body_within_bounds(
+            dc_graphql = client_options["data_collection"]["graphql"]
+            collect_variables = dc_graphql["variables"]
+            collect_document = dc_graphql["document"] and request_body_within_bounds(
                 get_client(), content_length
-            ):
+            )
+
+            if collect_document or collect_variables:
                 request_info = event.setdefault("request", {})
                 request_info["api_target"] = "graphql"
-                request_info["data"] = data
-
+                request_info["data"] = {
+                    key: value
+                    for key, value in data.items()
+                    if (key != "query" or collect_document)
+                    and (key != "variables" or collect_variables)
+                }
             elif event.get("request", {}).get("data"):
                 del event["request"]["data"]
 
@@ -148,8 +161,13 @@ def _make_response_event_processor(response: "Dict[str, Any]") -> "EventProcesso
     """Add response data to the event's response context."""
 
     def inner(event: "Event", hint: "dict[str, Any]") -> "Event":
+        client_options = sentry_sdk.get_client().options
         with capture_internal_exceptions():
-            if should_send_default_pii() and response.get("errors"):
+            collect_response = (
+                "outgoing_response" in client_options["data_collection"]["http_bodies"]
+            )
+
+            if collect_response and response.get("errors"):
                 contexts = event.setdefault("contexts", {})
                 contexts["response"] = {
                     "data": response,

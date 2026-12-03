@@ -1,11 +1,17 @@
-import sys
 import functools
+import sys
+from contextlib import nullcontext
 
 import sentry_sdk
 from sentry_sdk.consts import OP
-from sentry_sdk.integrations import Integration, DidNotEnable
-from sentry_sdk.integrations._wsgi_common import nullcontext
-from sentry_sdk.utils import event_from_exception, logger, reraise
+from sentry_sdk.integrations import DidNotEnable, Integration
+from sentry_sdk.transport import AsyncHttpTransport
+from sentry_sdk.utils import (
+    event_from_exception,
+    is_internal_task,
+    logger,
+    reraise,
+)
 
 try:
     import asyncio
@@ -13,11 +19,11 @@ try:
 except ImportError:
     raise DidNotEnable("asyncio not available")
 
-from typing import cast, TYPE_CHECKING
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from typing import Any, Callable, TypeVar
     from collections.abc import Coroutine
+    from typing import Any, Callable, TypeVar
 
     from sentry_sdk._types import ExcInfo
 
@@ -42,6 +48,76 @@ def _wrap_coroutine(wrapped: "Coroutine[Any, Any, Any]") -> "Callable[[T], T]":
     )
 
 
+def patch_loop_close() -> None:
+    """Patch loop.close to flush pending events before shutdown."""
+    # Atexit shutdown hook happens after the event loop is closed.
+    # Therefore, it is necessary to patch the loop.close method to ensure
+    # that pending events are flushed before the interpreter shuts down.
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        # No running loop → cannot patch now
+        return
+
+    if getattr(loop, "_sentry_flush_patched", False):
+        return
+
+    async def _flush() -> None:
+        client = sentry_sdk.get_client()
+        if not client.is_active():
+            return
+
+        try:
+            if not isinstance(client.transport, AsyncHttpTransport):
+                return
+
+            await client.close_async()
+        except Exception:
+            logger.warning("Sentry flush failed during loop shutdown", exc_info=True)
+
+    orig_close = loop.close
+
+    def _patched_close() -> None:
+        try:
+            loop.run_until_complete(_flush())
+        except Exception:
+            logger.debug(
+                "Could not flush Sentry events during loop close", exc_info=True
+            )
+        finally:
+            orig_close()
+
+    loop.close = _patched_close  # type: ignore
+    loop._sentry_flush_patched = True  # type: ignore
+
+
+def _create_task_with_factory(
+    orig_task_factory: "Any",
+    loop: "asyncio.AbstractEventLoop",
+    coro: "Coroutine[Any, Any, Any]",
+    **kwargs: "Any",
+) -> "asyncio.Task[Any]":
+    task = None
+
+    # Trying to use user set task factory (if there is one)
+    if orig_task_factory:
+        task = orig_task_factory(loop, coro, **kwargs)
+
+    if task is None:
+        # The default task factory in `asyncio` does not have its own function
+        # but is just a couple of lines in `asyncio.base_events.create_task()`
+        # Those lines are copied here.
+
+        # WARNING:
+        # If the default behavior of the task creation in asyncio changes,
+        # this will break!
+        task = Task(coro, loop=loop, **kwargs)
+        if task._source_traceback:  # type: ignore
+            del task._source_traceback[-1]  # type: ignore
+
+    return task
+
+
 def patch_asyncio() -> None:
     orig_task_factory = None
     try:
@@ -57,59 +133,47 @@ def patch_asyncio() -> None:
             coro: "Coroutine[Any, Any, Any]",
             **kwargs: "Any",
         ) -> "asyncio.Future[Any]":
+            # Check if this is an internal Sentry task
+            if is_internal_task():
+                return _create_task_with_factory(
+                    orig_task_factory, loop, coro, **kwargs
+                )
+
             @_wrap_coroutine(coro)
             async def _task_with_sentry_span_creation() -> "Any":
                 result = None
-
-                integration = sentry_sdk.get_client().get_integration(
-                    AsyncioIntegration
-                )
+                client = sentry_sdk.get_client()
+                integration = client.get_integration(AsyncioIntegration)
                 task_spans = integration.task_spans if integration else False
 
                 with sentry_sdk.isolation_scope():
-                    with (
-                        sentry_sdk.start_span(
-                            op=OP.FUNCTION,
+                    span_ctx = nullcontext()
+                    if task_spans and sentry_sdk.get_current_span() is not None:
+                        span_ctx = sentry_sdk.start_span(
                             name=get_name(coro),
-                            origin=AsyncioIntegration.origin,
+                            attributes={
+                                "sentry.op": OP.FUNCTION,
+                                "sentry.origin": AsyncioIntegration.origin,
+                            },
                         )
-                        if task_spans
-                        else nullcontext()
-                    ):
+
+                    with span_ctx:
                         try:
                             result = await coro
-                        except StopAsyncIteration as e:
-                            raise e from None
+                        except StopAsyncIteration:
+                            raise
                         except Exception:
                             reraise(*_capture_exception())
 
                 return result
 
-            task = None
-
-            # Trying to use user set task factory (if there is one)
-            if orig_task_factory:
-                task = orig_task_factory(
-                    loop, _task_with_sentry_span_creation(), **kwargs
-                )
-
-            if task is None:
-                # The default task factory in `asyncio` does not have its own function
-                # but is just a couple of lines in `asyncio.base_events.create_task()`
-                # Those lines are copied here.
-
-                # WARNING:
-                # If the default behavior of the task creation in asyncio changes,
-                # this will break!
-                task = Task(_task_with_sentry_span_creation(), loop=loop, **kwargs)
-                if task._source_traceback:  # type: ignore
-                    del task._source_traceback[-1]  # type: ignore
+            task = _create_task_with_factory(
+                orig_task_factory, loop, _task_with_sentry_span_creation(), **kwargs
+            )
 
             # Set the task name to include the original coroutine's name
             try:
-                cast("asyncio.Task[Any]", task).set_name(
-                    f"{get_name(coro)} (Sentry-wrapped)"
-                )
+                task.set_name(f"{get_name(coro)} (Sentry-wrapped)")
             except AttributeError:
                 # set_name might not be available in all Python versions
                 pass
@@ -138,7 +202,6 @@ def _capture_exception() -> "ExcInfo":
     if integration is not None:
         event, hint = event_from_exception(
             exc_info,
-            client_options=client.options,
             mechanism={"type": "asyncio", "handled": False},
         )
         sentry_sdk.capture_event(event, hint=hint)
@@ -156,6 +219,7 @@ class AsyncioIntegration(Integration):
     @staticmethod
     def setup_once() -> None:
         patch_asyncio()
+        patch_loop_close()
 
 
 def enable_asyncio_integration(*args: "Any", **kwargs: "Any") -> None:

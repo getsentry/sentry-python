@@ -1,26 +1,37 @@
-import pytest
 from decimal import DivisionByZero
 
-from sentry_sdk import start_transaction
-from sentry_sdk.integrations.huey import HueyIntegration
-from sentry_sdk.utils import parse_version
-
+import pytest
 from huey import __version__ as HUEY_VERSION
 from huey.api import MemoryHuey, Result
-from huey.exceptions import RetryTask
+from huey.exceptions import CancelExecution, RetryTask
 
+import sentry_sdk
+from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.integrations.huey import HueyIntegration
+from sentry_sdk.traces import SegmentNameSource, SpanStatus
+from sentry_sdk.utils import parse_version
+from tests.integrations.utils import DATA_COLLECTION_QUEUES_CASES
 
 HUEY_VERSION = parse_version(HUEY_VERSION)
+assert HUEY_VERSION is not None
+
+try:
+    from huey.api import chord, group
+except ImportError:
+    chord = None
+    group = None
 
 
 @pytest.fixture
 def init_huey(sentry_init):
-    def inner():
-        sentry_init(
-            integrations=[HueyIntegration()],
-            traces_sample_rate=1.0,
-            send_default_pii=True,
-        )
+    def inner(data_collection=None):
+        sentry_init_kwargs = {
+            "integrations": [HueyIntegration()],
+            "traces_sample_rate": 1.0,
+        }
+        if data_collection is not None:
+            sentry_init_kwargs["data_collection"] = data_collection
+        sentry_init(**sentry_init_kwargs)
 
         return MemoryHuey(name="sentry_sdk")
 
@@ -64,38 +75,35 @@ def test_task_result(init_huey):
 
 
 @pytest.mark.parametrize("task_fails", [True, False], ids=["error", "success"])
-def test_task_transaction(capture_events, init_huey, task_fails):
+def test_task_segment(capture_items, init_huey, task_fails):
     huey = init_huey()
 
     @huey.task()
     def division(a, b):
         return a / b
 
-    events = capture_events()
+    items = capture_items("span")
     execute_huey_task(
         huey, division, 1, int(not task_fails), exceptions=(DivisionByZero,)
     )
 
-    if task_fails:
-        error_event = events.pop(0)
-        assert error_event["exception"]["values"][0]["type"] == "ZeroDivisionError"
-        assert error_event["exception"]["values"][0]["mechanism"]["type"] == "huey"
+    sentry_sdk.flush()
 
-    (event,) = events
-    assert event["type"] == "transaction"
-    assert event["transaction"] == "division"
-    assert event["transaction_info"] == {"source": "task"}
+    payloads = [i.payload for i in items]
+    # The task is enqueued without a wrapping span, so in streaming mode no
+    # producer (queue.publish) span is created (see the early return in
+    # patch_enqueue). Only the consumer segment is emitted.
+    assert len(payloads) == 1
+    (execute_span,) = payloads
 
-    if task_fails:
-        assert event["contexts"]["trace"]["status"] == "internal_error"
-    else:
-        assert event["contexts"]["trace"]["status"] == "ok"
-
-    assert "huey_task_id" in event["tags"]
-    assert "huey_task_retry" in event["tags"]
+    assert execute_span["is_segment"]
+    assert execute_span["attributes"]["sentry.op"] == OP.QUEUE_PROCESS
+    assert execute_span["attributes"][SPANDATA.MESSAGING_DESTINATION_NAME] == huey.name
+    assert execute_span["name"] == "division"
+    assert execute_span["status"] == (SpanStatus.ERROR if task_fails else SpanStatus.OK)
 
 
-def test_task_retry(capture_events, init_huey):
+def test_task_retry(capture_items, init_huey):
     huey = init_huey()
     context = {"retry": True}
 
@@ -105,26 +113,70 @@ def test_task_retry(capture_events, init_huey):
             context["retry"] = False
             raise RetryTask()
 
-    events = capture_events()
-    result = execute_huey_task(huey, retry_task, context)
-    (event,) = events
+    items = capture_items("span")
+    execute_huey_task(huey, retry_task, context)
 
-    assert event["transaction"] == "retry_task"
-    assert event["tags"]["huey_task_id"] == result.task.id
+    sentry_sdk.flush()
+
+    payloads = [i.payload for i in items]
+    # The initial enqueue happens without a wrapping span, so no producer
+    # span is created for it. The re-enqueue triggered by RetryTask happens
+    # inside the running consumer segment, so it does get a child span.
+    assert len(payloads) == 2
+
+    re_enqueue_span, execute_span = payloads
+
+    assert re_enqueue_span["attributes"]["sentry.op"] == OP.QUEUE_PUBLISH
+    assert not re_enqueue_span["is_segment"]
+
+    assert execute_span["attributes"]["sentry.op"] == OP.QUEUE_PROCESS
+    assert execute_span["is_segment"]
+    assert execute_span["name"] == "retry_task"
+    assert execute_span["status"] == SpanStatus.OK
+
     assert len(huey) == 1
 
     task = huey.dequeue()
     huey.execute(task)
-    (event, _) = events
 
-    assert event["transaction"] == "retry_task"
-    assert event["tags"]["huey_task_id"] == result.task.id
+    sentry_sdk.flush()
+
+    all_payloads = [i.payload for i in items]
+
+    assert len(all_payloads) == 3
+    retry_span = all_payloads[2]
+
+    assert retry_span["is_segment"]
+    assert retry_span["name"] == "retry_task"
+    assert retry_span["status"] == SpanStatus.OK
     assert len(huey) == 0
+
+
+def test_task_cancel_does_not_override_status(capture_items, init_huey):
+    huey = init_huey()
+
+    @huey.task()
+    def cancel_task():
+        raise CancelExecution()
+
+    items = capture_items("span")
+    execute_huey_task(huey, cancel_task)
+    sentry_sdk.flush()
+
+    payloads = [i.payload for i in items]
+    # Enqueued without a wrapping span -> no producer span in streaming mode.
+    assert len(payloads) == 1
+    (execute_span,) = payloads
+
+    assert execute_span["attributes"]["sentry.op"] == OP.QUEUE_PROCESS
+    assert execute_span["is_segment"]
+    assert execute_span["name"] == "cancel_task"
+    assert execute_span["status"] == SpanStatus.OK
 
 
 @pytest.mark.parametrize("lock_name", ["lock.a", "lock.b"], ids=["locked", "unlocked"])
 @pytest.mark.skipif(HUEY_VERSION < (2, 5), reason="is_locked was added in 2.5")
-def test_task_lock(capture_events, init_huey, lock_name):
+def test_task_lock(capture_items, init_huey, lock_name):
     huey = init_huey()
 
     task_lock_name = "lock.a"
@@ -135,84 +187,147 @@ def test_task_lock(capture_events, init_huey, lock_name):
     def maybe_locked_task():
         pass
 
-    events = capture_events()
-
+    items = capture_items("span")
     with huey.lock_task(lock_name):
         assert huey.is_locked(task_lock_name) == should_be_locked
-        result = execute_huey_task(huey, maybe_locked_task)
+        execute_huey_task(huey, maybe_locked_task)
 
-    (event,) = events
+    sentry_sdk.flush()
 
-    assert event["transaction"] == "maybe_locked_task"
-    assert event["tags"]["huey_task_id"] == result.task.id
-    assert (
-        event["contexts"]["trace"]["status"] == "aborted" if should_be_locked else "ok"
-    )
+    payloads = [i.payload for i in items]
+    # Enqueued without a wrapping span -> no producer span in streaming mode.
+    assert len(payloads) == 1
+    (execute_span,) = payloads
+
+    assert execute_span["attributes"]["sentry.op"] == OP.QUEUE_PROCESS
+
+    assert execute_span["is_segment"]
+    assert execute_span["name"] == "maybe_locked_task"
+    assert execute_span["status"] == SpanStatus.OK
     assert len(huey) == 0
 
 
-def test_huey_enqueue(init_huey, capture_events):
+@pytest.mark.parametrize(
+    "data_collection,expected_args,expected_kwargs",
+    DATA_COLLECTION_QUEUES_CASES,
+)
+def test_task_args_kwargs_data_collection(
+    capture_items,
+    init_huey,
+    data_collection,
+    expected_args,
+    expected_kwargs,
+):
+    huey = init_huey(data_collection=data_collection)
+
+    @huey.task()
+    def division(a, b):
+        return a / b
+
+    items = capture_items("event")
+    execute_huey_task(huey, division, 1, b=0, exceptions=(DivisionByZero,))
+
+    sentry_sdk.flush()
+
+    events = [item.payload for item in items]
+    (event,) = [event for event in events if "exception" in event]
+
+    huey_job = event["extra"]["huey-job"]
+
+    if expected_args is None:
+        assert "args" not in huey_job
+        assert "kwargs" not in huey_job
+    else:
+        assert huey_job["args"] == expected_args
+        assert huey_job["kwargs"] == expected_kwargs
+
+
+def test_huey_enqueue(init_huey, capture_items):
     huey = init_huey()
 
     @huey.task(name="different_task_name")
     def dummy_task():
         pass
 
-    events = capture_events()
+    items = capture_items("span")
 
-    with start_transaction() as transaction:
+    with sentry_sdk.start_span(name="test"):
         dummy_task()
 
-    (event,) = events
+    sentry_sdk.get_client().flush()
 
-    assert event["contexts"]["trace"]["trace_id"] == transaction.trace_id
-    assert event["contexts"]["trace"]["span_id"] == transaction.span_id
+    payloads = [i.payload for i in items]
 
-    assert len(event["spans"])
-    assert event["spans"][0]["op"] == "queue.submit.huey"
-    assert event["spans"][0]["description"] == "different_task_name"
+    enqueue_span = next(
+        p
+        for p in payloads
+        if p.get("attributes", {}).get("sentry.op") == OP.QUEUE_PUBLISH
+    )
+    segment_span = next(p for p in payloads if p.get("is_segment"))
+
+    assert enqueue_span["trace_id"] == segment_span["trace_id"]
+    assert enqueue_span["parent_span_id"] == segment_span["span_id"]
+    assert enqueue_span["name"] == "different_task_name"
+    assert enqueue_span["attributes"]["sentry.op"] == OP.QUEUE_PUBLISH
+    assert enqueue_span["attributes"][SPANDATA.MESSAGING_DESTINATION_NAME] == huey.name
 
 
-def test_huey_propagate_trace(init_huey, capture_events):
+def test_huey_propagate_trace(init_huey, capture_items):
     huey = init_huey()
 
-    events = capture_events()
+    items = capture_items("span")
 
     @huey.task()
     def propagated_trace_task():
         pass
 
-    with start_transaction() as outer_transaction:
+    with sentry_sdk.start_span(name="producer"):
         execute_huey_task(huey, propagated_trace_task)
 
-    assert (
-        events[0]["transaction"] == "propagated_trace_task"
-    )  # the "inner" transaction
-    assert events[0]["contexts"]["trace"]["trace_id"] == outer_transaction.trace_id
+    sentry_sdk.get_client().flush()
+
+    payloads = [i.payload for i in items]
+
+    producer_span = next(p for p in payloads if p.get("name") == "producer")
+    execute_span = next(
+        p
+        for p in payloads
+        if p.get("attributes", {}).get("sentry.op") == OP.QUEUE_PROCESS
+    )
+
+    assert execute_span["name"] == "propagated_trace_task"
+    assert execute_span["trace_id"] == producer_span["trace_id"]
 
 
-def test_span_origin_producer(init_huey, capture_events):
+def test_span_origin_producer(init_huey, capture_items):
     huey = init_huey()
 
     @huey.task(name="different_task_name")
     def dummy_task():
         pass
 
-    events = capture_events()
+    items = capture_items("span")
 
-    with start_transaction():
+    with sentry_sdk.start_span(name="test"):
         dummy_task()
 
-    (event,) = events
+    sentry_sdk.get_client().flush()
 
-    assert event["contexts"]["trace"]["origin"] == "manual"
-    assert event["spans"][0]["origin"] == "auto.queue.huey"
+    payloads = [i.payload for i in items]
+
+    enqueue_span = next(
+        p
+        for p in payloads
+        if p.get("attributes", {}).get("sentry.op") == OP.QUEUE_PUBLISH
+    )
+
+    assert enqueue_span["attributes"]["sentry.origin"] == "auto.queue.huey"
 
 
-def test_span_origin_consumer(init_huey, capture_events):
+def test_span_origin_consumer(init_huey, capture_items):
     huey = init_huey()
 
-    events = capture_events()
+    items = capture_items("span")
 
     @huey.task()
     def propagated_trace_task():
@@ -220,6 +335,187 @@ def test_span_origin_consumer(init_huey, capture_events):
 
     execute_huey_task(huey, propagated_trace_task)
 
-    (event,) = events
+    sentry_sdk.get_client().flush()
 
-    assert event["contexts"]["trace"]["origin"] == "auto.queue.huey"
+    payloads = [i.payload for i in items]
+
+    execute_span = next(
+        p
+        for p in payloads
+        if p.get("attributes", {}).get("sentry.op") == OP.QUEUE_PROCESS
+    )
+
+    assert execute_span["attributes"]["sentry.origin"] == "auto.queue.huey"
+
+
+@pytest.mark.skipif(HUEY_VERSION < (3, 0), reason="group was added in 3.0")
+def test_huey_enqueue_group(init_huey, capture_items):
+    huey = init_huey()
+
+    @huey.task()
+    def task1():
+        pass
+
+    @huey.task()
+    def task2():
+        pass
+
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name="submission"):
+        huey.enqueue(group([task1.s(), task2.s()]))
+
+    for _ in range(2):
+        task = huey.dequeue()
+        huey.execute(task)
+
+    sentry_sdk.flush()
+    assert len(items) == 6
+
+    (
+        task1_enqueue_span,
+        task2_enqueue_span,
+        group_span,
+        submission_span,
+        task1_execute_span,
+        task2_execute_span,
+    ) = [i.payload for i in items]
+
+    # The enqueue happens inside a wrapping span, so the group producer
+    # tree is created and parented under that segment.
+    assert submission_span["is_segment"]
+    assert submission_span["name"] == "submission"
+    assert not group_span["is_segment"]
+    assert not task1_enqueue_span["is_segment"]
+    assert not task2_enqueue_span["is_segment"]
+    assert task1_execute_span["is_segment"]
+    assert task2_execute_span["is_segment"]
+
+    assert group_span["parent_span_id"] == submission_span["span_id"]
+    assert group_span["name"] == "Huey Task Group"
+    assert group_span["status"] == "ok"
+    assert group_span["attributes"]["sentry.op"] == OP.QUEUE_PUBLISH
+    assert group_span["attributes"]["sentry.origin"] == "auto.queue.huey"
+
+    assert task1_enqueue_span["name"] == "task1"
+    assert task1_enqueue_span["status"] == "ok"
+    assert task1_enqueue_span["parent_span_id"] == group_span["span_id"]
+    assert task1_enqueue_span["attributes"]["sentry.segment.name"] == "submission"
+    assert task1_enqueue_span["attributes"]["sentry.op"] == OP.QUEUE_PUBLISH
+    assert task1_enqueue_span["attributes"]["sentry.origin"] == "auto.queue.huey"
+
+    assert task2_enqueue_span["name"] == "task2"
+    assert task2_enqueue_span["status"] == "ok"
+    assert task2_enqueue_span["parent_span_id"] == group_span["span_id"]
+    assert task2_enqueue_span["attributes"]["sentry.segment.name"] == "submission"
+    assert task2_enqueue_span["attributes"]["sentry.op"] == OP.QUEUE_PUBLISH
+    assert task2_enqueue_span["attributes"]["sentry.origin"] == "auto.queue.huey"
+
+    assert task1_execute_span["name"] == "task1"
+    assert task1_execute_span["status"] == "ok"
+    assert task1_execute_span["attributes"]["messaging.message.system"] == "huey"
+    assert task1_execute_span["parent_span_id"] == task1_enqueue_span["span_id"]
+    assert task1_execute_span["attributes"]["sentry.op"] == OP.QUEUE_PROCESS
+    assert task1_execute_span["attributes"]["sentry.origin"] == "auto.queue.huey"
+    assert (
+        task1_execute_span["attributes"]["sentry.segment.name.source"]
+        == SegmentNameSource.TASK
+    )
+    assert task1_execute_span["attributes"]["messaging.message.id"] is not None
+    assert task1_execute_span["attributes"]["messaging.message.retry.count"] == 0
+
+    assert task2_execute_span["name"] == "task2"
+    assert task2_execute_span["status"] == "ok"
+    assert task2_execute_span["parent_span_id"] == task2_enqueue_span["span_id"]
+    assert task2_execute_span["attributes"]["messaging.message.system"] == "huey"
+    assert task2_execute_span["attributes"]["sentry.op"] == OP.QUEUE_PROCESS
+    assert task2_execute_span["attributes"]["sentry.origin"] == "auto.queue.huey"
+    assert (
+        task2_execute_span["attributes"]["sentry.segment.name.source"]
+        == SegmentNameSource.TASK
+    )
+
+
+@pytest.mark.skipif(HUEY_VERSION < (3, 0), reason="chord was added in 3.0")
+def test_huey_enqueue_chord(init_huey, capture_items):
+    huey = init_huey()
+
+    @huey.task()
+    def task1():
+        pass
+
+    @huey.task()
+    def task2(results):
+        pass
+
+    items = capture_items("span")
+    with sentry_sdk.start_span(name="submission"):
+        huey.enqueue(chord([task1.s()], task2.s()))
+
+    for _ in range(2):
+        task = huey.dequeue()
+        huey.execute(task)
+
+    sentry_sdk.flush()
+    assert len(items) == 6
+
+    (
+        task1_enqueue_span,
+        chord_span,
+        submission_span,
+        task2_enqueue_span,
+        task1_execute_span,
+        task2_execute_span,
+    ) = [i.payload for i in items]
+
+    # The enqueue happens inside a wrapping span, so the chord producer
+    # tree is created and parented under that segment.
+    assert submission_span["is_segment"]
+    assert submission_span["name"] == "submission"
+    assert not chord_span["is_segment"]
+    assert not task1_enqueue_span["is_segment"]
+    assert not task2_enqueue_span["is_segment"]
+    assert task1_execute_span["is_segment"]
+    assert task2_execute_span["is_segment"]
+
+    assert chord_span["parent_span_id"] == submission_span["span_id"]
+    assert chord_span["name"] == "Huey Chord"
+    assert chord_span["status"] == "ok"
+    assert chord_span["attributes"]["sentry.op"] == OP.QUEUE_PUBLISH
+    assert chord_span["attributes"]["sentry.origin"] == "auto.queue.huey"
+
+    assert task1_enqueue_span["name"] == "task1"
+    assert task1_enqueue_span["status"] == "ok"
+    assert task1_enqueue_span["parent_span_id"] == chord_span["span_id"]
+    assert task1_enqueue_span["attributes"]["sentry.segment.name"] == "submission"
+    assert task1_enqueue_span["attributes"]["sentry.op"] == OP.QUEUE_PUBLISH
+    assert task1_enqueue_span["attributes"]["sentry.origin"] == "auto.queue.huey"
+
+    assert task1_execute_span["name"] == "task1"
+    assert task1_execute_span["status"] == "ok"
+    assert task1_execute_span["attributes"]["messaging.message.system"] == "huey"
+    assert task1_execute_span["parent_span_id"] == task1_enqueue_span["span_id"]
+    assert task1_execute_span["attributes"]["sentry.op"] == OP.QUEUE_PROCESS
+    assert task1_execute_span["attributes"]["sentry.origin"] == "auto.queue.huey"
+    assert (
+        task1_execute_span["attributes"]["sentry.segment.name.source"]
+        == SegmentNameSource.TASK
+    )
+    # chord callback (task2) is enqueued during task1's execution
+    assert task2_enqueue_span["name"] == "task2"
+    assert task2_enqueue_span["status"] == "ok"
+    assert task2_enqueue_span["parent_span_id"] == task1_execute_span["span_id"]
+    assert task2_enqueue_span["attributes"]["sentry.segment.name"] == "task1"
+    assert task2_enqueue_span["attributes"]["sentry.op"] == OP.QUEUE_PUBLISH
+    assert task2_enqueue_span["attributes"]["sentry.origin"] == "auto.queue.huey"
+
+    assert task2_execute_span["name"] == "task2"
+    assert task2_execute_span["status"] == "ok"
+    assert task2_execute_span["parent_span_id"] == task2_enqueue_span["span_id"]
+    assert task2_execute_span["attributes"]["messaging.message.system"] == "huey"
+    assert task2_execute_span["attributes"]["sentry.op"] == OP.QUEUE_PROCESS
+    assert task2_execute_span["attributes"]["sentry.origin"] == "auto.queue.huey"
+    assert (
+        task2_execute_span["attributes"]["sentry.segment.name.source"]
+        == SegmentNameSource.TASK
+    )

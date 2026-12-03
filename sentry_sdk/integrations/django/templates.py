@@ -1,28 +1,16 @@
 import functools
+from typing import TYPE_CHECKING
 
 from django.template import TemplateSyntaxError
+from django.template.base import Origin
 from django.utils.safestring import mark_safe
-from django import VERSION as DJANGO_VERSION
 
 import sentry_sdk
 from sentry_sdk.consts import OP
 from sentry_sdk.utils import ensure_integration_enabled
 
-from typing import TYPE_CHECKING
-
 if TYPE_CHECKING:
-    from typing import Any
-    from typing import Dict
-    from typing import Optional
-    from typing import Iterator
-    from typing import Tuple
-
-try:
-    # support Django 1.9
-    from django.template.base import Origin
-except ImportError:
-    # backward compatibility
-    from django.template.loader import LoaderOrigin as Origin
+    from typing import Any, Dict, Iterator, Optional, Tuple
 
 
 def get_template_frame_from_exception(
@@ -57,27 +45,30 @@ def _get_template_name_description(template_name: str) -> str:
 
 
 def patch_templates() -> None:
-    from django.template.response import SimpleTemplateResponse
-    from sentry_sdk.integrations.django import DjangoIntegration
+    from django.template.response import SimpleTemplateResponse  # noqa: PLC0415
+
+    from sentry_sdk.integrations.django import DjangoIntegration  # noqa: PLC0415
 
     real_rendered_content = SimpleTemplateResponse.rendered_content
 
     @property  # type: ignore
     @ensure_integration_enabled(DjangoIntegration, real_rendered_content.fget)
     def rendered_content(self: "SimpleTemplateResponse") -> str:
+        if sentry_sdk.get_current_span() is None:
+            return real_rendered_content.fget(self)
+
         with sentry_sdk.start_span(
-            op=OP.TEMPLATE_RENDER,
             name=_get_template_name_description(self.template_name),
-            origin=DjangoIntegration.origin,
-        ) as span:
-            span.set_data("context", self.context_data)
+            attributes={
+                "sentry.op": OP.TEMPLATE_RENDER,
+                "sentry.origin": DjangoIntegration.origin,
+            },
+        ):
             return real_rendered_content.fget(self)
 
     SimpleTemplateResponse.rendered_content = rendered_content
 
-    if DJANGO_VERSION < (1, 7):
-        return
-    import django.shortcuts
+    import django.shortcuts  # noqa: PLC0415
 
     real_render = django.shortcuts.render
 
@@ -97,12 +88,16 @@ def patch_templates() -> None:
                 sentry_sdk.get_current_scope().trace_propagation_meta()
             )
 
+        if sentry_sdk.get_current_span() is None:
+            return real_render(request, template_name, context, *args, **kwargs)
+
         with sentry_sdk.start_span(
-            op=OP.TEMPLATE_RENDER,
             name=_get_template_name_description(template_name),
-            origin=DjangoIntegration.origin,
-        ) as span:
-            span.set_data("context", context)
+            attributes={
+                "sentry.op": OP.TEMPLATE_RENDER,
+                "sentry.origin": DjangoIntegration.origin,
+            },
+        ):
             return real_render(request, template_name, context, *args, **kwargs)
 
     django.shortcuts.render = render

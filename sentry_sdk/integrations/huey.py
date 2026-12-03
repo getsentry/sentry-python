@@ -1,39 +1,52 @@
 import sys
 from datetime import datetime
+from functools import wraps
+from typing import TYPE_CHECKING
 
 import sentry_sdk
-from sentry_sdk.api import continue_trace, get_baggage, get_traceparent
-from sentry_sdk.consts import OP, SPANSTATUS
-from sentry_sdk.integrations import DidNotEnable, Integration
-from sentry_sdk.scope import should_send_default_pii
-from sentry_sdk.tracing import (
+from sentry_sdk.api import get_baggage, get_traceparent
+from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.crons import monitor
+from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
+from sentry_sdk.traces import (
     BAGGAGE_HEADER_NAME,
     SENTRY_TRACE_HEADER_NAME,
-    TransactionSource,
+    SegmentNameSource,
+    Span,
+    SpanStatus,
 )
 from sentry_sdk.utils import (
+    _register_control_flow_exception,
     capture_internal_exceptions,
     ensure_integration_enabled,
     event_from_exception,
-    SENSITIVE_DATA_SUBSTITUTE,
+    logger,
+    match_regex_list,
+    parse_version,
     reraise,
 )
 
-from typing import TYPE_CHECKING
-
 if TYPE_CHECKING:
-    from typing import Any, Callable, Optional, Union, TypeVar
+    from typing import Any, Callable, List, Optional, TypeVar, Union
 
-    from sentry_sdk._types import EventProcessor, Event, Hint
+    from sentry_sdk._types import Event, EventProcessor, Hint, MonitorConfig
     from sentry_sdk.utils import ExcInfo
 
     F = TypeVar("F", bound=Callable[..., Any])
 
 try:
-    from huey.api import Huey, Result, ResultGroup, Task, PeriodicTask
+    from huey import __version__ as HUEY_VERSION
+    from huey.api import Huey, PeriodicTask, Result, ResultGroup, Task, crontab
     from huey.exceptions import CancelExecution, RetryTask, TaskLockedException
 except ImportError:
-    raise DidNotEnable("Huey is not installed")
+    raise DidNotEnable("Huey is not installed or incompatible")
+
+try:
+    from huey.api import chord as HueyChord
+    from huey.api import group as HueyGroup
+except ImportError:
+    HueyChord = None
+    HueyGroup = None
 
 
 HUEY_CONTROL_FLOW_EXCEPTIONS = (CancelExecution, RetryTask, TaskLockedException)
@@ -43,10 +56,24 @@ class HueyIntegration(Integration):
     identifier = "huey"
     origin = f"auto.queue.{identifier}"
 
+    def __init__(
+        self,
+        monitor_periodic_tasks: bool = False,
+        exclude_periodic_tasks: "Optional[List[str]]" = None,
+    ) -> None:
+        self.monitor_periodic_tasks = monitor_periodic_tasks
+        self.exclude_periodic_tasks = exclude_periodic_tasks
+
     @staticmethod
     def setup_once() -> None:
+        version = parse_version(HUEY_VERSION)
+        _check_minimum_version(HueyIntegration, version)
+
         patch_enqueue()
         patch_execute()
+        _register_control_flow_exception(
+            [CancelExecution, RetryTask, TaskLockedException]
+        )
 
 
 def patch_enqueue() -> None:
@@ -54,22 +81,48 @@ def patch_enqueue() -> None:
 
     @ensure_integration_enabled(HueyIntegration, old_enqueue)
     def _sentry_enqueue(
-        self: "Huey", task: "Task"
+        self: "Huey", item: "Any"
     ) -> "Optional[Union[Result, ResultGroup]]":
-        with sentry_sdk.start_span(
-            op=OP.QUEUE_SUBMIT_HUEY,
-            name=task.name,
-            origin=HueyIntegration.origin,
-        ):
-            if not isinstance(task, PeriodicTask):
-                # Attach trace propagation data to task kwargs. We do
-                # not do this for periodic tasks, as these don't
-                # really have an originating transaction.
-                task.kwargs["sentry_headers"] = {
+        if HueyChord is not None and isinstance(item, HueyChord):
+            span_name = "Huey Chord"
+        elif HueyGroup is not None and isinstance(item, HueyGroup):
+            span_name = "Huey Task Group"
+        else:
+            span_name = item.name
+
+        no_headers_types = (PeriodicTask,) + tuple(
+            t for t in [HueyGroup, HueyChord] if t is not None
+        )
+
+        if sentry_sdk.get_current_span() is None:
+            if not isinstance(item, no_headers_types):
+                item.kwargs["sentry_headers"] = {
                     BAGGAGE_HEADER_NAME: get_baggage(),
                     SENTRY_TRACE_HEADER_NAME: get_traceparent(),
                 }
-            return old_enqueue(self, task)
+            return old_enqueue(self, item)
+
+        with sentry_sdk.start_span(
+            name=span_name,
+            attributes={
+                "sentry.op": OP.QUEUE_PUBLISH,
+                "sentry.origin": HueyIntegration.origin,
+                SPANDATA.MESSAGING_DESTINATION_NAME: self.name,
+            },
+        ):
+            if not isinstance(item, no_headers_types):
+                # Attach trace propagation data to task kwargs. We do
+                # not do this for periodic tasks, as these don't
+                # really have an originating transaction.
+                # Additionally, we do not do this for Huey groups or chords, as enqueue will
+                # recursively call this method for each task within the list, resulting
+                # in the trace propagation data being attached to each task individually
+                # (which we want)
+                item.kwargs["sentry_headers"] = {
+                    BAGGAGE_HEADER_NAME: get_baggage(),
+                    SENTRY_TRACE_HEADER_NAME: get_traceparent(),
+                }
+            return old_enqueue(self, item)
 
     Huey.enqueue = _sentry_enqueue
 
@@ -81,20 +134,18 @@ def _make_event_processor(task: "Any") -> "EventProcessor":
             tags["huey_task_id"] = task.id
             tags["huey_task_retry"] = task.default_retries > task.retries
             extra = event.setdefault("extra", {})
-            extra["huey-job"] = {
+
+            huey_job = {
                 "task": task.name,
-                "args": (
-                    task.args
-                    if should_send_default_pii()
-                    else SENSITIVE_DATA_SUBSTITUTE
-                ),
-                "kwargs": (
-                    task.kwargs
-                    if should_send_default_pii()
-                    else SENSITIVE_DATA_SUBSTITUTE
-                ),
                 "retry": (task.default_retries or 0) - task.retries,
             }
+
+            client_options = sentry_sdk.get_client().options
+            if client_options["data_collection"]["queues"]:
+                huey_job["args"] = task.args
+                huey_job["kwargs"] = task.kwargs
+
+            extra["huey-job"] = huey_job
 
         return event
 
@@ -103,15 +154,16 @@ def _make_event_processor(task: "Any") -> "EventProcessor":
 
 def _capture_exception(exc_info: "ExcInfo") -> None:
     scope = sentry_sdk.get_current_scope()
-
     if exc_info[0] in HUEY_CONTROL_FLOW_EXCEPTIONS:
-        scope.transaction.set_status(SPANSTATUS.ABORTED)
+        if type(scope._span) is Span:
+            scope._span._segment.status = SpanStatus.OK
         return
 
-    scope.transaction.set_status(SPANSTATUS.INTERNAL_ERROR)
+    if type(scope._span) is Span:
+        scope._span._segment.status = SpanStatus.ERROR
+
     event, hint = event_from_exception(
         exc_info,
-        client_options=sentry_sdk.get_client().options,
         mechanism={"type": HueyIntegration.identifier, "handled": False},
     )
     scope.capture_event(event, hint=hint)
@@ -146,21 +198,118 @@ def patch_execute() -> None:
                 scope.add_event_processor(_make_event_processor(task))
 
             sentry_headers = task.kwargs.pop("sentry_headers", None)
-
-            transaction = continue_trace(
-                sentry_headers or {},
+            headers = sentry_headers or {}
+            sentry_sdk.continue_trace(headers)
+            span_ctx = sentry_sdk.start_span(
                 name=task.name,
-                op=OP.QUEUE_TASK_HUEY,
-                source=TransactionSource.TASK,
-                origin=HueyIntegration.origin,
+                attributes={
+                    "sentry.op": OP.QUEUE_PROCESS,
+                    "sentry.origin": HueyIntegration.origin,
+                    "sentry.segment.name.source": SegmentNameSource.TASK,
+                    SPANDATA.MESSAGING_DESTINATION_NAME: self.name,
+                    "messaging.message.id": task.id,
+                    "messaging.message.system": "huey",
+                    "messaging.message.retry.count": (task.default_retries or 0)
+                    - task.retries,
+                },
+                parent_span=None,
             )
-            transaction.set_status(SPANSTATUS.OK)
 
             if not getattr(task, "_sentry_is_patched", False):
                 task.execute = _wrap_task_execute(task.execute)
+                with capture_internal_exceptions():
+                    task.execute = _monitor_periodic_task(self, task, task.execute)
                 task._sentry_is_patched = True
 
-            with sentry_sdk.start_transaction(transaction):
+            with span_ctx:
                 return old_execute(self, task, timestamp)
 
     Huey._execute = _sentry_execute
+
+
+def _monitor_periodic_task(
+    huey: "Huey", task: "Task", execute: "Callable[..., Any]"
+) -> "Callable[..., Any]":
+    integration = sentry_sdk.get_client().get_integration(HueyIntegration)
+    if (
+        integration is None
+        or not integration.monitor_periodic_tasks
+        or not isinstance(task, PeriodicTask)
+        or match_regex_list(task.name, integration.exclude_periodic_tasks)
+    ):
+        return execute
+
+    monitor_config = _get_monitor_config(huey, task)
+    if monitor_config is None:
+        logger.debug(
+            "Not monitoring Huey periodic task %r: its schedule can't be "
+            "expressed as a Sentry Crons schedule.",
+            task.name,
+        )
+        return execute
+
+    @wraps(execute)
+    def _sentry_monitored_execute(*args: "Any", **kwargs: "Any") -> "Any":
+        with monitor(monitor_slug=task.name, monitor_config=monitor_config):
+            return execute(*args, **kwargs)
+
+    return _sentry_monitored_execute
+
+
+_CRONTAB_CODE = crontab().__code__
+
+
+def _get_closure_var(func: "Any", name: str) -> "Any":
+    code = getattr(func, "__code__", None)
+    closure = getattr(func, "__closure__", None)
+    if code is None or closure is None or name not in code.co_freevars:
+        return None
+    return closure[code.co_freevars.index(name)].cell_contents
+
+
+def _get_crontab_field(values: "List[int]", first: int, last: int) -> str:
+    full = list(range(first, last + 1))
+    if values == full:
+        return "*"
+    if len(values) > 2:
+        step = values[1] - values[0]
+        if values == list(range(values[0], values[-1] + 1, step)):
+            if step == 1:
+                return "%d-%d" % (values[0], values[-1])
+            if values == full[::step]:
+                return "*/%d" % step
+            return "%d-%d/%d" % (values[0], values[-1], step)
+    return ",".join(str(v) for v in values)
+
+
+def _get_monitor_config(huey: "Huey", task: "Task") -> "Optional[MonitorConfig]":
+    # Huey only evaluates crontabs in UTC when `utc=True` (the default).
+    if not huey.utc:
+        return None
+
+    # `periodic_task` wraps the `crontab()` validator in a method.
+    validate = _get_closure_var(type(task).validate_datetime, "validate_datetime")
+    if getattr(validate, "__code__", None) is not _CRONTAB_CODE:
+        return None
+    months, days, weekdays, hours, minutes = _get_closure_var(validate, "cron_settings")
+    if not (months and days and weekdays and hours and minutes):
+        return None
+
+    day = _get_crontab_field(days, 1, 31)
+    # Huey 3 expands "*" to 0-7, with 7 also meaning Sunday.
+    weekday = _get_crontab_field(sorted({v % 7 for v in weekdays}), 0, 6)
+    # Huey requires both to match, cron requires either.
+    if day != "*" and weekday != "*":
+        return None
+
+    fields = (
+        _get_crontab_field(minutes, 0, 59),
+        _get_crontab_field(hours, 0, 23),
+        day,
+        _get_crontab_field(months, 1, 12),
+        weekday,
+    )
+    return {
+        "schedule": {"type": "crontab", "value": " ".join(fields)},
+        "timezone": "UTC",
+    }

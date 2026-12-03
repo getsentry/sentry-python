@@ -1,26 +1,25 @@
+from typing import TYPE_CHECKING
+
+import sentry_sdk
 from sentry_sdk.consts import SPANDATA
 from sentry_sdk.integrations.redis.consts import (
     _COMMANDS_INCLUDING_SENSITIVE_DATA,
     _MAX_NUM_ARGS,
-    _MAX_NUM_COMMANDS,
     _MULTI_KEY_COMMANDS,
     _SINGLE_KEY_COMMANDS,
 )
-from sentry_sdk.scope import should_send_default_pii
+from sentry_sdk.traces import Span
 from sentry_sdk.utils import SENSITIVE_DATA_SUBSTITUTE
-
-from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from typing import Any, Optional, Sequence
-    from sentry_sdk.tracing import Span
 
 
 def _get_safe_command(name: str, args: "Sequence[Any]") -> str:
     command_parts = [name]
 
     name_low = name.lower()
-    send_default_pii = should_send_default_pii()
+    client_options = sentry_sdk.get_client().options
 
     for i, arg in enumerate(args):
         if i > _MAX_NUM_ARGS:
@@ -34,7 +33,7 @@ def _get_safe_command(name: str, args: "Sequence[Any]") -> str:
         if arg_is_the_key:
             command_parts.append(repr(arg))
         else:
-            if send_default_pii:
+            if client_options["data_collection"]["database_query_data"]:
                 command_parts.append(repr(arg))
             else:
                 command_parts.append(SENSITIVE_DATA_SUBSTITUTE)
@@ -104,42 +103,23 @@ def _parse_rediscluster_command(command: "Any") -> "Sequence[Any]":
     return command.args
 
 
-def _set_pipeline_data(
-    span: "Span",
-    is_cluster: bool,
-    get_command_args_fn: "Any",
-    is_transaction: bool,
-    commands_seq: "Sequence[Any]",
-) -> None:
-    span.set_tag("redis.is_cluster", is_cluster)
-    span.set_tag("redis.transaction", is_transaction)
-
-    commands = []
-    for i, arg in enumerate(commands_seq):
-        if i >= _MAX_NUM_COMMANDS:
-            break
-
-        command = get_command_args_fn(arg)
-        commands.append(_get_safe_command(command[0], command[1:]))
-
-    span.set_data(
-        "redis.commands",
-        {
-            "count": len(commands_seq),
-            "first_ten": commands,
-        },
-    )
-
-
 def _set_client_data(span: "Span", is_cluster: bool, name: str, *args: "Any") -> None:
-    span.set_tag("redis.is_cluster", is_cluster)
     if name:
-        span.set_tag("redis.command", name)
-        span.set_tag(SPANDATA.DB_OPERATION, name)
+        span.set_attribute(SPANDATA.DB_OPERATION_NAME, name)
 
-    if name and args:
-        name_low = name.lower()
-        if (name_low in _SINGLE_KEY_COMMANDS) or (
-            name_low in _MULTI_KEY_COMMANDS and len(args) == 1
-        ):
-            span.set_tag("redis.key", args[0])
+    key = _extract_key(name, args)
+    if key is not None:
+        span.set_attribute("db.redis.key", key)
+
+
+def _extract_key(name: str, args: "Any") -> "Optional[str]":
+    if not name or not args:
+        return None
+
+    name_low = name.lower()
+    if (name_low in _SINGLE_KEY_COMMANDS) or (
+        name_low in _MULTI_KEY_COMMANDS and len(args) == 1
+    ):
+        return args[0]
+
+    return None

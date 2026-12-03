@@ -1,83 +1,78 @@
 import os
-import uuid
 import random
 import socket
+import uuid
 from collections.abc import Mapping
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from importlib import import_module
-from typing import TYPE_CHECKING, List, Dict, cast, overload
-import warnings
+from typing import TYPE_CHECKING, Dict, cast, overload
 
-import sentry_sdk
-from sentry_sdk._compat import PY37, check_uwsgi_thread_support
+from sentry_sdk._compat import check_uwsgi_thread_support
+from sentry_sdk._log_batcher import LogBatcher
 from sentry_sdk._metrics_batcher import MetricsBatcher
 from sentry_sdk._span_batcher import SpanBatcher
+from sentry_sdk.consts import (
+    DEFAULT_MAX_VALUE_LENGTH,
+    DEFAULT_OPTIONS,
+    VERSION,
+    ClientConstructor,
+)
+from sentry_sdk.data_collection import (
+    _resolve_data_collection,
+)
+from sentry_sdk.envelope import Envelope, Item
+from sentry_sdk.integrations import setup_integrations
+from sentry_sdk.monitor import Monitor
+from sentry_sdk.profiler.continuous_profiler import setup_continuous_profiler
+from sentry_sdk.serializer import serialize
+from sentry_sdk.sessions import SessionFlusher
+from sentry_sdk.traces import Span, trace
+from sentry_sdk.transport import (
+    AsyncHttpTransport,
+    HttpTransportCore,
+    make_transport,
+)
 from sentry_sdk.utils import (
     AnnotatedValue,
-    ContextVar,
     capture_internal_exceptions,
     current_stacktrace,
     env_to_bool,
     format_timestamp,
-    get_sdk_name,
-    get_type_name,
-    get_default_release,
-    handle_in_app,
-    is_gevent,
-    logger,
     get_before_send_log,
     get_before_send_metric,
-    has_logs_enabled,
-    has_metrics_enabled,
+    get_before_send_span,
+    get_default_release,
+    get_sdk_name,
+    get_type_name,
+    handle_in_app,
+    logger,
 )
-from sentry_sdk.serializer import serialize
-from sentry_sdk.tracing import trace
-from sentry_sdk.tracing_utils import has_span_streaming_enabled
-from sentry_sdk.transport import BaseHttpTransport, make_transport
-from sentry_sdk.consts import (
-    SPANDATA,
-    DEFAULT_MAX_VALUE_LENGTH,
-    DEFAULT_OPTIONS,
-    INSTRUMENTER,
-    VERSION,
-    ClientConstructor,
-)
-from sentry_sdk.integrations import _DEFAULT_INTEGRATIONS, setup_integrations
-from sentry_sdk.integrations.dedupe import DedupeIntegration
-from sentry_sdk.sessions import SessionFlusher
-from sentry_sdk.envelope import Envelope
-from sentry_sdk.profiler.continuous_profiler import setup_continuous_profiler
-from sentry_sdk.profiler.transaction_profiler import (
-    has_profiling_enabled,
-    Profile,
-    setup_profiler,
-)
-from sentry_sdk.scrubber import EventScrubber
-from sentry_sdk.monitor import Monitor
 
 if TYPE_CHECKING:
-    from typing import Any
-    from typing import Callable
-    from typing import Optional
-    from typing import Sequence
-    from typing import Type
-    from typing import Union
-    from typing import TypeVar
+    from typing import Any, Callable, Optional, Sequence, Type, TypeVar, Union
 
-    from sentry_sdk._types import Event, Hint, SDKInfo, Log, Metric, EventDataCategory
+    from sentry_sdk._log_batcher import LogBatcher
+    from sentry_sdk._metrics_batcher import MetricsBatcher
+    from sentry_sdk._types import (
+        Event,
+        EventDataCategory,
+        Hint,
+        Log,
+        Metric,
+        SDKInfo,
+    )
     from sentry_sdk.integrations import Integration
     from sentry_sdk.scope import Scope
     from sentry_sdk.session import Session
     from sentry_sdk.spotlight import SpotlightClient
-    from sentry_sdk.traces import StreamedSpan
-    from sentry_sdk.transport import Transport, Item
-    from sentry_sdk._log_batcher import LogBatcher
-    from sentry_sdk._metrics_batcher import MetricsBatcher
+    from sentry_sdk.traces import Span
+    from sentry_sdk.transport import Item, Transport
     from sentry_sdk.utils import Dsn
 
     I = TypeVar("I", bound=Integration)  # noqa: E741
 
-_client_init_debug = ContextVar("client_init_debug")
+_client_init_debug: "ContextVar[bool]" = ContextVar("client_init_debug")
 
 
 SDK_INFO: "SDKInfo" = {
@@ -123,9 +118,6 @@ def _get_options(*args: "Optional[str]", **kwargs: "Any") -> "Dict[str, Any]":
     if rv["server_name"] is None and hasattr(socket, "gethostname"):
         rv["server_name"] = socket.gethostname()
 
-    if rv["instrumenter"] is None:
-        rv["instrumenter"] = INSTRUMENTER.SENTRY
-
     if rv["project_root"] is None:
         try:
             project_root = os.getcwd()
@@ -134,15 +126,7 @@ def _get_options(*args: "Optional[str]", **kwargs: "Any") -> "Dict[str, Any]":
 
         rv["project_root"] = project_root
 
-    if rv["enable_tracing"] is True and rv["traces_sample_rate"] is None:
-        rv["traces_sample_rate"] = 1.0
-
-    if rv["event_scrubber"] is None:
-        rv["event_scrubber"] = EventScrubber(
-            send_default_pii=(
-                False if rv["send_default_pii"] is None else rv["send_default_pii"]
-            )
-        )
+    rv["data_collection"] = _resolve_data_collection(rv)
 
     if rv["socket_options"] and not isinstance(rv["socket_options"], list):
         logger.warning(
@@ -155,22 +139,7 @@ def _get_options(*args: "Optional[str]", **kwargs: "Any") -> "Dict[str, Any]":
             env_to_bool(os.environ.get("SENTRY_KEEP_ALIVE"), strict=True) or False
         )
 
-    if rv["enable_tracing"] is not None:
-        warnings.warn(
-            "The `enable_tracing` parameter is deprecated. Please use `traces_sample_rate` instead.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-
     return rv
-
-
-try:
-    # Python 3.6+
-    module_not_found_error = ModuleNotFoundError
-except Exception:
-    # Older Python versions
-    module_not_found_error = ImportError  # type: ignore
 
 
 class BaseClient:
@@ -183,9 +152,10 @@ class BaseClient:
     spotlight: "Optional[SpotlightClient]" = None
 
     def __init__(self, options: "Optional[Dict[str, Any]]" = None) -> None:
-        self.options: "Dict[str, Any]" = (
-            options if options is not None else DEFAULT_OPTIONS
-        )
+        if options is None:
+            options = dict(DEFAULT_OPTIONS)
+            options["data_collection"] = _resolve_data_collection(options)
+        self.options: "Dict[str, Any]" = options
 
         self.transport: "Optional[Transport]" = None
         self.monitor: "Optional[Monitor]" = None
@@ -208,9 +178,6 @@ class BaseClient:
     def parsed_dsn(self) -> "Optional[Dsn]":
         return None
 
-    def should_send_default_pii(self) -> bool:
-        return False
-
     def is_active(self) -> bool:
         """
         .. versionadded:: 2.0.0
@@ -228,7 +195,7 @@ class BaseClient:
     def _capture_metric(self, metric: "Metric", scope: "Scope") -> None:
         pass
 
-    def _capture_span(self, span: "StreamedSpan", scope: "Scope") -> None:
+    def _capture_span(self, span: "Span", scope: "Scope") -> None:
         pass
 
     def capture_session(self, *args: "Any", **kwargs: "Any") -> None:
@@ -251,6 +218,12 @@ class BaseClient:
         return None
 
     def flush(self, *args: "Any", **kwargs: "Any") -> None:
+        return None
+
+    async def close_async(self, *args: "Any", **kwargs: "Any") -> None:
+        return None
+
+    async def flush_async(self, *args: "Any", **kwargs: "Any") -> None:
         return None
 
     def __enter__(self) -> "BaseClient":
@@ -277,7 +250,7 @@ class _Client(BaseClient):
     the client options as keyword arguments and optionally the DSN as first
     argument.
 
-    Alias of :py:class:`sentry_sdk.Client`. (Was created for better intelisense support)
+    Alias of :py:class:`sentry_sdk.Client`. (Was created for better IntelliSense support)
     """
 
     def __init__(self, *args: "Any", **kwargs: "Any") -> None:
@@ -295,11 +268,19 @@ class _Client(BaseClient):
         self, functions_to_trace: "Sequence[Dict[str, str]]"
     ) -> None:
         """
-        Instruments the functions given in the list `functions_to_trace` with the `@sentry_sdk.tracing.trace` decorator.
+        Instruments the functions given in the list `functions_to_trace` with a trace decorator.
         """
         for function in functions_to_trace:
             class_name = None
             function_qualname = function["qualified_name"]
+
+            if "." not in function_qualname:
+                logger.warning(
+                    "Can not enable tracing for '%s'. Please provide the fully qualified name including the module (e.g. 'mymodule.my_function').",
+                    function_qualname,
+                )
+                continue
+
             module_name, function_name = function_qualname.rsplit(".", 1)
 
             try:
@@ -310,7 +291,7 @@ class _Client(BaseClient):
                 function_obj = getattr(module_obj, function_name)
                 setattr(module_obj, function_name, trace(function_obj))
                 logger.debug("Enabled tracing for %s", function_qualname)
-            except module_not_found_error:
+            except ModuleNotFoundError:
                 try:
                     # Try to import a class
                     # ex: "mymodule.submodule.MyClassName.member_function"
@@ -368,6 +349,12 @@ class _Client(BaseClient):
 
         try:
             _client_init_debug.set(self.options["debug"])
+
+            if self.options["trace_lifecycle"] not in (None, "stream"):
+                logger.warning(
+                    "Span streaming is the only tracing mode. Ignoring unknown trace_lifecycle value."
+                )
+
             self.transport = make_transport(self.options)
 
             self.monitor = None
@@ -377,41 +364,30 @@ class _Client(BaseClient):
 
             # Setup Spotlight before creating batchers so _capture_envelope can use it.
             # setup_spotlight handles all config/env var resolution per the SDK spec.
-            from sentry_sdk.spotlight import setup_spotlight
+            from sentry_sdk.spotlight import setup_spotlight  # noqa: PLC0415
 
             self.spotlight = setup_spotlight(self.options)
             if self.spotlight is not None and not self.options["dsn"]:
                 sample_all = lambda *_args, **_kwargs: 1.0
-                self.options["send_default_pii"] = True
                 self.options["error_sampler"] = sample_all
                 self.options["traces_sampler"] = sample_all
-                self.options["profiles_sampler"] = sample_all
 
             self.session_flusher = SessionFlusher(capture_func=_capture_envelope)
 
-            self.log_batcher = None
+            self.log_batcher = LogBatcher(
+                capture_func=_capture_envelope,
+                record_lost_func=_record_lost_event,
+            )
 
-            if has_logs_enabled(self.options):
-                from sentry_sdk._log_batcher import LogBatcher
+            self.metrics_batcher = MetricsBatcher(
+                capture_func=_capture_envelope,
+                record_lost_func=_record_lost_event,
+            )
 
-                self.log_batcher = LogBatcher(
-                    capture_func=_capture_envelope,
-                    record_lost_func=_record_lost_event,
-                )
-
-            self.metrics_batcher = None
-            if has_metrics_enabled(self.options):
-                self.metrics_batcher = MetricsBatcher(
-                    capture_func=_capture_envelope,
-                    record_lost_func=_record_lost_event,
-                )
-
-            self.span_batcher = None
-            if has_span_streaming_enabled(self.options):
-                self.span_batcher = SpanBatcher(
-                    capture_func=_capture_envelope,
-                    record_lost_func=_record_lost_event,
-                )
+            self.span_batcher = SpanBatcher(
+                capture_func=_capture_envelope,
+                record_lost_func=_record_lost_event,
+            )
 
             max_request_body_size = ("always", "never", "small", "medium")
             if self.options["max_request_body_size"] not in max_request_body_size:
@@ -420,19 +396,6 @@ class _Client(BaseClient):
                         max_request_body_size
                     )
                 )
-
-            if self.options["_experiments"].get("otel_powered_performance", False):
-                logger.debug(
-                    "[OTel] Enabling experimental OTel-powered performance monitoring."
-                )
-                self.options["instrumenter"] = INSTRUMENTER.OTEL
-                if (
-                    "sentry_sdk.integrations.opentelemetry.integration.OpenTelemetryIntegration"
-                    not in _DEFAULT_INTEGRATIONS
-                ):
-                    _DEFAULT_INTEGRATIONS.append(
-                        "sentry_sdk.integrations.opentelemetry.integration.OpenTelemetryIntegration",
-                    )
 
             self.integrations = setup_integrations(
                 self.options["integrations"],
@@ -448,20 +411,14 @@ class _Client(BaseClient):
             SDK_INFO["name"] = sdk_name
             logger.debug("Setting SDK name to '%s'", sdk_name)
 
-            if has_profiling_enabled(self.options):
-                try:
-                    setup_profiler(self.options)
-                except Exception as e:
-                    logger.debug("Can not set up profiler. (%s)", e)
-            else:
-                try:
-                    setup_continuous_profiler(
-                        self.options,
-                        sdk_info=SDK_INFO,
-                        capture_func=_capture_envelope,
-                    )
-                except Exception as e:
-                    logger.debug("Can not set up continuous profiler. (%s)", e)
+            try:
+                setup_continuous_profiler(
+                    self.options,
+                    sdk_info=SDK_INFO,
+                    capture_func=_capture_envelope,
+                )
+            except Exception as e:
+                logger.debug("Can not set up continuous profiler. (%s)", e)
 
         finally:
             _client_init_debug.set(old_debug)
@@ -473,8 +430,7 @@ class _Client(BaseClient):
             or self.log_batcher
             or self.metrics_batcher
             or self.span_batcher
-            or has_profiling_enabled(self.options)
-            or isinstance(self.transport, BaseHttpTransport)
+            or isinstance(self.transport, HttpTransportCore)
         ):
             # If we have anything on that could spawn a background thread, we
             # need to check if it's safe to use them.
@@ -487,14 +443,6 @@ class _Client(BaseClient):
         Returns whether the client is active (able to send data to Sentry)
         """
         return True
-
-    def should_send_default_pii(self) -> bool:
-        """
-        .. versionadded:: 2.0.0
-
-        Returns whether the client should send default PII (Personally Identifiable Information) data to Sentry.
-        """
-        return self.options.get("send_default_pii") or False
 
     @property
     def dsn(self) -> "Optional[str]":
@@ -512,54 +460,23 @@ class _Client(BaseClient):
         hint: "Hint",
         scope: "Optional[Scope]",
     ) -> "Optional[Event]":
-        previous_total_spans: "Optional[int]" = None
         previous_total_breadcrumbs: "Optional[int]" = None
 
         if event.get("timestamp") is None:
             event["timestamp"] = datetime.now(timezone.utc)
 
-        is_transaction = event.get("type") == "transaction"
+        is_checkin = event.get("type") == "check_in"
 
         if scope is not None:
-            spans_before = len(cast(List[Dict[str, object]], event.get("spans", [])))
             event_ = scope.apply_to_event(event, hint, self.options)
 
-            # one of the event/error processors returned None
+            # one of the event/error processors returned None or raised;
+            # the client report is recorded in Scope._drop
             if event_ is None:
-                if self.transport:
-                    self.transport.record_lost_event(
-                        "event_processor",
-                        data_category=("transaction" if is_transaction else "error"),
-                    )
-                    if is_transaction:
-                        self.transport.record_lost_event(
-                            "event_processor",
-                            data_category="span",
-                            quantity=spans_before + 1,  # +1 for the transaction itself
-                        )
                 return None
 
             event = event_
-            spans_delta = spans_before - len(
-                cast(List[Dict[str, object]], event.get("spans", []))
-            )
-            span_recorder_dropped_spans: int = event.pop("_dropped_spans", 0)
 
-            if is_transaction and self.transport is not None:
-                if spans_delta > 0:
-                    self.transport.record_lost_event(
-                        "event_processor", data_category="span", quantity=spans_delta
-                    )
-                if span_recorder_dropped_spans > 0:
-                    self.transport.record_lost_event(
-                        "buffer_overflow",
-                        data_category="span",
-                        quantity=span_recorder_dropped_spans,
-                    )
-
-            dropped_spans: int = span_recorder_dropped_spans + spans_delta
-            if dropped_spans > 0:
-                previous_total_spans = spans_before + dropped_spans
             if scope._n_breadcrumbs_truncated > 0:
                 breadcrumbs = event.get("breadcrumbs", {})
                 values = (
@@ -572,7 +489,7 @@ class _Client(BaseClient):
                 )
 
         if (
-            not is_transaction
+            not is_checkin
             and self.options["attach_stacktrace"]
             and "exception" not in event
             and "stacktrace" not in event
@@ -583,9 +500,6 @@ class _Client(BaseClient):
                     "values": [
                         {
                             "stacktrace": current_stacktrace(
-                                include_local_variables=self.options.get(
-                                    "include_local_variables", True
-                                ),
                                 max_value_length=self.options.get(
                                     "max_value_length", DEFAULT_MAX_VALUE_LENGTH
                                 ),
@@ -614,30 +528,6 @@ class _Client(BaseClient):
             self.options["project_root"],
         )
 
-        if event is not None:
-            event_scrubber = self.options["event_scrubber"]
-            if event_scrubber:
-                event_scrubber.scrub_event(event)
-
-        if scope is not None and scope._gen_ai_original_message_count:
-            spans: "List[Dict[str, Any]] | AnnotatedValue" = event.get("spans", [])
-            if isinstance(spans, list):
-                for span in spans:
-                    span_id = span.get("span_id", None)
-                    span_data = span.get("data", {})
-                    if (
-                        span_id
-                        and span_id in scope._gen_ai_original_message_count
-                        and SPANDATA.GEN_AI_REQUEST_MESSAGES in span_data
-                    ):
-                        span_data[SPANDATA.GEN_AI_REQUEST_MESSAGES] = AnnotatedValue(
-                            span_data[SPANDATA.GEN_AI_REQUEST_MESSAGES],
-                            {"len": scope._gen_ai_original_message_count[span_id]},
-                        )
-        if previous_total_spans is not None:
-            event["spans"] = AnnotatedValue(
-                event.get("spans", []), {"len": previous_total_spans}
-            )
         if previous_total_breadcrumbs is not None:
             event["breadcrumbs"] = AnnotatedValue(
                 event.get("breadcrumbs", {"values": []}),
@@ -657,57 +547,32 @@ class _Client(BaseClient):
                 ),
             )
 
-        before_send = self.options["before_send"]
-        if (
-            before_send is not None
-            and event is not None
-            and event.get("type") != "transaction"
-        ):
+        if is_checkin:
+            before_send = self.options["before_send_check_in"]
+            data_category: "EventDataCategory" = "monitor"
+        else:
+            before_send = self.options["before_send"]
+            data_category = "error"
+
+        if before_send is not None and event is not None:
             new_event = None
+            exception_raised_in_before_send = False
             with capture_internal_exceptions():
-                new_event = before_send(event, hint or {})
+                try:
+                    new_event = before_send(event, hint or {})
+                except Exception:
+                    exception_raised_in_before_send = True
+                    raise
             if new_event is None:
                 logger.info("before send dropped event")
                 if self.transport:
-                    self.transport.record_lost_event(
-                        "before_send", data_category="error"
-                    )
-
-                # If this is an exception, reset the DedupeIntegration. It still
-                # remembers the dropped exception as the last exception, meaning
-                # that if the same exception happens again and is not dropped
-                # in before_send, it'd get dropped by DedupeIntegration.
-                if event.get("exception"):
-                    DedupeIntegration.reset_last_seen()
-
-            event = new_event
-
-        before_send_transaction = self.options["before_send_transaction"]
-        if (
-            before_send_transaction is not None
-            and event is not None
-            and event.get("type") == "transaction"
-        ):
-            new_event = None
-            spans_before = len(cast(List[Dict[str, object]], event.get("spans", [])))
-            with capture_internal_exceptions():
-                new_event = before_send_transaction(event, hint or {})
-            if new_event is None:
-                logger.info("before send transaction dropped event")
-                if self.transport:
-                    self.transport.record_lost_event(
-                        reason="before_send", data_category="transaction"
+                    reason = (
+                        "callback_error"
+                        if exception_raised_in_before_send
+                        else "before_send"
                     )
                     self.transport.record_lost_event(
-                        reason="before_send",
-                        data_category="span",
-                        quantity=spans_before + 1,  # +1 for the transaction itself
-                    )
-            else:
-                spans_delta = spans_before - len(new_event.get("spans", []))
-                if spans_delta > 0 and self.transport is not None:
-                    self.transport.record_lost_event(
-                        reason="before_send", data_category="span", quantity=spans_delta
+                        reason, data_category=data_category
                     )
 
             event = new_event
@@ -741,11 +606,6 @@ class _Client(BaseClient):
         hint: "Hint",
         scope: "Optional[Scope]" = None,
     ) -> bool:
-        # Transactions are sampled independent of error events.
-        is_transaction = event.get("type") == "transaction"
-        if is_transaction:
-            return True
-
         ignoring_prevents_recursion = scope is not None and not scope._should_capture
         if ignoring_prevents_recursion:
             return False
@@ -856,16 +716,15 @@ class _Client(BaseClient):
 
         :returns: An event ID. May be `None` if there is no DSN set or of if the SDK decided to discard the event for other reasons. In such situations setting `debug=True` on `init()` may help.
         """
-        hint: "Hint" = dict(hint or ())
+        hint = dict(hint or ())
 
         if not self._should_capture(event, hint, scope):
             return None
 
-        profile = event.pop("profile", None)
-
         event_id = event.get("event_id")
         if event_id is None:
             event["event_id"] = event_id = uuid.uuid4().hex
+
         event_opt = self._prepare_event(event, hint, scope)
         if event_opt is None:
             return None
@@ -876,14 +735,9 @@ class _Client(BaseClient):
         if session:
             self._update_session_from_event(session, event)
 
-        is_transaction = event_opt.get("type") == "transaction"
         is_checkin = event_opt.get("type") == "check_in"
 
-        if (
-            not is_transaction
-            and not is_checkin
-            and not self._should_sample_error(event, hint)
-        ):
+        if not is_checkin and not self._should_sample_error(event, hint):
             return None
 
         attachments = hint.get("attachments")
@@ -901,11 +755,7 @@ class _Client(BaseClient):
 
         envelope = Envelope(headers=headers)
 
-        if is_transaction:
-            if isinstance(profile, Profile):
-                envelope.add_profile(profile.to_json(event_opt, self.options))
-            envelope.add_transaction(event_opt)
-        elif is_checkin:
+        if is_checkin:
             envelope.add_checkin(event_opt)
         else:
             envelope.add_event(event_opt)
@@ -924,40 +774,112 @@ class _Client(BaseClient):
 
         return return_value
 
+    def _record_lost_telemetry(
+        self, reason: str, ty: str, telemetry: "Union[Log, Metric]"
+    ) -> None:
+        if self.transport is None:
+            return
+
+        batcher_cls: "Union[type[LogBatcher], type[MetricsBatcher]]"
+        if ty == "log":
+            data_category: "EventDataCategory" = "log_item"
+            batcher_cls = LogBatcher
+        else:
+            data_category = "trace_metric"
+            batcher_cls = MetricsBatcher
+
+        # Construct envelope item without sending it to report lost bytes
+        item = None
+        with capture_internal_exceptions():
+            item = batcher_cls._to_envelope_item([telemetry])  # type: ignore[list-item]
+
+        self.transport.record_lost_event(reason, data_category=data_category, item=item)
+
     def _capture_telemetry(
         self,
-        telemetry: "Optional[Union[Log, Metric, StreamedSpan]]",
+        telemetry: "Optional[Union[Log, Metric, Span]]",
         ty: str,
         scope: "Scope",
     ) -> None:
-        # Capture attributes-based telemetry (logs, metrics, spansV2)
+        """
+        Capture attributes-based telemetry (logs, metrics, streamed spans).
+
+        Apply any attributes set on the scope to it, and run the user's
+        before_send_{telemetry} on it, if applicable.
+        """
         if telemetry is None:
             return
 
         scope.apply_to_telemetry(telemetry)
 
         before_send = None
+
         if ty == "log":
             before_send = get_before_send_log(self.options)
+            serialized = telemetry
+
         elif ty == "metric":
-            before_send = get_before_send_metric(self.options)  # type: ignore
+            before_send = get_before_send_metric(self.options)
+            serialized = telemetry
+
+        elif ty == "span":
+            before_send = get_before_send_span(self.options)
+            serialized = telemetry._to_json()  # type: ignore[union-attr]
 
         if before_send is not None:
-            telemetry = before_send(telemetry, {})  # type: ignore
+            exception_raised_in_before_send_func = False
+            with capture_internal_exceptions():
+                try:
+                    serialized = before_send(serialized, {})  # type: ignore[arg-type]
+                except Exception:
+                    exception_raised_in_before_send_func = True
+                    raise
 
-        if telemetry is None:
-            return
+            if ty in ("log", "metric"):
+                if exception_raised_in_before_send_func:
+                    self._record_lost_telemetry("callback_error", ty, telemetry)  # type: ignore[arg-type]
+                    return
+                if serialized is None:
+                    self._record_lost_telemetry("before_send", ty, telemetry)  # type: ignore[arg-type]
+                    return
+
+            elif ty == "span" and isinstance(telemetry, Span):
+                # Reset the span to its original value before we attempted
+                # to call the `before_send_span` callback
+                if exception_raised_in_before_send_func:
+                    serialized = telemetry._to_json()
+
+                # Spans can't be dropped in before_send_span by design. They can
+                # be altered though (e.g. to sanitize). Only allow changes to
+                # name and attributes.
+                if isinstance(serialized, dict) and "name" in serialized:
+                    telemetry.name = serialized["name"]  # type: ignore[typeddict-item]
+                    telemetry._attributes = {}
+                    for k, v in (serialized.get("attributes") or {}).items():
+                        telemetry.set_attribute(k, v)
+
+                else:
+                    logger.debug(
+                        "[Tracing] Invalid return value from before_send_span. Keeping original span."
+                    )
+
+                serialized = telemetry._to_json()
 
         batcher = None
         if ty == "log":
             batcher = self.log_batcher
+
         elif ty == "metric":
-            batcher = self.metrics_batcher  # type: ignore
+            batcher = self.metrics_batcher
+
         elif ty == "span":
-            batcher = self.span_batcher  # type: ignore
+            # We need a reference to the segment span in the batcher to populate
+            # the dynamic sampling context (DSC)
+            serialized["_segment_span"] = telemetry._segment  # type: ignore
+            batcher = self.span_batcher
 
         if batcher is not None:
-            batcher.add(telemetry)  # type: ignore
+            batcher.add(serialized)  # type: ignore
 
     def _capture_log(self, log: "Optional[Log]", scope: "Scope") -> None:
         self._capture_telemetry(log, "log", scope)
@@ -965,7 +887,7 @@ class _Client(BaseClient):
     def _capture_metric(self, metric: "Optional[Metric]", scope: "Scope") -> None:
         self._capture_telemetry(metric, "metric", scope)
 
-    def _capture_span(self, span: "Optional[StreamedSpan]", scope: "Scope") -> None:
+    def _capture_span(self, span: "Optional[Span]", scope: "Scope") -> None:
         self._capture_telemetry(span, "span", scope)
 
     def capture_session(
@@ -1001,6 +923,32 @@ class _Client(BaseClient):
 
         return self.integrations.get(integration_name)
 
+    def _has_async_transport(self) -> bool:
+        """Check if the current transport is async."""
+        return isinstance(self.transport, AsyncHttpTransport)
+
+    @property
+    def _batchers(self) -> "tuple[Any, ...]":
+        return tuple(
+            b
+            for b in (self.log_batcher, self.metrics_batcher, self.span_batcher)
+            if b is not None
+        )
+
+    def _close_components(self) -> None:
+        """Kill all client components in the correct order."""
+        self.session_flusher.kill()
+        for b in self._batchers:
+            b.kill()
+        if self.monitor:
+            self.monitor.kill()
+
+    def _flush_components(self) -> None:
+        """Flush all client components."""
+        self.session_flusher.flush()
+        for b in self._batchers:
+            b.flush()
+
     def close(
         self,
         timeout: "Optional[float]" = None,
@@ -1011,17 +959,37 @@ class _Client(BaseClient):
         semantics as :py:meth:`Client.flush`.
         """
         if self.transport is not None:
-            self.flush(timeout=timeout, callback=callback)
-            self.session_flusher.kill()
-            if self.log_batcher is not None:
-                self.log_batcher.kill()
-            if self.metrics_batcher is not None:
-                self.metrics_batcher.kill()
-            if self.span_batcher is not None:
-                self.span_batcher.kill()
-            if self.monitor:
-                self.monitor.kill()
+            if self._has_async_transport():
+                logger.warning(
+                    "close() used with AsyncHttpTransport. Use close_async() instead.",
+                )
+                self._flush_components()
+            else:
+                self.flush(timeout=timeout, callback=callback)
+            self._close_components()
             self.transport.kill()
+            self.transport = None
+
+    async def close_async(
+        self,
+        timeout: "Optional[float]" = None,
+        callback: "Optional[Callable[[int, float], None]]" = None,
+    ) -> None:
+        """
+        Asynchronously close the client and shut down the transport. Arguments have the same
+        semantics as :py:meth:`Client.flush_async`.
+        """
+        if self.transport is not None:
+            if not self._has_async_transport():
+                logger.debug(
+                    "close_async() used with non-async transport, aborting. Please use close() instead."
+                )
+                return
+            await self.flush_async(timeout=timeout, callback=callback)
+            self._close_components()
+            kill_task = self.transport.kill()  # type: ignore
+            if kill_task is not None:
+                await kill_task
             self.transport = None
 
     def flush(
@@ -1037,22 +1005,53 @@ class _Client(BaseClient):
         :param callback: Is invoked with the number of pending events and the configured timeout.
         """
         if self.transport is not None:
+            if self._has_async_transport():
+                logger.warning(
+                    "flush() used with AsyncHttpTransport. Use flush_async() instead.",
+                )
+                return
             if timeout is None:
                 timeout = self.options["shutdown_timeout"]
-            self.session_flusher.flush()
-            if self.log_batcher is not None:
-                self.log_batcher.flush()
-            if self.metrics_batcher is not None:
-                self.metrics_batcher.flush()
-            if self.span_batcher is not None:
-                self.span_batcher.flush()
+            self._flush_components()
+
             self.transport.flush(timeout=timeout, callback=callback)
+
+    async def flush_async(
+        self,
+        timeout: "Optional[float]" = None,
+        callback: "Optional[Callable[[int, float], None]]" = None,
+    ) -> None:
+        """
+        Asynchronously wait for the current events to be sent.
+
+        :param timeout: Wait for at most `timeout` seconds. If no `timeout` is provided, the `shutdown_timeout` option value is used.
+
+        :param callback: Is invoked with the number of pending events and the configured timeout.
+        """
+        if self.transport is not None:
+            if not self._has_async_transport():
+                logger.debug(
+                    "flush_async() used with non-async transport, aborting. Please use flush() instead."
+                )
+                return
+            if timeout is None:
+                timeout = self.options["shutdown_timeout"]
+            self._flush_components()
+            flush_task = self.transport.flush(timeout=timeout, callback=callback)  # type: ignore
+            if flush_task is not None:
+                await flush_task
 
     def __enter__(self) -> "_Client":
         return self
 
     def __exit__(self, exc_type: "Any", exc_value: "Any", tb: "Any") -> None:
         self.close()
+
+    async def __aenter__(self) -> "_Client":
+        return self
+
+    async def __aexit__(self, exc_type: "Any", exc_value: "Any", tb: "Any") -> None:
+        await self.close_async()
 
 
 from typing import TYPE_CHECKING
@@ -1064,7 +1063,7 @@ if TYPE_CHECKING:
     # Use `ClientConstructor` to define the argument types of `init` and
     # `Dict[str, Any]` to tell static analyzers about the return type.
 
-    class get_options(ClientConstructor, Dict[str, Any]):  # noqa: N801
+    class get_options(ClientConstructor, Dict[str, Any]):
         pass
 
     class Client(ClientConstructor, _Client):

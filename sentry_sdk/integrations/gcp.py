@@ -3,36 +3,33 @@ import sys
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from os import environ
+from typing import TYPE_CHECKING
 
 import sentry_sdk
-from sentry_sdk.api import continue_trace
 from sentry_sdk.consts import OP
+from sentry_sdk.data_collection import _apply_data_collection_filtering_to_query_string
 from sentry_sdk.integrations import Integration
 from sentry_sdk.integrations._wsgi_common import _filter_headers
-from sentry_sdk.scope import should_send_default_pii
-from sentry_sdk.tracing import TransactionSource
+from sentry_sdk.integrations.cloud_resource_context import CLOUD_PROVIDER
+from sentry_sdk.scope import Scope
+from sentry_sdk.traces import SegmentNameSource
 from sentry_sdk.utils import (
     AnnotatedValue,
+    TimeoutThread,
     capture_internal_exceptions,
     event_from_exception,
     logger,
-    TimeoutThread,
     reraise,
 )
-
-from typing import TYPE_CHECKING
 
 # Constants
 TIMEOUT_WARNING_BUFFER = 1.5  # Buffer time required to send timeout warning to Sentry
 MILLIS_TO_SECONDS = 1000.0
 
 if TYPE_CHECKING:
-    from typing import Any
-    from typing import TypeVar
-    from typing import Callable
-    from typing import Optional
+    from typing import Any, Callable, Optional, TypeVar
 
-    from sentry_sdk._types import EventProcessor, Event, Hint
+    from sentry_sdk._types import Event, EventProcessor, Hint
 
     F = TypeVar("F", bound=Callable[..., Any])
 
@@ -67,7 +64,6 @@ def _wrap_func(func: "F") -> "F":
                         gcp_event, configured_time, initial_time
                     )
                 )
-                scope.set_tag("gcp_region", environ.get("FUNCTION_REGION"))
                 timeout_thread = None
                 if (
                     integration.timeout_warning
@@ -86,16 +82,28 @@ def _wrap_func(func: "F") -> "F":
                     timeout_thread.start()
 
             headers = {}
+            header_attributes: "dict[str, Any]" = {}
             if hasattr(gcp_event, "headers"):
                 headers = gcp_event.headers
+                for header, header_value in _filter_headers(headers).items():
+                    header_attributes[f"http.request.header.{header.lower()}"] = [
+                        header_value
+                    ]
 
-            transaction = continue_trace(
-                headers,
-                op=OP.FUNCTION_GCP,
-                name=environ.get("FUNCTION_NAME", ""),
-                source=TransactionSource.COMPONENT,
-                origin=GcpIntegration.origin,
-            )
+            additional_attributes = {}
+            if hasattr(gcp_event, "method"):
+                additional_attributes["http.request.method"] = gcp_event.method
+
+            if hasattr(gcp_event, "query_string"):
+                query_string = gcp_event.query_string.decode("utf-8", errors="replace")
+                if query_string:
+                    filtered_qs = _apply_data_collection_filtering_to_query_string(
+                        query_string=query_string,
+                        behaviour=client.options["data_collection"]["url_query_params"],
+                    )
+                    if filtered_qs:
+                        additional_attributes["url.query"] = filtered_qs
+
             sampling_context = {
                 "gcp_env": {
                     "function_name": environ.get("FUNCTION_NAME"),
@@ -106,8 +114,35 @@ def _wrap_func(func: "F") -> "F":
                 },
                 "gcp_event": gcp_event,
             }
-            with sentry_sdk.start_transaction(
-                transaction, custom_sampling_context=sampling_context
+
+            function_name = environ.get("FUNCTION_NAME", "<unknown GCP function>")
+
+            if environ.get("GCP_PROJECT"):
+                additional_attributes["gcp.project.id"] = environ.get("GCP_PROJECT")
+
+            if environ.get("FUNCTION_IDENTITY"):
+                additional_attributes["faas.identity"] = environ.get(
+                    "FUNCTION_IDENTITY"
+                )
+
+            if environ.get("ENTRY_POINT"):
+                additional_attributes["faas.entry_point"] = environ.get("ENTRY_POINT")
+
+            sentry_sdk.continue_trace(headers)
+            Scope.set_custom_sampling_context(sampling_context)
+
+            with sentry_sdk.start_span(
+                name=function_name,
+                parent_span=None,
+                attributes={
+                    "sentry.op": OP.FUNCTION_GCP,
+                    "sentry.origin": GcpIntegration.origin,
+                    "sentry.segment.name.source": SegmentNameSource.COMPONENT,
+                    "cloud.provider": CLOUD_PROVIDER.GCP,
+                    "faas.name": function_name,
+                    **header_attributes,
+                    **additional_attributes,
+                },
             ):
                 try:
                     return func(functionhandler, gcp_event, *args, **kwargs)
@@ -115,7 +150,6 @@ def _wrap_func(func: "F") -> "F":
                     exc_info = sys.exc_info()
                     sentry_event, hint = event_from_exception(
                         exc_info,
-                        client_options=client.options,
                         mechanism={"type": "gcp", "handled": False},
                     )
                     sentry_sdk.capture_event(sentry_event, hint=hint)
@@ -138,7 +172,7 @@ class GcpIntegration(Integration):
 
     @staticmethod
     def setup_once() -> None:
-        import __main__ as gcp_functions
+        import __main__ as gcp_functions  # noqa: PLC0415
 
         if not hasattr(gcp_functions, "worker_v1"):
             logger.warning(
@@ -184,17 +218,25 @@ def _make_request_event_processor(
         if hasattr(gcp_event, "method"):
             request["method"] = gcp_event.method
 
+        client_options = sentry_sdk.get_client().options
+
         if hasattr(gcp_event, "query_string"):
-            request["query_string"] = gcp_event.query_string.decode("utf-8")
+            query_string = gcp_event.query_string.decode("utf-8", errors="replace")
+            if query_string:
+                filtered_qs = _apply_data_collection_filtering_to_query_string(
+                    query_string=query_string,
+                    behaviour=client_options["data_collection"]["url_query_params"],
+                )
+                if filtered_qs:
+                    request["query_string"] = filtered_qs
 
         if hasattr(gcp_event, "headers"):
             request["headers"] = _filter_headers(gcp_event.headers)
 
-        if should_send_default_pii():
-            if hasattr(gcp_event, "data"):
+        if hasattr(gcp_event, "data"):
+            if "incoming_request" in client_options["data_collection"]["http_bodies"]:
                 request["data"] = gcp_event.data
-        else:
-            if hasattr(gcp_event, "data"):
+            else:
                 # Unfortunately couldn't find a way to get structured body from GCP
                 # event. Meaning every body is unstructured to us.
                 request["data"] = AnnotatedValue.removed_because_raw_data()

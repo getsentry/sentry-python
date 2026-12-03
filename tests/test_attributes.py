@@ -1,9 +1,41 @@
+import pytest
+
 import sentry_sdk
 
-from tests.test_metrics import envelopes_to_metrics
+
+def test_top_level_api(sentry_init, capture_items):
+    sentry_init()
+
+    items = capture_items("trace_metric")
+
+    sentry_sdk.set_attribute("set", "value")
+    sentry_sdk.set_attributes(
+        {
+            "set1": "value1",
+            "set2": "value2",
+            "discarded": 47,
+        }
+    )
+    sentry_sdk.set_attribute("removed", "value")
+    sentry_sdk.remove_attribute("removed")
+    sentry_sdk.remove_attribute("discarded")
+    # Attempting to remove a nonexistent attribute should not raise
+    sentry_sdk.remove_attribute("nonexistent")
+
+    sentry_sdk.metrics.count("test", 1)
+    sentry_sdk.flush()
+
+    metrics = [item.payload for item in items]
+    (metric,) = metrics
+
+    assert metric["attributes"]["set"] == "value"
+    assert metric["attributes"]["set1"] == "value1"
+    assert metric["attributes"]["set2"] == "value2"
+    assert "removed" not in metric["attributes"]
+    assert "discarded" not in metric["attributes"]
 
 
-def test_scope_precedence(sentry_init, capture_envelopes):
+def test_scope_precedence(sentry_init, capture_items):
     # Order of precedence, from most important to least:
     # 1. telemetry attributes (directly supplying attributes on creation or using set_attribute)
     # 2. current scope attributes
@@ -11,7 +43,7 @@ def test_scope_precedence(sentry_init, capture_envelopes):
     # 4. global scope attributes
     sentry_init()
 
-    envelopes = capture_envelopes()
+    items = capture_items("trace_metric")
 
     global_scope = sentry_sdk.get_global_scope()
     global_scope.set_attribute("global.attribute", "global")
@@ -26,9 +58,9 @@ def test_scope_precedence(sentry_init, capture_envelopes):
     current_scope.set_attribute("overwritten.attribute", "current")
 
     sentry_sdk.metrics.count("test", 1)
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
 
-    metrics = envelopes_to_metrics(envelopes)
+    metrics = [item.payload for item in items]
     (metric,) = metrics
 
     assert metric["attributes"]["global.attribute"] == "global"
@@ -38,7 +70,7 @@ def test_scope_precedence(sentry_init, capture_envelopes):
     assert metric["attributes"]["overwritten.attribute"] == "current"
 
 
-def test_telemetry_precedence(sentry_init, capture_envelopes):
+def test_telemetry_precedence(sentry_init, capture_items):
     # Order of precedence, from most important to least:
     # 1. telemetry attributes (directly supplying attributes on creation or using set_attribute)
     # 2. current scope attributes
@@ -46,7 +78,7 @@ def test_telemetry_precedence(sentry_init, capture_envelopes):
     # 4. global scope attributes
     sentry_init()
 
-    envelopes = capture_envelopes()
+    items = capture_items("trace_metric")
 
     global_scope = sentry_sdk.get_global_scope()
     global_scope.set_attribute("global.attribute", "global")
@@ -69,9 +101,9 @@ def test_telemetry_precedence(sentry_init, capture_envelopes):
         },
     )
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
 
-    metrics = envelopes_to_metrics(envelopes)
+    metrics = [item.payload for item in items]
     (metric,) = metrics
 
     assert metric["attributes"]["global.attribute"] == "global"
@@ -82,28 +114,28 @@ def test_telemetry_precedence(sentry_init, capture_envelopes):
     assert metric["attributes"]["overwritten.attribute"] == "telemetry"
 
 
-def test_attribute_out_of_scope(sentry_init, capture_envelopes):
+def test_attribute_out_of_scope(sentry_init, capture_items):
     sentry_init()
 
-    envelopes = capture_envelopes()
+    items = capture_items("trace_metric")
 
     with sentry_sdk.new_scope() as scope:
         scope.set_attribute("outofscope.attribute", "out of scope")
 
     sentry_sdk.metrics.count("test", 1)
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
 
-    metrics = envelopes_to_metrics(envelopes)
+    metrics = [item.payload for item in items]
     (metric,) = metrics
 
     assert "outofscope.attribute" not in metric["attributes"]
 
 
-def test_remove_attribute(sentry_init, capture_envelopes):
+def test_remove_attribute(sentry_init, capture_items):
     sentry_init()
 
-    envelopes = capture_envelopes()
+    items = capture_items("trace_metric")
 
     with sentry_sdk.new_scope() as scope:
         scope.set_attribute("some.attribute", 123)
@@ -111,15 +143,15 @@ def test_remove_attribute(sentry_init, capture_envelopes):
 
         sentry_sdk.metrics.count("test", 1)
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
 
-    metrics = envelopes_to_metrics(envelopes)
+    metrics = [item.payload for item in items]
     (metric,) = metrics
 
     assert "some.attribute" not in metric["attributes"]
 
 
-def test_scope_attributes_preserialized(sentry_init, capture_envelopes):
+def test_scope_attributes_preserialized(sentry_init, capture_items):
     def before_send_metric(metric, _):
         # Scope attrs show up serialized in before_send
         assert isinstance(metric["attributes"]["instance"], str)
@@ -129,7 +161,7 @@ def test_scope_attributes_preserialized(sentry_init, capture_envelopes):
 
     sentry_init(before_send_metric=before_send_metric)
 
-    envelopes = capture_envelopes()
+    items = capture_items("trace_metric")
 
     class Cat:
         pass
@@ -147,11 +179,74 @@ def test_scope_attributes_preserialized(sentry_init, capture_envelopes):
 
         sentry_sdk.metrics.count("test", 1)
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
 
-    metrics = envelopes_to_metrics(envelopes)
+    metrics = [item.payload for item in items]
     (metric,) = metrics
 
     # Attrs originally from the scope are serialized when sent
     assert isinstance(metric["attributes"]["instance"], str)
     assert isinstance(metric["attributes"]["dictionary"], str)
+
+
+def test_user_attributes(sentry_init, capture_items):
+    sentry_init(
+        traces_sample_rate=1.0,
+        data_collection={"user_info": True},
+    )
+
+    items = capture_items("trace_metric", "span")
+
+    sentry_sdk.set_user(
+        {
+            "id": "123456",
+            "username": "username",
+            "email": "username@example.com",
+            "ip_address": "127.0.0.1",
+        }
+    )
+
+    with sentry_sdk.start_span(name="login"):
+        sentry_sdk.metrics.count("test", 1)
+
+    sentry_sdk.flush()
+
+    metric, span = [item.payload for item in items]
+
+    assert metric["attributes"]["user.id"] == "123456"
+    assert metric["attributes"]["user.name"] == "username"
+    assert metric["attributes"]["user.email"] == "username@example.com"
+    assert metric["attributes"]["user.ip_address"] == "127.0.0.1"
+
+    assert span["attributes"]["user.id"] == "123456"
+    assert span["attributes"]["user.name"] == "username"
+    assert span["attributes"]["user.email"] == "username@example.com"
+    assert span["attributes"]["user.ip_address"] == "127.0.0.1"
+
+
+@pytest.mark.parametrize(
+    "bad_value, expected",
+    [
+        (float("inf"), "inf"),
+        (float("-inf"), "-inf"),
+        (float("nan"), "nan"),
+    ],
+)
+def test_unserializable_attributes(sentry_init, capture_items, bad_value, expected):
+    sentry_init(
+        traces_sample_rate=1.0,
+    )
+
+    items = capture_items("span")
+
+    with sentry_sdk.traces.start_span(name="login", attributes={"bad_attr": bad_value}):
+        pass
+
+    sentry_sdk.flush()
+
+    assert items
+
+    (span,) = [item.payload for item in items]
+
+    assert "bad_attr" in span["attributes"]
+    assert span["attributes"]["bad_attr"] == expected

@@ -4,8 +4,8 @@ from unittest import mock
 import pytest
 
 import sentry_sdk
-
 from sentry_sdk.crons import capture_checkin
+from sentry_sdk.crons.utils import _get_interval_schedule
 
 
 @sentry_sdk.monitor(monitor_slug="abc123")
@@ -262,6 +262,22 @@ def test_monitor_config(sentry_init, capture_envelopes):
     assert "monitor_config" not in check_in
 
 
+def test_monitor_config_with_owner(sentry_init, capture_envelopes):
+    sentry_init()
+    envelopes = capture_envelopes()
+
+    monitor_config = {
+        "schedule": {"type": "crontab", "value": "0 0 * * *"},
+        "owner": "team:6",
+    }
+
+    capture_checkin(monitor_slug="abc123", monitor_config=monitor_config)
+    check_in = envelopes[0].items[0].payload.json
+
+    assert check_in["monitor_slug"] == "abc123"
+    assert check_in["monitor_config"]["owner"] == "team:6"
+
+
 def test_decorator_monitor_config(sentry_init, capture_envelopes):
     sentry_init()
     envelopes = capture_envelopes()
@@ -306,7 +322,89 @@ def test_capture_checkin_sdk_not_initialized():
         status=None,
         duration=None,
     )
-    assert check_in_id == "112233"
+    assert check_in_id is None
+
+
+def test_capture_checkin_dropped_by_before_send_check_in(
+    sentry_init, capture_envelopes, capture_record_lost_event_calls
+):
+    sentry_init(before_send_check_in=lambda check_in, hint: None)
+    envelopes = capture_envelopes()
+    record_lost_event_calls = capture_record_lost_event_calls()
+
+    check_in_id = capture_checkin(monitor_slug="abc123", status="in_progress")
+
+    assert check_in_id is None
+    assert envelopes == []
+    assert record_lost_event_calls == [("before_send", "monitor", None, 1)]
+
+
+def test_before_send_check_in_only_applies_to_check_ins(sentry_init, capture_envelopes):
+    def before_send(event, hint):
+        event["extra"] = {"before_send_called": True}
+        return event
+
+    def before_send_check_in(check_in, hint):
+        check_in["environment"] = "from_before_send_check_in"
+        return check_in
+
+    sentry_init(before_send=before_send, before_send_check_in=before_send_check_in)
+    envelopes = capture_envelopes()
+
+    capture_checkin(monitor_slug="abc123", status="ok")
+    sentry_sdk.capture_message("hello")
+
+    check_in_envelope, event_envelope = envelopes
+
+    check_in = check_in_envelope.items[0].payload.json
+    assert check_in["monitor_slug"] == "abc123"
+    assert check_in["environment"] == "from_before_send_check_in"
+    assert "extra" not in check_in
+
+    event = event_envelope.items[0].payload.json
+    assert event["message"] == "hello"
+    assert event["extra"] == {"before_send_called": True}
+    assert event["environment"] != "from_before_send_check_in"
+
+
+def test_event_processors_not_applied_to_check_ins(sentry_init, capture_envelopes):
+    def event_processor(event, hint):
+        event["extra"] = {"event_processor_called": True}
+        return event
+
+    sentry_init()
+    sentry_sdk.get_isolation_scope().add_event_processor(event_processor)
+    envelopes = capture_envelopes()
+
+    capture_checkin(monitor_slug="abc123", status="ok")
+
+    (envelope,) = envelopes
+    assert "extra" not in envelope.items[0].payload.json
+
+
+def test_context_monitor_exit_successfully_sends_checkin_when_enter_checkin_dropped(
+    sentry_init, capture_envelopes
+):
+    sentry_init(
+        before_send_check_in=lambda check_in, hint: (
+            None if check_in.get("status") == "in_progress" else check_in
+        )
+    )
+    envelopes = capture_envelopes()
+
+    monitor = sentry_sdk.monitor(monitor_slug="abc123")
+    with monitor:
+        # Confirms that the check in was dropped in the `__enter__`
+        assert monitor.check_in_id is None
+
+    (envelope,) = envelopes
+    check_in = envelope.items[0].payload.json
+
+    # Confirms that the second check in in `__exit__` works correctly
+    assert check_in["monitor_slug"] == "abc123"
+    assert check_in["check_in_id"]
+    assert check_in["status"] == "ok"
+    assert check_in["duration"] > 0
 
 
 def test_scope_data_in_checkin(sentry_init, capture_envelopes):
@@ -467,3 +565,29 @@ async def test_contextmanager_error_async(sentry_init):
         assert fake_capture_checkin.call_args[1]["status"] == "error"
         assert fake_capture_checkin.call_args[1]["duration"]
         assert fake_capture_checkin.call_args[1]["check_in_id"]
+
+
+@pytest.mark.parametrize(
+    "seconds, expected",
+    [
+        (60, (1, "minute")),
+        (90 * 60, (90, "minute")),
+        (2 * 60 * 60, (2, "hour")),
+        (36 * 60 * 60, (36, "hour")),
+        (24 * 60 * 60, (1, "day")),
+        (7 * 24 * 60 * 60, (7, "day")),
+        (300.0, (5, "minute")),
+    ],
+)
+def test_get_interval_schedule(seconds, expected):
+    value, unit = expected
+    assert _get_interval_schedule(seconds) == {
+        "type": "interval",
+        "value": value,
+        "unit": unit,
+    }
+
+
+@pytest.mark.parametrize("seconds", [0, 0.5, 30, 59, 90, 61.5, 3601])
+def test_get_interval_schedule_not_whole_minutes(seconds):
+    assert _get_interval_schedule(seconds) is None

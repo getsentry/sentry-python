@@ -1,25 +1,30 @@
+from typing import TYPE_CHECKING
+
 import sentry_sdk
-from sentry_sdk.consts import OP
-from sentry_sdk.integrations.redis.consts import SPAN_ORIGIN
+from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.integrations.redis.consts import (
+    SPAN_ORIGIN,
+)
 from sentry_sdk.integrations.redis.modules.caches import (
     _compile_cache_span_properties,
     _set_cache_data,
 )
 from sentry_sdk.integrations.redis.modules.queries import _compile_db_span_properties
 from sentry_sdk.integrations.redis.utils import (
+    _extract_key,
+    _get_safe_command,
     _set_client_data,
-    _set_pipeline_data,
 )
-from sentry_sdk.tracing import Span
 from sentry_sdk.utils import capture_internal_exceptions
-
-from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from typing import Any, Union
-    from redis.asyncio.client import Pipeline, StrictRedis
+    from typing import Any, Optional, Union
+
+    from redis.asyncio.client import Pipeline, Redis
     from redis.asyncio.cluster import ClusterPipeline, RedisCluster
+
+    from sentry_sdk.traces import Span
 
 
 def patch_redis_async_pipeline(
@@ -30,34 +35,37 @@ def patch_redis_async_pipeline(
 ) -> None:
     old_execute = pipeline_cls.execute
 
-    from sentry_sdk.integrations.redis import RedisIntegration
+    from sentry_sdk.integrations.redis import RedisIntegration  # noqa: PLC0415
 
     async def _sentry_execute(self: "Any", *args: "Any", **kwargs: "Any") -> "Any":
-        if sentry_sdk.get_client().get_integration(RedisIntegration) is None:
+        client = sentry_sdk.get_client()
+        if client.get_integration(RedisIntegration) is None:
             return await old_execute(self, *args, **kwargs)
 
-        with sentry_sdk.start_span(
-            op=OP.DB_REDIS,
-            name="redis.pipeline.execute",
-            origin=SPAN_ORIGIN,
-        ) as span:
-            with capture_internal_exceptions():
-                try:
-                    command_seq = self._execution_strategy._command_queue
-                except AttributeError:
-                    if is_cluster:
-                        command_seq = self._command_stack
-                    else:
-                        command_seq = self.command_stack
+        sentry_sdk.add_breadcrumb(
+            message="redis.pipeline.execute",
+            type="redis",
+            category="redis",
+            data={
+                "redis.is_cluster": is_cluster,
+                "redis.transaction": False if is_cluster else self.is_transaction,
+            },
+        )
 
+        if sentry_sdk.get_current_span() is None:
+            return await old_execute(self, *args, **kwargs)
+
+        span = sentry_sdk.start_span(
+            name="redis.pipeline.execute",
+            attributes={
+                "sentry.origin": SPAN_ORIGIN,
+                "sentry.op": OP.DB_QUERY,
+            },
+        )
+
+        with span:
+            with capture_internal_exceptions():
                 set_db_data_fn(span, self)
-                _set_pipeline_data(
-                    span,
-                    is_cluster,
-                    get_command_args_fn,
-                    False if is_cluster else self.is_transaction,
-                    command_seq,
-                )
 
             return await old_execute(self, *args, **kwargs)
 
@@ -65,19 +73,41 @@ def patch_redis_async_pipeline(
 
 
 def patch_redis_async_client(
-    cls: "Union[type[StrictRedis[Any]], type[RedisCluster[Any]]]",
+    cls: "Union[type[Redis[Any]], type[RedisCluster[Any]]]",
     is_cluster: bool,
     set_db_data_fn: "Callable[[Span, Any], None]",
 ) -> None:
     old_execute_command = cls.execute_command
 
-    from sentry_sdk.integrations.redis import RedisIntegration
+    from sentry_sdk.integrations.redis import RedisIntegration  # noqa: PLC0415
 
     async def _sentry_execute_command(
         self: "Any", name: str, *args: "Any", **kwargs: "Any"
     ) -> "Any":
-        integration = sentry_sdk.get_client().get_integration(RedisIntegration)
+        client = sentry_sdk.get_client()
+        integration = client.get_integration(RedisIntegration)
         if integration is None:
+            return await old_execute_command(self, name, *args, **kwargs)
+
+        db_properties = _compile_db_span_properties(integration, name, args)
+
+        breadcrumb_data = {
+            "redis.is_cluster": is_cluster,
+            "redis.command": name,
+            "db.operation": name,
+        }
+        key = _extract_key(name, args)
+        if key is not None:
+            breadcrumb_data["redis.key"] = key
+
+        sentry_sdk.add_breadcrumb(
+            message=db_properties["description"],
+            type="redis",
+            category="redis",
+            data=breadcrumb_data,
+        )
+
+        if sentry_sdk.get_current_span() is None:
             return await old_execute_command(self, name, *args, **kwargs)
 
         cache_properties = _compile_cache_span_properties(
@@ -87,35 +117,52 @@ def patch_redis_async_client(
             integration,
         )
 
-        cache_span = None
+        additional_cache_span_attributes = {}
+        with capture_internal_exceptions():
+            additional_cache_span_attributes[SPANDATA.DB_QUERY_TEXT] = (
+                _get_safe_command(name, args)
+            )
+
+        cache_span: "Optional[Span]" = None
         if cache_properties["is_cache_key"] and cache_properties["op"] is not None:
             cache_span = sentry_sdk.start_span(
-                op=cache_properties["op"],
                 name=cache_properties["description"],
-                origin=SPAN_ORIGIN,
+                attributes={
+                    "sentry.op": cache_properties["op"],
+                    "sentry.origin": SPAN_ORIGIN,
+                    **additional_cache_span_attributes,
+                },
             )
-            cache_span.__enter__()
 
-        db_properties = _compile_db_span_properties(integration, name, args)
+        additional_db_span_attributes = {}
+        with capture_internal_exceptions():
+            additional_db_span_attributes[SPANDATA.DB_QUERY_TEXT] = _get_safe_command(
+                name, args
+            )
 
         db_span = sentry_sdk.start_span(
-            op=db_properties["op"],
             name=db_properties["description"],
-            origin=SPAN_ORIGIN,
+            attributes={
+                "sentry.op": db_properties["op"],
+                "sentry.origin": SPAN_ORIGIN,
+                **additional_db_span_attributes,
+            },
         )
-        db_span.__enter__()
 
         set_db_data_fn(db_span, self)
         _set_client_data(db_span, is_cluster, name, *args)
 
-        value = await old_execute_command(self, name, *args, **kwargs)
+        try:
+            value = await old_execute_command(self, name, *args, **kwargs)
 
-        db_span.__exit__(None, None, None)
+            if cache_span:
+                _set_cache_data(cache_span, self, cache_properties, value)
 
-        if cache_span:
-            _set_cache_data(cache_span, self, cache_properties, value)
-            cache_span.__exit__(None, None, None)
+            return value
+        finally:
+            db_span.end()
 
-        return value
+            if cache_span:
+                cache_span.end()
 
     cls.execute_command = _sentry_execute_command  # type: ignore

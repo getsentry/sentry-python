@@ -1,31 +1,18 @@
 import functools
-import hashlib
-import warnings
 from inspect import isawaitable
 
 import sentry_sdk
 from sentry_sdk.consts import OP
-from sentry_sdk.integrations import _check_minimum_version, Integration, DidNotEnable
-from sentry_sdk.integrations.logging import ignore_logger
-from sentry_sdk.scope import should_send_default_pii
-from sentry_sdk.tracing import TransactionSource
+from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
+from sentry_sdk.integrations.logging import ignore_logger_for_events
+from sentry_sdk.traces import SegmentNameSource
 from sentry_sdk.utils import (
     capture_internal_exceptions,
     ensure_integration_enabled,
     event_from_exception,
     logger,
     package_version,
-    _get_installed_modules,
 )
-
-try:
-    from functools import cached_property
-except ImportError:
-    # The strawberry integration requires Python 3.8+. functools.cached_property
-    # was added in 3.8, so this check is technically not needed, but since this
-    # is an auto-enabling integration, we might get to executing this import in
-    # lower Python versions, so we need to deal with it.
-    raise DidNotEnable("strawberry-graphql integration requires Python 3.8 or newer")
 
 try:
     from strawberry import Schema
@@ -35,11 +22,13 @@ try:
     )
     from strawberry.http import async_base_view, sync_base_view
 except ImportError:
-    raise DidNotEnable("strawberry-graphql is not installed")
+    raise DidNotEnable("strawberry-graphql is not installed or incompatible")
 
 try:
     from strawberry.extensions.tracing import (
         SentryTracingExtension as StrawberrySentryAsyncExtension,
+    )
+    from strawberry.extensions.tracing import (
         SentryTracingExtensionSync as StrawberrySentrySyncExtension,
     )
 except ImportError:
@@ -50,13 +39,15 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from typing import Any, Callable, Generator, List, Optional
+
     from graphql import GraphQLError, GraphQLResolveInfo
     from strawberry.http import GraphQLHTTPResponse
     from strawberry.types import ExecutionContext
+
     from sentry_sdk._types import Event, EventProcessor
 
 
-ignore_logger("strawberry.execution")
+ignore_logger_for_events("strawberry.execution")
 
 
 class StrawberryIntegration(Integration):
@@ -102,9 +93,8 @@ def _patch_schema_init() -> None:
             should_use_async_extension = _guess_if_using_async(extensions)
 
             if should_use_async_extension is None:
-                warnings.warn(
+                logger.warning(
                     "Assuming strawberry is running sync. If not, initialize the integration as StrawberryIntegration(async_execution=True).",
-                    stacklevel=2,
                 )
                 should_use_async_extension = False
 
@@ -117,9 +107,9 @@ def _patch_schema_init() -> None:
         ]
 
         # add our extension
-        extensions.append(
+        extensions = [
             SentryAsyncExtension if should_use_async_extension else SentrySyncExtension
-        )
+        ] + extensions
 
         kwargs["extensions"] = extensions
 
@@ -137,20 +127,8 @@ class SentryAsyncExtension(SchemaExtension):
         if execution_context:
             self.execution_context = execution_context
 
-    @cached_property
-    def _resource_name(self) -> str:
-        query_hash = self.hash_query(self.execution_context.query)  # type: ignore
-
-        if self.execution_context.operation_name:
-            return "{}:{}".format(self.execution_context.operation_name, query_hash)
-
-        return query_hash
-
-    def hash_query(self, query: str) -> str:
-        return hashlib.md5(query.encode("utf-8")).hexdigest()
-
     def on_operation(self) -> "Generator[None, None, None]":
-        self._operation_name = self.execution_context.operation_name
+        operation_name = self.execution_context.operation_name
 
         operation_type = "query"
         op = OP.GRAPHQL_QUERY
@@ -166,13 +144,13 @@ class SentryAsyncExtension(SchemaExtension):
             op = OP.GRAPHQL_SUBSCRIPTION
 
         description = operation_type
-        if self._operation_name:
-            description += " {}".format(self._operation_name)
+        if operation_name:
+            description += " {}".format(operation_name)
 
         sentry_sdk.add_breadcrumb(
             category="graphql.operation",
             data={
-                "operation_name": self._operation_name,
+                "operation_name": operation_name,
                 "operation_type": operation_type,
             },
         )
@@ -181,69 +159,91 @@ class SentryAsyncExtension(SchemaExtension):
         event_processor = _make_request_event_processor(self.execution_context)
         scope.add_event_processor(event_processor)
 
-        span = sentry_sdk.get_current_span()
-        if span:
-            self.graphql_span = span.start_child(
-                op=op,
-                name=description,
-                origin=StrawberryIntegration.origin,
-            )
-        else:
-            self.graphql_span = sentry_sdk.start_span(
-                op=op,
-                name=description,
-                origin=StrawberryIntegration.origin,
-            )
+        client = sentry_sdk.get_client()
 
-        self.graphql_span.set_data("graphql.operation.type", operation_type)
-        self.graphql_span.set_data("graphql.operation.name", self._operation_name)
-        self.graphql_span.set_data("graphql.document", self.execution_context.query)
-        self.graphql_span.set_data("graphql.resource_name", self._resource_name)
+        if sentry_sdk.get_current_span() is None:
+            yield
+            return
+
+        additional_attributes: "dict[str, Any]" = {}
+        if client.options["data_collection"]["graphql"]["document"]:
+            additional_attributes["graphql.document"] = self.execution_context.query
+
+        if operation_name:
+            additional_attributes["graphql.operation.name"] = operation_name
+
+        graphql_span = sentry_sdk.start_span(
+            name=description,
+            attributes={
+                "sentry.origin": StrawberryIntegration.origin,
+                "sentry.op": op,
+                "graphql.operation.type": operation_type,
+                **additional_attributes,
+            },
+        )
 
         yield
 
-        transaction = self.graphql_span.containing_transaction
-        if transaction and self.execution_context.operation_name:
-            transaction.name = self.execution_context.operation_name
-            transaction.source = TransactionSource.COMPONENT
-            transaction.op = op
+        if self.execution_context.operation_name:
+            segment = graphql_span._segment
+            segment.set_attribute(
+                "sentry.segment.name.source", SegmentNameSource.COMPONENT
+            )
+            segment.set_attribute("sentry.op", op)
+            segment.name = self.execution_context.operation_name
 
-        self.graphql_span.finish()
+        graphql_span.end()
 
     def on_validate(self) -> "Generator[None, None, None]":
-        self.validation_span = self.graphql_span.start_child(
-            op=OP.GRAPHQL_VALIDATE,
+        if sentry_sdk.get_current_span() is None:
+            yield
+            return
+
+        validation_span = sentry_sdk.start_span(
             name="validation",
-            origin=StrawberryIntegration.origin,
+            attributes={
+                "sentry.op": OP.GRAPHQL_VALIDATE,
+                "sentry.origin": StrawberryIntegration.origin,
+            },
         )
 
-        yield
-
-        self.validation_span.finish()
+        # If an exception is raised during validation, we still need to close the span
+        try:
+            yield
+        finally:
+            validation_span.end()
 
     def on_parse(self) -> "Generator[None, None, None]":
-        self.parsing_span = self.graphql_span.start_child(
-            op=OP.GRAPHQL_PARSE,
+        if sentry_sdk.get_current_span() is None:
+            yield
+            return
+
+        parsing_span = sentry_sdk.start_span(
             name="parsing",
-            origin=StrawberryIntegration.origin,
+            attributes={
+                "sentry.op": OP.GRAPHQL_PARSE,
+                "sentry.origin": StrawberryIntegration.origin,
+            },
         )
 
-        yield
-
-        self.parsing_span.finish()
+        # If an exception is raised during parsing, we still need to close the span
+        try:
+            yield
+        finally:
+            parsing_span.end()
 
     def should_skip_tracing(
         self,
-        _next: "Callable[[Any, GraphQLResolveInfo, Any, Any], Any]",
-        info: "GraphQLResolveInfo",
+        _next: "Callable[[Any, GraphQLResolveInfo[Any], Any, Any], Any]",
+        info: "GraphQLResolveInfo[Any]",
     ) -> bool:
         return strawberry_should_skip_tracing(_next, info)
 
     async def _resolve(
         self,
-        _next: "Callable[[Any, GraphQLResolveInfo, Any, Any], Any]",
+        _next: "Callable[[Any, GraphQLResolveInfo[Any], Any, Any], Any]",
         root: "Any",
-        info: "GraphQLResolveInfo",
+        info: "GraphQLResolveInfo[Any]",
         *args: str,
         **kwargs: "Any",
     ) -> "Any":
@@ -256,9 +256,9 @@ class SentryAsyncExtension(SchemaExtension):
 
     async def resolve(
         self,
-        _next: "Callable[[Any, GraphQLResolveInfo, Any, Any], Any]",
+        _next: "Callable[[Any, GraphQLResolveInfo[Any], Any, Any], Any]",
         root: "Any",
-        info: "GraphQLResolveInfo",
+        info: "GraphQLResolveInfo[Any]",
         *args: str,
         **kwargs: "Any",
     ) -> "Any":
@@ -267,16 +267,16 @@ class SentryAsyncExtension(SchemaExtension):
 
         field_path = "{}.{}".format(info.parent_type, info.field_name)
 
-        with self.graphql_span.start_child(
-            op=OP.GRAPHQL_RESOLVE,
-            name="resolving {}".format(field_path),
-            origin=StrawberryIntegration.origin,
-        ) as span:
-            span.set_data("graphql.field_name", info.field_name)
-            span.set_data("graphql.parent_type", info.parent_type.name)
-            span.set_data("graphql.field_path", field_path)
-            span.set_data("graphql.path", ".".join(map(str, info.path.as_list())))
+        if sentry_sdk.get_current_span() is None:
+            return await self._resolve(_next, root, info, *args, **kwargs)
 
+        with sentry_sdk.start_span(
+            name=f"resolving {field_path}",
+            attributes={
+                "sentry.origin": StrawberryIntegration.origin,
+                "sentry.op": OP.GRAPHQL_RESOLVE,
+            },
+        ):
             return await self._resolve(_next, root, info, *args, **kwargs)
 
 
@@ -285,7 +285,7 @@ class SentrySyncExtension(SentryAsyncExtension):
         self,
         _next: "Callable[[Any, Any, Any, Any], Any]",
         root: "Any",
-        info: "GraphQLResolveInfo",
+        info: "GraphQLResolveInfo[Any]",
         *args: str,
         **kwargs: "Any",
     ) -> "Any":
@@ -294,16 +294,16 @@ class SentrySyncExtension(SentryAsyncExtension):
 
         field_path = "{}.{}".format(info.parent_type, info.field_name)
 
-        with self.graphql_span.start_child(
-            op=OP.GRAPHQL_RESOLVE,
-            name="resolving {}".format(field_path),
-            origin=StrawberryIntegration.origin,
-        ) as span:
-            span.set_data("graphql.field_name", info.field_name)
-            span.set_data("graphql.parent_type", info.parent_type.name)
-            span.set_data("graphql.field_path", field_path)
-            span.set_data("graphql.path", ".".join(map(str, info.path.as_list())))
+        if sentry_sdk.get_current_span() is None:
+            return _next(root, info, *args, **kwargs)
 
+        with sentry_sdk.start_span(
+            name=f"resolving {field_path}",
+            attributes={
+                "sentry.origin": StrawberryIntegration.origin,
+                "sentry.op": OP.GRAPHQL_RESOLVE,
+            },
+        ):
             return _next(root, info, *args, **kwargs)
 
 
@@ -338,7 +338,6 @@ def _patch_views() -> None:
             for error in errors:
                 event, hint = event_from_exception(
                     error,
-                    client_options=sentry_sdk.get_client().options,
                     mechanism={
                         "type": StrawberryIntegration.identifier,
                         "handled": False,
@@ -358,25 +357,31 @@ def _make_request_event_processor(
     execution_context: "ExecutionContext",
 ) -> "EventProcessor":
     def inner(event: "Event", hint: "dict[str, Any]") -> "Event":
+        client_options = sentry_sdk.get_client().options
         with capture_internal_exceptions():
-            if should_send_default_pii():
-                request_data = event.setdefault("request", {})
+            request_data = event.setdefault("request", {})
+            if client_options["data_collection"]["graphql"]["document"]:
                 request_data["api_target"] = "graphql"
 
-                if not request_data.get("data"):
-                    data: "dict[str, Any]" = {"query": execution_context.query}
-                    if execution_context.variables:
-                        data["variables"] = execution_context.variables
-                    if execution_context.operation_name:
-                        data["operationName"] = execution_context.operation_name
+            if not request_data.get("data"):
+                execution_context_data: "dict[str, Any]" = (
+                    {"query": execution_context.query}
+                    if client_options["data_collection"]["graphql"]["document"]
+                    else {}
+                )
 
-                    request_data["data"] = data
+                if (
+                    client_options["data_collection"]["graphql"]["variables"]
+                    and execution_context.variables
+                ):
+                    execution_context_data["variables"] = execution_context.variables
 
-            else:
-                try:
-                    del event["request"]["data"]
-                except (KeyError, TypeError):
-                    pass
+                if execution_context.operation_name:
+                    execution_context_data["operationName"] = (
+                        execution_context.operation_name
+                    )
+
+                request_data["data"] = execution_context_data
 
         return event
 
@@ -387,8 +392,13 @@ def _make_response_event_processor(
     response_data: "GraphQLHTTPResponse",
 ) -> "EventProcessor":
     def inner(event: "Event", hint: "dict[str, Any]") -> "Event":
+        client_options = sentry_sdk.get_client().options
         with capture_internal_exceptions():
-            if should_send_default_pii():
+            collect_response = (
+                "outgoing_response" in client_options["data_collection"]["http_bodies"]
+            )
+
+            if collect_response:
                 contexts = event.setdefault("contexts", {})
                 contexts["response"] = {"data": response_data}
 

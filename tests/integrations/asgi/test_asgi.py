@@ -1,13 +1,17 @@
 from collections import Counter
 
 import pytest
+from async_asgi_testclient import TestClient
+
 import sentry_sdk
 from sentry_sdk import capture_message
-from sentry_sdk.tracing import TransactionSource
-from sentry_sdk.integrations._asgi_common import _get_ip, _get_headers
+from sentry_sdk.integrations._asgi_common import (
+    _get_headers,
+    _get_ip,
+)
 from sentry_sdk.integrations.asgi import SentryAsgiMiddleware, _looks_like_asgi3
-
-from async_asgi_testclient import TestClient
+from sentry_sdk.traces import SegmentNameSource
+from tests.integrations.utils import DATA_COLLECTION_USER_INFO_CASES
 
 
 @pytest.fixture
@@ -131,7 +135,7 @@ def asgi3_ws_app():
 def asgi3_custom_transaction_app():
     async def app(scope, receive, send):
         sentry_sdk.get_current_scope().set_transaction_name(
-            "foobar", source=TransactionSource.CUSTOM
+            "foobar", source=SegmentNameSource.CUSTOM
         )
         await send(
             {
@@ -153,66 +157,92 @@ def asgi3_custom_transaction_app():
     return app
 
 
-def test_invalid_transaction_style(asgi3_app):
-    with pytest.raises(ValueError) as exp:
-        SentryAsgiMiddleware(asgi3_app, transaction_style="URL")
+@pytest.fixture
+def asgi3_app_with_span():
+    async def app(scope, receive, send):
+        if scope["type"] == "lifespan":
+            while True:
+                message = await receive()
+                if message["type"] == "lifespan.startup":
+                    await send({"type": "lifespan.startup.complete"})
+                elif message["type"] == "lifespan.shutdown":
+                    await send({"type": "lifespan.shutdown.complete"})
+                    return
 
-    assert (
-        str(exp.value)
-        == "Invalid value for transaction_style: URL (must be in ('endpoint', 'url'))"
-    )
+        with sentry_sdk.start_span(name="child-span"):
+            pass
+
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [[b"content-type", b"text/plain"]],
+            }
+        )
+        await send({"type": "http.response.body", "body": b"Hello, world!"})
+
+    return app
 
 
 @pytest.mark.asyncio
 async def test_capture_transaction(
     sentry_init,
     asgi3_app,
-    capture_events,
+    capture_items,
 ):
-    sentry_init(send_default_pii=True, traces_sample_rate=1.0)
+    sentry_init(
+        traces_sample_rate=1.0,
+    )
     app = SentryAsgiMiddleware(asgi3_app)
 
     async with TestClient(app) as client:
-        events = capture_events()
+        items = capture_items("span")
         await client.get("/some_url?somevalue=123")
 
-    (transaction_event,) = events
+    sentry_sdk.flush()
 
-    assert transaction_event["type"] == "transaction"
-    assert transaction_event["transaction"] == "/some_url"
-    assert transaction_event["transaction_info"] == {"source": "url"}
-    assert transaction_event["contexts"]["trace"]["op"] == "http.server"
-    assert transaction_event["request"] == {
-        "headers": {
-            "host": "localhost",
-            "remote-addr": "127.0.0.1",
-            "user-agent": "ASGI-Test-Client",
-        },
-        "method": "GET",
-        "query_string": "somevalue=123",
-        "url": "http://localhost/some_url",
-    }
+    assert len(items) == 1
+    span = items[0].payload
+
+    assert span["is_segment"] is True
+    assert span["name"] == "/some_url"
+
+    assert span["attributes"]["sentry.segment.name.source"] == "url"
+    assert span["attributes"]["sentry.op"] == "http.server"
+
+    assert span["attributes"]["network.protocol.name"] == "http"
+    assert span["attributes"]["http.request.method"] == "GET"
+    assert span["attributes"]["http.request.header.host"] == ["localhost"]
+    assert span["attributes"]["http.request.header.user-agent"] == ["ASGI-Test-Client"]
+    assert span["attributes"]["url.full"] == "http://localhost/some_url?somevalue=123"
 
 
 @pytest.mark.asyncio
 async def test_capture_transaction_with_error(
     sentry_init,
     asgi3_app_with_error,
-    capture_events,
-    DictionaryContaining,  # noqa: N803
+    capture_items,
 ):
-    sentry_init(send_default_pii=True, traces_sample_rate=1.0)
+    sentry_init(
+        traces_sample_rate=1.0,
+    )
+
     app = SentryAsgiMiddleware(asgi3_app_with_error)
 
-    events = capture_events()
+    items = capture_items("event", "span")
+
     with pytest.raises(ZeroDivisionError):
         async with TestClient(app) as client:
             await client.get("/some_url")
 
-    (
-        error_event,
-        transaction_event,
-    ) = events
+    sentry_sdk.flush()
+
+    assert len(items) == 2
+    assert items[0].type == "event"
+    assert items[1].type == "span"
+
+    error_event = items[0].payload
+    span_item = items[1].payload
 
     assert error_event["transaction"] == "/some_url"
     assert error_event["transaction_info"] == {"source": "url"}
@@ -222,44 +252,52 @@ async def test_capture_transaction_with_error(
     assert error_event["exception"]["values"][0]["mechanism"]["handled"] is False
     assert error_event["exception"]["values"][0]["mechanism"]["type"] == "asgi"
 
-    assert transaction_event["type"] == "transaction"
-    assert transaction_event["contexts"]["trace"] == DictionaryContaining(
-        error_event["contexts"]["trace"]
+    assert span_item["trace_id"] == error_event["contexts"]["trace"]["trace_id"]
+    assert span_item["span_id"] == error_event["contexts"]["trace"]["span_id"]
+    assert span_item.get("parent_span_id") == error_event["contexts"]["trace"].get(
+        "parent_span_id"
     )
-    assert transaction_event["contexts"]["trace"]["status"] == "internal_error"
-    assert transaction_event["transaction"] == error_event["transaction"]
-    assert transaction_event["request"] == error_event["request"]
+    assert span_item["status"] == "error"
 
 
 @pytest.mark.asyncio
 async def test_has_trace_if_performance_enabled(
     sentry_init,
     asgi3_app_with_error_and_msg,
-    capture_events,
+    capture_items,
 ):
-    sentry_init(traces_sample_rate=1.0)
+    sentry_init(
+        traces_sample_rate=1.0,
+    )
     app = SentryAsgiMiddleware(asgi3_app_with_error_and_msg)
 
     with pytest.raises(ZeroDivisionError):
         async with TestClient(app) as client:
-            events = capture_events()
+            items = capture_items("event", "span")
             await client.get("/")
 
-    msg_event, error_event, transaction_event = events
+    sentry_sdk.flush()
 
+    msg_event, error_event, span = items
+
+    assert msg_event.type == "event"
+    msg_event = msg_event.payload
     assert msg_event["contexts"]["trace"]
     assert "trace_id" in msg_event["contexts"]["trace"]
 
+    assert error_event.type == "event"
+    error_event = error_event.payload
     assert error_event["contexts"]["trace"]
     assert "trace_id" in error_event["contexts"]["trace"]
 
-    assert transaction_event["contexts"]["trace"]
-    assert "trace_id" in transaction_event["contexts"]["trace"]
+    assert span.type == "span"
+    span = span.payload
+    assert span["trace_id"] is not None
 
     assert (
         error_event["contexts"]["trace"]["trace_id"]
-        == transaction_event["contexts"]["trace"]["trace_id"]
         == msg_event["contexts"]["trace"]["trace_id"]
+        == span["trace_id"]
     )
 
 
@@ -290,9 +328,11 @@ async def test_has_trace_if_performance_disabled(
 async def test_trace_from_headers_if_performance_enabled(
     sentry_init,
     asgi3_app_with_error_and_msg,
-    capture_events,
+    capture_items,
 ):
-    sentry_init(traces_sample_rate=1.0)
+    sentry_init(
+        traces_sample_rate=1.0,
+    )
     app = SentryAsgiMiddleware(asgi3_app_with_error_and_msg)
 
     trace_id = "582b43a4192642f0b136d5159a501701"
@@ -300,23 +340,30 @@ async def test_trace_from_headers_if_performance_enabled(
 
     with pytest.raises(ZeroDivisionError):
         async with TestClient(app) as client:
-            events = capture_events()
+            items = capture_items("event", "span")
             await client.get("/", headers={"sentry-trace": sentry_trace_header})
 
-    msg_event, error_event, transaction_event = events
+    sentry_sdk.flush()
 
+    msg_event, error_event, span = items
+
+    assert msg_event.type == "event"
+    msg_event = msg_event.payload
     assert msg_event["contexts"]["trace"]
     assert "trace_id" in msg_event["contexts"]["trace"]
 
+    assert error_event.type == "event"
+    error_event = error_event.payload
     assert error_event["contexts"]["trace"]
     assert "trace_id" in error_event["contexts"]["trace"]
 
-    assert transaction_event["contexts"]["trace"]
-    assert "trace_id" in transaction_event["contexts"]["trace"]
+    assert span.type == "span"
+    span = span.payload
+    assert span["trace_id"] is not None
 
     assert msg_event["contexts"]["trace"]["trace_id"] == trace_id
     assert error_event["contexts"]["trace"]["trace_id"] == trace_id
-    assert transaction_event["contexts"]["trace"]["trace_id"] == trace_id
+    assert span["trace_id"] == trace_id
 
 
 @pytest.mark.asyncio
@@ -348,39 +395,54 @@ async def test_trace_from_headers_if_performance_disabled(
 
 
 @pytest.mark.asyncio
-async def test_websocket(sentry_init, asgi3_ws_app, capture_events, request):
-    sentry_init(send_default_pii=True, traces_sample_rate=1.0)
-
-    events = capture_events()
+async def test_websocket(
+    sentry_init,
+    asgi3_ws_app,
+    capture_items,
+):
+    sentry_init(
+        traces_sample_rate=1.0,
+    )
 
     asgi3_ws_app = SentryAsgiMiddleware(asgi3_ws_app)
 
     request_url = "/ws"
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="Oh no"):
         client = TestClient(asgi3_ws_app)
+        items = capture_items("event", "span")
         async with client.websocket_connect(request_url) as ws:
             await ws.receive_text()
 
-    msg_event, error_event, transaction_event = events
+    sentry_sdk.flush()
 
+    msg_event, error_event, span = items
+
+    assert msg_event.type == "event"
+    msg_event = msg_event.payload
     assert msg_event["transaction"] == request_url
     assert msg_event["transaction_info"] == {"source": "url"}
     assert msg_event["message"] == "Some message to the world!"
 
+    assert error_event.type == "event"
+    error_event = error_event.payload
     (exc,) = error_event["exception"]["values"]
     assert exc["type"] == "ValueError"
     assert exc["value"] == "Oh no"
 
-    assert transaction_event["transaction"] == request_url
-    assert transaction_event["transaction_info"] == {"source": "url"}
+    assert span.type == "span"
+    span = span.payload
+    assert span["name"] == request_url
+    assert span["attributes"]["sentry.segment.name.source"] == "url"
 
 
 @pytest.mark.asyncio
 async def test_auto_session_tracking_with_aggregates(
     sentry_init, asgi3_app, capture_envelopes
 ):
-    sentry_init(send_default_pii=True, traces_sample_rate=1.0)
+    sentry_init(
+        traces_sample_rate=1.0,
+    )
     app = SentryAsgiMiddleware(asgi3_app)
 
     scope = {
@@ -403,61 +465,48 @@ async def test_auto_session_tracking_with_aggregates(
     for envelope in envelopes:
         count_item_types[envelope.items[0].type] += 1
 
-    assert count_item_types["transaction"] == 3
+    assert count_item_types["span"] == 3
     assert count_item_types["event"] == 1
     assert count_item_types["sessions"] == 1
     assert len(envelopes) == 5
 
-    session_aggregates = envelopes[-1].items[0].payload.json["aggregates"]
+    (session,) = [
+        envelope for envelope in envelopes if envelope.items[0].type == "sessions"
+    ]
+    session_aggregates = session.items[0].payload.json["aggregates"]
     assert session_aggregates[0]["exited"] == 2
     assert session_aggregates[0]["crashed"] == 1
     assert len(session_aggregates) == 1
 
 
-@pytest.mark.parametrize(
-    "url,transaction_style,expected_transaction,expected_source",
-    [
-        (
-            "/message",
-            "url",
-            "generic ASGI request",
-            "route",
-        ),
-        (
-            "/message",
-            "endpoint",
-            "tests.integrations.asgi.test_asgi.asgi3_app.<locals>.app",
-            "component",
-        ),
-    ],
-)
 @pytest.mark.asyncio
-async def test_transaction_style(
+async def test_fallback_segment_name_and_source(
     sentry_init,
     asgi3_app,
-    capture_events,
-    url,
-    transaction_style,
-    expected_transaction,
-    expected_source,
+    capture_items,
 ):
-    sentry_init(send_default_pii=True, traces_sample_rate=1.0)
-    app = SentryAsgiMiddleware(asgi3_app, transaction_style=transaction_style)
+    sentry_init(
+        traces_sample_rate=1.0,
+    )
+    app = SentryAsgiMiddleware(asgi3_app)
 
     scope = {
         "endpoint": asgi3_app,
-        "route": url,
+        "route": "/message",
         "client": ("127.0.0.1", 60457),
     }
 
     async with TestClient(app, scope=scope) as client:
-        events = capture_events()
-        await client.get(url)
+        items = capture_items("span")
+        await client.get("/message")
 
-    (transaction_event,) = events
+    sentry_sdk.flush()
 
-    assert transaction_event["transaction"] == expected_transaction
-    assert transaction_event["transaction_info"] == {"source": expected_source}
+    assert len(items) == 1
+    span = items[0].payload
+
+    assert span["name"] == "generic ASGI request"
+    assert span["attributes"]["sentry.segment.name.source"] == "route"
 
 
 def mock_asgi2_app():
@@ -465,15 +514,15 @@ def mock_asgi2_app():
 
 
 class MockAsgi2App:
-    def __call__():
+    def __call__(self):
         pass
 
 
 class MockAsgi3App(MockAsgi2App):
-    def __await__():
+    def __await__(self):
         pass
 
-    async def __call__():
+    async def __call__(self):
         pass
 
 
@@ -564,7 +613,7 @@ def test_get_ip():
     ip = _get_ip(scope)
     assert ip == "127.0.0.1"
 
-    # x-forwarded-for header overides the ip from client
+    # x-forwarded-for header overrides the ip from client
     headers = [
         (b"x-forwarded-for", b"8.8.8.8"),
     ]
@@ -575,7 +624,7 @@ def test_get_ip():
     ip = _get_ip(scope)
     assert ip == "8.8.8.8"
 
-    # x-real-for header overides the ip from client
+    # x-real-for header overrides the ip from client
     headers = [
         (b"x-real-ip", b"10.10.10.10"),
     ]
@@ -606,30 +655,300 @@ def test_get_headers():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "request_url,transaction_style,expected_transaction_name,expected_transaction_source",
+    "data_collection, expected_headers",
     [
-        (
-            "/message/123456",
-            "endpoint",
-            "/message/123456",
-            "url",
+        pytest.param(
+            {},
+            {
+                "http.request.header.authorization": ["[Filtered]"],
+                "http.request.header.x-custom-header": ["passthrough"],
+            },
+            id="default_redacts_sensitive_headers",
         ),
-        (
-            "/message/123456",
-            "url",
-            "/message/123456",
-            "url",
+        pytest.param(
+            {"http_headers": {"request": {"mode": "off"}}},
+            None,
+            id="mode_off_collects_no_headers",
+        ),
+        pytest.param(
+            {"http_headers": {"request": {"mode": "allowlist", "terms": ["custom"]}}},
+            {
+                "http.request.header.x-custom-header": ["passthrough"],
+                "http.request.header.x-forwarded-for": ["[Filtered]"],
+                "http.request.header.host": ["[Filtered]"],
+            },
+            id="allowlist_redacts_all_but_allowed_terms",
+        ),
+        pytest.param(
+            {"http_headers": {"request": {"mode": "denylist", "terms": ["custom"]}}},
+            {
+                "http.request.header.x-custom-header": ["[Filtered]"],
+                "http.request.header.x-forwarded-for": ["1.2.3.4"],
+                "http.request.header.host": ["localhost"],
+            },
+            id="denylist_redacts_only_matched_terms",
         ),
     ],
 )
-async def test_transaction_name(
+async def test_request_headers_data_collection(
+    sentry_init, asgi3_app, capture_items, data_collection, expected_headers
+):
+    sentry_init(
+        traces_sample_rate=1.0,
+        data_collection=data_collection,
+    )
+    app = SentryAsgiMiddleware(asgi3_app)
+
+    items = capture_items("span")
+    async with TestClient(app) as client:
+        await client.get(
+            "/some_url",
+            headers={
+                "Authorization": "Bearer secret-token",
+                "X-Forwarded-For": "1.2.3.4",
+                "X-Custom-Header": "passthrough",
+            },
+        )
+
+    sentry_sdk.flush()
+
+    (span,) = [item.payload for item in items]
+    attributes = span["attributes"]
+
+    if expected_headers is None:
+        assert not any(key.startswith("http.request.header.") for key in attributes)
+    else:
+        for key, value in expected_headers.items():
+            assert attributes[key] == value
+
+
+@pytest.mark.asyncio
+async def test_request_headers_data_collection_cookie_always_redacted(
+    sentry_init, asgi3_app, capture_items
+):
+    sentry_init(
+        traces_sample_rate=1.0,
+        data_collection={
+            "http_headers": {
+                "request": {"mode": "allowlist", "terms": ["cookie", "custom"]}
+            }
+        },
+    )
+    app = SentryAsgiMiddleware(asgi3_app)
+
+    items = capture_items("span")
+    async with TestClient(app) as client:
+        await client.get(
+            "/some_url",
+            headers={
+                "Cookie": "sessionid=secret",
+                "X-Custom-Header": "passthrough",
+            },
+        )
+
+    sentry_sdk.flush()
+
+    (span,) = [item.payload for item in items]
+    attributes = span["attributes"]
+
+    assert attributes["http.request.header.cookie"] == ["[Filtered]"]
+    assert attributes["http.request.header.x-custom-header"] == ["passthrough"]
+
+
+@pytest.mark.asyncio
+async def test_get_request_attributes_url_with_filtered_host(
+    sentry_init, capture_items, asgi3_app
+):
+    # As with the request data, an allowlist mode that does not allow "host" scrubs
+    # the host header value, but "url.full" must still resolve rather than embedding
+    # the substituted value.
+    sentry_init(
+        traces_sample_rate=1.0,
+        data_collection={
+            "http_headers": {"request": {"mode": "allowlist", "terms": []}}
+        },
+    )
+    app = SentryAsgiMiddleware(asgi3_app)
+
+    items = capture_items("span")
+    scope = {"server": ("example.com", 80), "scheme": "http"}
+    async with TestClient(app, scope=scope) as client:
+        await client.get("/foo?somevalue=123", headers={"host": "example.com"})
+
+    sentry_sdk.flush()
+
+    assert len(items) == 1
+    attributes = items[0].payload["attributes"]
+
+    assert attributes["http.request.header.host"] == ["[Filtered]"]
+    assert attributes["url.full"] == "http://example.com/foo?somevalue=123"
+
+
+@pytest.mark.asyncio
+async def test_get_request_attributes_url_with_headers_off(
+    sentry_init, capture_items, asgi3_app
+):
+    # "off" mode in data collection captures no headers at all, but "url.full" must
+    # still resolve via the (uncaptured) host header rather than being dropped.
+    sentry_init(
+        traces_sample_rate=1.0,
+        data_collection={"http_headers": {"request": {"mode": "off"}}},
+    )
+    app = SentryAsgiMiddleware(asgi3_app)
+
+    items = capture_items("span")
+    scope = {"server": ("example.com", 80), "scheme": "http"}
+    async with TestClient(app, scope=scope) as client:
+        await client.get("/foo?somevalue=123", headers={"host": "example.com"})
+
+    sentry_sdk.flush()
+
+    assert len(items) == 1
+    attributes = items[0].payload["attributes"]
+
+    assert not any(key.startswith("http.request.header.") for key in attributes)
+    assert attributes["url.full"] == "http://example.com/foo?somevalue=123"
+
+
+QUERY_STRING = "token=abc&theme=dark&lang=en&session=xyz"
+
+
+def _http_scope():
+    return {"server": ("example.com", 80), "scheme": "http"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "init_kwargs, request_url, expected_query, expected_url_full",
+    [
+        pytest.param(
+            {"data_collection": {}},
+            "/foo?" + QUERY_STRING,
+            "token=%5BFiltered%5D&theme=dark&lang=en&session=%5BFiltered%5D",
+            "http://example.com/foo?token=%5BFiltered%5D&theme=dark&lang=en&session=%5BFiltered%5D",
+            id="data_collection_denylist_default",
+        ),
+        pytest.param(
+            {
+                "data_collection": {
+                    "url_query_params": {"mode": "allowlist", "terms": ["theme"]}
+                }
+            },
+            "/foo?" + QUERY_STRING,
+            "token=%5BFiltered%5D&theme=dark&lang=%5BFiltered%5D&session=%5BFiltered%5D",
+            "http://example.com/foo?token=%5BFiltered%5D&theme=dark&lang=%5BFiltered%5D&session=%5BFiltered%5D",
+            id="data_collection_allowlist",
+        ),
+        pytest.param(
+            {"data_collection": {"url_query_params": {"mode": "off"}}},
+            "/foo?" + QUERY_STRING,
+            None,
+            "http://example.com/foo",
+            id="data_collection_off",
+        ),
+        pytest.param(
+            {"data_collection": {}},
+            "/foo",
+            None,
+            "http://example.com/foo",
+            id="empty_query_string",
+        ),
+    ],
+)
+async def test_get_request_attributes_query_data_collection(
     sentry_init,
-    request_url,
-    transaction_style,
-    expected_transaction_name,
-    expected_transaction_source,
+    capture_items,
     asgi3_app,
-    capture_envelopes,
+    init_kwargs,
+    request_url,
+    expected_query,
+    expected_url_full,
+):
+    sentry_init(
+        traces_sample_rate=1.0,
+        **init_kwargs,
+    )
+    app = SentryAsgiMiddleware(asgi3_app)
+
+    items = capture_items("span")
+    async with TestClient(app, scope=_http_scope()) as client:
+        await client.get(request_url, headers={"host": "example.com"})
+
+    sentry_sdk.flush()
+
+    assert len(items) == 1
+    attributes = items[0].payload["attributes"]
+
+    if expected_query is None:
+        assert "http.query" not in attributes
+    else:
+        assert attributes["http.query"] == expected_query
+
+    if expected_url_full is None:
+        assert "url.full" not in attributes
+        assert "url.path" not in attributes
+    else:
+        assert attributes["url.full"] == expected_url_full
+        assert attributes["url.path"] == "/foo"
+
+
+USER_INFO_CASES = [
+    pytest.param(
+        {"data_collection": {"user_info": False}},
+        True,
+        False,
+        id="dc_user_info_false",
+    ),
+    pytest.param(
+        {"data_collection": {}},
+        True,
+        True,
+        id="dc_default_user_info",
+    ),
+    pytest.param(
+        {"data_collection": {}},
+        False,
+        False,
+        id="no_client",
+    ),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("init_kwargs, has_client, expect_ip", USER_INFO_CASES)
+async def test_get_request_attributes_client_address_user_info(
+    sentry_init, capture_items, asgi3_app, init_kwargs, has_client, expect_ip
+):
+    sentry_init(
+        traces_sample_rate=1.0,
+        **init_kwargs,
+    )
+    app = SentryAsgiMiddleware(asgi3_app)
+
+    scope = _http_scope()
+    if has_client:
+        scope["client"] = ("127.0.0.1", 60457)
+
+    items = capture_items("span")
+    async with TestClient(app, scope=scope) as client:
+        await client.get("/foo", headers={"host": "example.com"})
+
+    sentry_sdk.flush()
+
+    assert len(items) == 1
+    attributes = items[0].payload["attributes"]
+
+    if expect_ip:
+        assert attributes["client.address"] == "127.0.0.1"
+    else:
+        assert "client.address" not in attributes
+
+
+@pytest.mark.asyncio
+async def test_segment_name_and_source(
+    sentry_init,
+    asgi3_app,
+    capture_items,
 ):
     """
     Tests that the transaction name is something meaningful.
@@ -638,46 +957,25 @@ async def test_transaction_name(
         traces_sample_rate=1.0,
     )
 
-    envelopes = capture_envelopes()
+    items = capture_items("span")
 
-    app = SentryAsgiMiddleware(asgi3_app, transaction_style=transaction_style)
+    app = SentryAsgiMiddleware(asgi3_app)
 
     async with TestClient(app) as client:
-        await client.get(request_url)
+        await client.get("/message/123456")
 
-    (transaction_envelope,) = envelopes
-    transaction_event = transaction_envelope.get_transaction_event()
+    sentry_sdk.flush()
 
-    assert transaction_event["transaction"] == expected_transaction_name
-    assert (
-        transaction_event["transaction_info"]["source"] == expected_transaction_source
-    )
+    assert len(items) == 1
+    span = items[0].payload
+
+    assert span["name"] == "/message/123456"
+    assert span["attributes"]["sentry.segment.name.source"] == "url"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "request_url, transaction_style,expected_transaction_name,expected_transaction_source",
-    [
-        (
-            "/message/123456",
-            "endpoint",
-            "/message/123456",
-            "url",
-        ),
-        (
-            "/message/123456",
-            "url",
-            "/message/123456",
-            "url",
-        ),
-    ],
-)
 async def test_transaction_name_in_traces_sampler(
     sentry_init,
-    request_url,
-    transaction_style,
-    expected_transaction_name,
-    expected_transaction_source,
     asgi3_app,
 ):
     """
@@ -686,37 +984,155 @@ async def test_transaction_name_in_traces_sampler(
     """
 
     def dummy_traces_sampler(sampling_context):
-        assert (
-            sampling_context["transaction_context"]["name"] == expected_transaction_name
-        )
-        assert (
-            sampling_context["transaction_context"]["source"]
-            == expected_transaction_source
-        )
+        assert sampling_context["transaction_context"]["name"] == "/message/123456"
+        assert sampling_context["transaction_context"]["source"] == "url"
 
     sentry_init(
         traces_sampler=dummy_traces_sampler,
         traces_sample_rate=1.0,
     )
 
-    app = SentryAsgiMiddleware(asgi3_app, transaction_style=transaction_style)
+    app = SentryAsgiMiddleware(asgi3_app)
 
     async with TestClient(app) as client:
-        await client.get(request_url)
+        await client.get("/message/123456")
 
 
 @pytest.mark.asyncio
 async def test_custom_transaction_name(
-    sentry_init, asgi3_custom_transaction_app, capture_events
+    sentry_init,
+    asgi3_custom_transaction_app,
+    capture_items,
 ):
-    sentry_init(traces_sample_rate=1.0)
-    events = capture_events()
+    sentry_init(
+        traces_sample_rate=1.0,
+    )
     app = SentryAsgiMiddleware(asgi3_custom_transaction_app)
 
     async with TestClient(app) as client:
+        items = capture_items("span")
         await client.get("/test")
 
-    (transaction_event,) = events
-    assert transaction_event["type"] == "transaction"
-    assert transaction_event["transaction"] == "foobar"
-    assert transaction_event["transaction_info"] == {"source": "custom"}
+    sentry_sdk.flush()
+
+    assert len(items) == 1
+    span = items[0].payload
+
+    assert span["is_segment"] is True
+    assert span["name"] == "foobar"
+    assert span["attributes"]["sentry.segment.name.source"] == "custom"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("data_collection, expect_ip", DATA_COLLECTION_USER_INFO_CASES)
+async def test_user_ip_address_on_all_spans(
+    sentry_init,
+    capture_items,
+    data_collection,
+    expect_ip,
+    asgi3_app_with_span,
+):
+    sentry_init(
+        traces_sample_rate=1.0,
+        data_collection=data_collection,
+    )
+
+    app = SentryAsgiMiddleware(asgi3_app_with_span)
+
+    async def wrapped_app(scope, receive, send):
+        scope["client"] = ("127.0.0.1", 0)
+        await app(scope, receive, send)
+
+    async with TestClient(wrapped_app) as client:
+        items = capture_items("span")
+        await client.get("/some_url")
+
+    sentry_sdk.flush()
+
+    child_span, server_span = [item.payload for item in items]
+
+    if expect_ip:
+        assert server_span["attributes"]["user.ip_address"] == "127.0.0.1"
+        assert child_span["attributes"]["user.ip_address"] == "127.0.0.1"
+    else:
+        assert "user.ip_address" not in server_span["attributes"]
+        assert "user.ip_address" not in child_span["attributes"]
+
+
+@pytest.mark.parametrize(
+    "client_ip, server, host_header, is_localhost",
+    [
+        # Loopback IP
+        ("127.0.0.1", ("example.com", 80), b"example.com", True),
+        # IPv6 loopback
+        ("::1", ("example.com", 80), b"example.com", True),
+        # Localhost host header with non-local IP
+        ("203.0.113.50", ("example.com", 80), b"localhost:8000", True),
+        # Server bound to localhost, but host header is public (reverse proxy)
+        ("203.0.113.50", ("localhost", 8000), b"example.com", False),
+        # Server bound to localhost, no host header (fallback to server)
+        ("203.0.113.50", ("localhost", 8000), None, True),
+        # Non-local everything
+        ("203.0.113.50", ("example.com", 80), b"example.com", False),
+    ],
+)
+@pytest.mark.asyncio
+async def test_is_localhost_attribute(
+    sentry_init,
+    capture_items,
+    client_ip,
+    server,
+    host_header,
+    is_localhost,
+    asgi3_app_with_span,
+):
+    sentry_init(
+        traces_sample_rate=1.0,
+    )
+
+    app = SentryAsgiMiddleware(asgi3_app_with_span)
+
+    async def wrapped_app(scope, receive, send):
+        if scope["type"] != "lifespan":
+            scope["client"] = (client_ip, 0)
+            scope["server"] = server
+            scope["headers"] = [(k, v) for k, v in scope["headers"] if k != b"host"]
+            if host_header is not None:
+                scope["headers"].append((b"host", host_header))
+
+        await app(scope, receive, send)
+
+    async with TestClient(wrapped_app) as client:
+        items = capture_items("span")
+        await client.get("/some_url")
+
+    sentry_sdk.flush()
+
+    child_span, server_span = [item.payload for item in items]
+
+    assert server_span["attributes"]["sentry.is_localhost"] is is_localhost
+    assert child_span["attributes"]["sentry.is_localhost"] is is_localhost
+
+
+@pytest.mark.asyncio
+async def test_user_agent_original_attribute(
+    sentry_init,
+    capture_items,
+    asgi3_app_with_span,
+):
+    sentry_init(
+        traces_sample_rate=1.0,
+    )
+
+    app = SentryAsgiMiddleware(asgi3_app_with_span)
+
+    async with TestClient(app) as client:
+        items = capture_items("span")
+        await client.get("/some_url", headers={"User-Agent": "TestBrowser/1.0"})
+
+    sentry_sdk.flush()
+
+    child_span, server_span = [item.payload for item in items]
+
+    assert server_span["attributes"]["user_agent.original"] == "TestBrowser/1.0"
+    assert child_span["attributes"]["user_agent.original"] == "TestBrowser/1.0"

@@ -1,69 +1,31 @@
-import json
+import os
 import sys
-from typing import List, Any, Mapping
 from unittest import mock
 
 import pytest
 
 import sentry_sdk
 from sentry_sdk import get_client
-from sentry_sdk.envelope import Envelope
-from sentry_sdk.types import Metric
 from sentry_sdk.consts import SPANDATA, VERSION
 
 
-def envelopes_to_metrics(envelopes: "List[Envelope]") -> "List[Metric]":
-    res = []  # type: List[Metric]
-    for envelope in envelopes:
-        for item in envelope.items:
-            if item.type == "trace_metric":
-                for metric_json in item.payload.json["items"]:
-                    metric: "Metric" = {
-                        "timestamp": metric_json["timestamp"],
-                        "trace_id": metric_json["trace_id"],
-                        "span_id": metric_json.get("span_id"),
-                        "name": metric_json["name"],
-                        "type": metric_json["type"],
-                        "value": metric_json["value"],
-                        "unit": metric_json.get("unit"),
-                        "attributes": {
-                            k: v["value"]
-                            for (k, v) in metric_json["attributes"].items()
-                        },
-                    }
-                    res.append(metric)
-    return res
-
-
-def test_metrics_disabled(sentry_init, capture_envelopes):
-    sentry_init(enable_metrics=False)
-
-    envelopes = capture_envelopes()
-
-    sentry_sdk.metrics.count("test.counter", 1)
-    sentry_sdk.metrics.gauge("test.gauge", 42)
-    sentry_sdk.metrics.distribution("test.distribution", 200)
-
-    assert len(envelopes) == 0
-
-
-def test_metrics_basics(sentry_init, capture_envelopes):
+def test_metrics_basics(sentry_init, capture_items):
     sentry_init()
-    envelopes = capture_envelopes()
+    items = capture_items("trace_metric")
 
     sentry_sdk.metrics.count("test.counter", 1)
     sentry_sdk.metrics.gauge("test.gauge", 42, unit="millisecond")
     sentry_sdk.metrics.distribution("test.distribution", 200, unit="second")
 
     get_client().flush()
-    metrics = envelopes_to_metrics(envelopes)
+    metrics = [item.payload for item in items]
 
     assert len(metrics) == 3
 
     assert metrics[0]["name"] == "test.counter"
     assert metrics[0]["type"] == "counter"
     assert metrics[0]["value"] == 1.0
-    assert metrics[0]["unit"] is None
+    assert "unit" not in metrics[0]
     assert "sentry.sdk.name" in metrics[0]["attributes"]
     assert "sentry.sdk.version" in metrics[0]["attributes"]
 
@@ -78,25 +40,9 @@ def test_metrics_basics(sentry_init, capture_envelopes):
     assert metrics[2]["unit"] == "second"
 
 
-def test_metrics_experimental_option(sentry_init, capture_envelopes):
-    sentry_init()
-    envelopes = capture_envelopes()
-
-    sentry_sdk.metrics.count("test.counter", 5)
-
-    get_client().flush()
-
-    metrics = envelopes_to_metrics(envelopes)
-    assert len(metrics) == 1
-
-    assert metrics[0]["name"] == "test.counter"
-    assert metrics[0]["type"] == "counter"
-    assert metrics[0]["value"] == 5.0
-
-
-def test_metrics_with_attributes(sentry_init, capture_envelopes):
+def test_metrics_with_attributes(sentry_init, capture_items):
     sentry_init(release="1.0.0", environment="test", server_name="test-server")
-    envelopes = capture_envelopes()
+    items = capture_items("trace_metric")
 
     sentry_sdk.metrics.count(
         "test.counter", 1, attributes={"endpoint": "/api/test", "status": "success"}
@@ -104,7 +50,7 @@ def test_metrics_with_attributes(sentry_init, capture_envelopes):
 
     get_client().flush()
 
-    metrics = envelopes_to_metrics(envelopes)
+    metrics = [item.payload for item in items]
     assert len(metrics) == 1
 
     assert metrics[0]["attributes"]["endpoint"] == "/api/test"
@@ -117,9 +63,9 @@ def test_metrics_with_attributes(sentry_init, capture_envelopes):
     assert metrics[0]["attributes"]["sentry.sdk.version"] == VERSION
 
 
-def test_metrics_with_user(sentry_init, capture_envelopes):
-    sentry_init(send_default_pii=True)
-    envelopes = capture_envelopes()
+def test_metrics_with_user(sentry_init, capture_items):
+    sentry_init(data_collection={"user_info": True})
+    items = capture_items("trace_metric")
 
     sentry_sdk.set_user(
         {"id": "user-123", "email": "test@example.com", "username": "testuser"}
@@ -128,7 +74,7 @@ def test_metrics_with_user(sentry_init, capture_envelopes):
 
     get_client().flush()
 
-    metrics = envelopes_to_metrics(envelopes)
+    metrics = [item.payload for item in items]
     assert len(metrics) == 1
 
     assert metrics[0]["attributes"]["user.id"] == "user-123"
@@ -136,9 +82,9 @@ def test_metrics_with_user(sentry_init, capture_envelopes):
     assert metrics[0]["attributes"]["user.name"] == "testuser"
 
 
-def test_metrics_no_user_if_pii_off(sentry_init, capture_envelopes):
-    sentry_init(send_default_pii=False)
-    envelopes = capture_envelopes()
+def test_metrics_no_user_if_user_info_off(sentry_init, capture_items):
+    sentry_init(data_collection={"user_info": False})
+    items = capture_items("trace_metric")
 
     sentry_sdk.set_user(
         {"id": "user-123", "email": "test@example.com", "username": "testuser"}
@@ -147,7 +93,7 @@ def test_metrics_no_user_if_pii_off(sentry_init, capture_envelopes):
 
     get_client().flush()
 
-    metrics = envelopes_to_metrics(envelopes)
+    metrics = [item.payload for item in items]
     assert len(metrics) == 1
 
     assert "user.id" not in metrics[0]["attributes"]
@@ -155,42 +101,45 @@ def test_metrics_no_user_if_pii_off(sentry_init, capture_envelopes):
     assert "user.name" not in metrics[0]["attributes"]
 
 
-def test_metrics_with_span(sentry_init, capture_envelopes):
+def test_metrics_with_span(sentry_init, capture_items):
     sentry_init(traces_sample_rate=1.0)
-    envelopes = capture_envelopes()
+    items = capture_items("trace_metric")
 
-    with sentry_sdk.start_transaction(op="test", name="test-span") as transaction:
+    with sentry_sdk.start_span(name="test-span") as segment:
         sentry_sdk.metrics.count("test.span.counter", 1)
 
-    get_client().flush()
+    sentry_sdk.flush()
 
-    metrics = envelopes_to_metrics(envelopes)
+    metrics = [item.payload for item in items]
     assert len(metrics) == 1
 
     assert metrics[0]["trace_id"] is not None
-    assert metrics[0]["trace_id"] == transaction.trace_id
-    assert metrics[0]["span_id"] == transaction.span_id
+    assert metrics[0]["trace_id"] == segment.trace_id
+    assert metrics[0]["span_id"] == segment.span_id
 
 
-def test_metrics_tracing_without_performance(sentry_init, capture_envelopes):
+def test_metrics_tracing_without_performance(sentry_init, capture_items):
     sentry_init()
-    envelopes = capture_envelopes()
+    items = capture_items("trace_metric")
 
     with sentry_sdk.isolation_scope() as isolation_scope:
         sentry_sdk.metrics.count("test.span.counter", 1)
 
     get_client().flush()
 
-    metrics = envelopes_to_metrics(envelopes)
+    metrics = [item.payload for item in items]
     assert len(metrics) == 1
 
     propagation_context = isolation_scope._propagation_context
     assert propagation_context is not None
     assert metrics[0]["trace_id"] == propagation_context.trace_id
-    assert metrics[0]["span_id"] == propagation_context.span_id
+    # Per the metrics spec, span_id is only attached when a span is
+    # active when the metric is emitted. The propagation context's
+    # synthesized span_id must not be used as a fallback.
+    assert "span_id" not in metrics[0]
 
 
-def test_metrics_before_send(sentry_init, capture_envelopes):
+def test_metrics_before_send(sentry_init, capture_items):
     before_metric_called = False
 
     def _before_metric(record, hint):
@@ -216,58 +165,92 @@ def test_metrics_before_send(sentry_init, capture_envelopes):
     sentry_init(
         before_send_metric=_before_metric,
     )
-    envelopes = capture_envelopes()
+    items = capture_items("trace_metric")
 
     sentry_sdk.metrics.count("test.skip", 1)
     sentry_sdk.metrics.count("test.keep", 1)
 
     get_client().flush()
 
-    metrics = envelopes_to_metrics(envelopes)
+    metrics = [item.payload for item in items]
     assert len(metrics) == 1
     assert metrics[0]["name"] == "test.keep"
     assert before_metric_called
 
 
-def test_metrics_experimental_before_send(sentry_init, capture_envelopes):
-    before_metric_called = False
-
+@pytest.mark.tests_internal_exceptions
+def test_metrics_before_send_raises_does_not_crash_application(
+    sentry_init, capture_items
+):
     def _before_metric(record, hint):
-        nonlocal before_metric_called
-
-        assert set(record.keys()) == {
-            "timestamp",
-            "trace_id",
-            "span_id",
-            "name",
-            "type",
-            "value",
-            "unit",
-            "attributes",
-        }
-
-        if record["name"] == "test.skip":
-            return None
-
-        before_metric_called = True
-        return record
+        raise ValueError("before_send_metric error")
 
     sentry_init(
-        _experiments={
-            "before_send_metric": _before_metric,
-        },
+        before_send_metric=_before_metric,
     )
-    envelopes = capture_envelopes()
+    items = capture_items("trace_metric")
 
-    sentry_sdk.metrics.count("test.skip", 1)
     sentry_sdk.metrics.count("test.keep", 1)
 
     get_client().flush()
 
-    metrics = envelopes_to_metrics(envelopes)
-    assert len(metrics) == 1
-    assert metrics[0]["name"] == "test.keep"
-    assert before_metric_called
+    # The exception in before_send_metric is swallowed and the metric is
+    # dropped.
+    metrics = [item.payload for item in items]
+    assert not metrics
+
+
+@pytest.mark.tests_internal_exceptions
+def test_metrics_before_send_raises_records_callback_error(
+    sentry_init, capture_items, capture_record_lost_event_calls
+):
+    def _before_metric(record, hint):
+        raise ValueError("before_send_metric error")
+
+    sentry_init(before_send_metric=_before_metric)
+    items = capture_items("trace_metric")
+    record_lost_event_calls = capture_record_lost_event_calls()
+
+    sentry_sdk.metrics.count("test.keep", 1)
+
+    get_client().flush()
+
+    assert not items
+    (lost_event_call,) = [
+        call for call in record_lost_event_calls if call[0] == "callback_error"
+    ]
+    reason, data_category, item, quantity = lost_event_call
+    assert data_category == "trace_metric"
+    assert quantity == 1
+    assert item.type == "trace_metric"
+    assert item.headers["item_count"] == 1
+    assert item.payload.json["items"][0]["name"] == "test.keep"
+
+
+def test_metrics_before_send_returns_none_records_before_send(
+    sentry_init, capture_items, capture_record_lost_event_calls
+):
+    def _before_metric(record, hint):
+        return None
+
+    sentry_init(before_send_metric=_before_metric)
+    items = capture_items("trace_metric")
+    record_lost_event_calls = capture_record_lost_event_calls()
+
+    sentry_sdk.metrics.count("test.drop", 1)
+
+    get_client().flush()
+
+    assert not items
+    (lost_event_call,) = [
+        call for call in record_lost_event_calls if call[0] == "before_send"
+    ]
+    reason, data_category, item, quantity = lost_event_call
+    assert data_category == "trace_metric"
+    assert quantity == 1
+    assert item.type == "trace_metric"
+    assert item.headers["item_count"] == 1
+    assert item.payload.json["items"][0]["name"] == "test.drop"
 
 
 def test_transport_format(sentry_init, capture_envelopes):
@@ -277,7 +260,7 @@ def test_transport_format(sentry_init, capture_envelopes):
 
     sentry_sdk.metrics.count("test.counter", 1)
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
 
     assert len(envelopes) == 1
     assert len(envelopes[0].items) == 1
@@ -290,6 +273,7 @@ def test_transport_format(sentry_init, capture_envelopes):
         "content_type": "application/vnd.sentry.items.trace-metric+json",
     }
     assert item.payload.json == {
+        "version": 2,
         "items": [
             {
                 "name": "test.counter",
@@ -297,7 +281,6 @@ def test_transport_format(sentry_init, capture_envelopes):
                 "value": 1,
                 "timestamp": mock.ANY,
                 "trace_id": mock.ANY,
-                "span_id": mock.ANY,
                 "attributes": {
                     "sentry.environment": {
                         "type": "string",
@@ -306,6 +289,14 @@ def test_transport_format(sentry_init, capture_envelopes):
                     "sentry.release": {
                         "type": "string",
                         "value": "1.0.0",
+                    },
+                    "process.runtime.name": {
+                        "type": "string",
+                        "value": mock.ANY,
+                    },
+                    "process.runtime.version": {
+                        "type": "string",
+                        "value": mock.ANY,
                     },
                     "sentry.sdk.name": {
                         "type": "string",
@@ -321,7 +312,7 @@ def test_transport_format(sentry_init, capture_envelopes):
                     },
                 },
             }
-        ]
+        ],
     }
 
 
@@ -336,8 +327,8 @@ def test_batcher_drops_metrics(sentry_init, monkeypatch):
 
     lost_event_calls = []
 
-    def record_lost_event(reason, data_category, quantity):
-        lost_event_calls.append((reason, data_category, quantity))
+    def record_lost_event(reason, data_category=None, item=None, *, quantity=1):
+        lost_event_calls.append((reason, data_category, item, quantity))
 
     monkeypatch.setattr(client.metrics_batcher, "_record_lost_func", record_lost_event)
 
@@ -346,13 +337,25 @@ def test_batcher_drops_metrics(sentry_init, monkeypatch):
 
     assert len(lost_event_calls) == 5
     for lost_event_call in lost_event_calls:
-        assert lost_event_call == ("queue_overflow", "trace_metric", 1)
+        reason, data_category, item, quantity = lost_event_call
+
+        assert reason == "queue_overflow"
+        assert data_category == "trace_metric"
+        assert quantity == 1
+
+        assert item.type == "trace_metric"
+        assert item.headers == {
+            "type": "trace_metric",
+            "item_count": 1,
+            "content_type": "application/vnd.sentry.items.trace-metric+json",
+        }
+        assert item.payload.json["items"][0]["name"] == "test.counter"
 
 
-def test_metric_gets_attributes_from_scopes(sentry_init, capture_envelopes):
+def test_metric_gets_attributes_from_scopes(sentry_init, capture_items):
     sentry_init()
 
-    envelopes = capture_envelopes()
+    items = capture_items("trace_metric")
 
     global_scope = sentry_sdk.get_global_scope()
     global_scope.set_attribute("global.attribute", "value")
@@ -365,7 +368,7 @@ def test_metric_gets_attributes_from_scopes(sentry_init, capture_envelopes):
 
     get_client().flush()
 
-    metrics = envelopes_to_metrics(envelopes)
+    metrics = [item.payload for item in items]
     (metric1, metric2) = metrics
 
     assert metric1["attributes"]["global.attribute"] == "value"
@@ -375,10 +378,10 @@ def test_metric_gets_attributes_from_scopes(sentry_init, capture_envelopes):
     assert "current.attribute" not in metric2["attributes"]
 
 
-def test_metric_attributes_override_scope_attributes(sentry_init, capture_envelopes):
+def test_metric_attributes_override_scope_attributes(sentry_init, capture_items):
     sentry_init()
 
-    envelopes = capture_envelopes()
+    items = capture_items("trace_metric")
 
     with sentry_sdk.new_scope() as scope:
         scope.set_attribute("durable.attribute", "value1")
@@ -387,7 +390,7 @@ def test_metric_attributes_override_scope_attributes(sentry_init, capture_envelo
 
     get_client().flush()
 
-    metrics = envelopes_to_metrics(envelopes)
+    metrics = [item.payload for item in items]
     (metric,) = metrics
 
     assert metric["attributes"]["durable.attribute"] == "value1"
@@ -450,7 +453,7 @@ def test_log_array_attributes(sentry_init, capture_envelopes):
     }
 
 
-def test_attributes_preserialized_in_before_send(sentry_init, capture_envelopes):
+def test_attributes_preserialized_in_before_send(sentry_init, capture_items):
     """We don't surface user-held references to objects in attributes."""
 
     def before_send_metric(metric, _):
@@ -463,7 +466,7 @@ def test_attributes_preserialized_in_before_send(sentry_init, capture_envelopes)
 
     sentry_init(before_send_metric=before_send_metric)
 
-    envelopes = capture_envelopes()
+    items = capture_items("trace_metric")
 
     class Cat:
         pass
@@ -484,14 +487,14 @@ def test_attributes_preserialized_in_before_send(sentry_init, capture_envelopes)
 
     get_client().flush()
 
-    metrics = envelopes_to_metrics(envelopes)
+    metrics = [item.payload for item in items]
     (metric,) = metrics
 
     assert isinstance(metric["attributes"]["instance"], str)
     assert isinstance(metric["attributes"]["dictionary"], str)
 
 
-def test_array_attributes_deep_copied_in_before_send(sentry_init, capture_envelopes):
+def test_array_attributes_deep_copied_in_before_send(sentry_init):
     """We don't surface user-held references to objects in attributes."""
 
     strings = ["value1", "value2"]
@@ -515,3 +518,59 @@ def test_array_attributes_deep_copied_in_before_send(sentry_init, capture_envelo
     )
 
     get_client().flush()
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32"
+    or not hasattr(os, "fork")
+    or not hasattr(os, "register_at_fork"),
+    reason="requires POSIX fork and os.register_at_fork (Python 3.7+)",
+)
+def test_metrics_batcher_lock_reset_in_child_after_fork(sentry_init):
+    """Regression test for the MetricsBatcher fork-deadlock fix.
+
+    If os.fork() runs while another thread holds MetricsBatcher._lock,
+    the child inherits the lock locked. The holding thread does not
+    exist in the child, so the lock can never be released and
+    _ensure_thread deadlocks forever. The after-fork hook must replace
+    the lock with a fresh one in the child and reset
+    _flusher / _flusher_pid / _buffer / _active / _flush_event.
+    """
+    sentry_init()
+    batcher = sentry_sdk.get_client().metrics_batcher
+    assert batcher is not None
+
+    original_lock = batcher._lock
+    original_lock.acquire()
+
+    batcher._buffer.append(object())
+    batcher._active.flag = True
+    batcher._flush_event.set()
+    batcher._running = False
+
+    pid = os.fork()
+    if pid == 0:
+        replaced = batcher._lock is not original_lock
+        unheld = batcher._lock.acquire(blocking=False)
+
+        flusher_reset = batcher._flusher is None and batcher._flusher_pid is None
+        buffer_reset = len(batcher._buffer) == 0
+        active_reset = not getattr(batcher._active, "flag", False)
+        event_reset = not batcher._flush_event.is_set()
+        running_reset = batcher._running is True
+
+        os._exit(
+            0
+            if replaced
+            and unheld
+            and flusher_reset
+            and buffer_reset
+            and active_reset
+            and event_reset
+            and running_reset
+            else 1
+        )
+
+    original_lock.release()
+    _, status = os.waitpid(pid, 0)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0

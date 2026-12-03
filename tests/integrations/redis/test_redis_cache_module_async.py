@@ -1,47 +1,47 @@
+import uuid
+
 import pytest
 
-try:
-    import fakeredis
-    from fakeredis.aioredis import FakeRedis as FakeRedisAsync
-except ModuleNotFoundError:
-    FakeRedisAsync = None
+pytest.importorskip(
+    "fakeredis.aioredis",
+    reason="Skipping tests because fakeredis.aioredis not available",
+)
 
-if FakeRedisAsync is None:
-    pytest.skip(
-        "Skipping tests because fakeredis.aioredis not available",
-        allow_module_level=True,
-    )
+import fakeredis
+from fakeredis.aioredis import FakeRedis as FakeRedisAsync
 
+import sentry_sdk
+from sentry_sdk.consts import OP, SPANDATA
 from sentry_sdk.integrations.redis import RedisIntegration
 from sentry_sdk.utils import parse_version
-import sentry_sdk
-
 
 FAKEREDIS_VERSION = parse_version(fakeredis.__version__)
 
 
 @pytest.mark.asyncio
-async def test_no_cache_basic(sentry_init, capture_events):
+async def test_no_cache_basic(sentry_init, capture_items):
     sentry_init(
         integrations=[
             RedisIntegration(),
         ],
         traces_sample_rate=1.0,
     )
-    events = capture_events()
 
     connection = FakeRedisAsync()
-    with sentry_sdk.start_transaction():
-        await connection.get("myasynccachekey")
 
-    (event,) = events
-    spans = event["spans"]
-    assert len(spans) == 1
-    assert spans[0]["op"] == "db.redis"
+    items = capture_items("span")
+    with sentry_sdk.start_span(name="custom parent"):
+        await connection.get("myasynccachekey")
+    sentry_sdk.flush()
+
+    assert len(items) == 2
+    db_span, parent_span = items[0].payload, items[1].payload
+    assert parent_span["name"] == "custom parent"
+    assert db_span["attributes"]["sentry.op"] == OP.DB_QUERY
 
 
 @pytest.mark.asyncio
-async def test_cache_basic(sentry_init, capture_events):
+async def test_cache_basic(sentry_init, capture_items):
     sentry_init(
         integrations=[
             RedisIntegration(
@@ -50,22 +50,24 @@ async def test_cache_basic(sentry_init, capture_events):
         ],
         traces_sample_rate=1.0,
     )
-    events = capture_events()
 
     connection = FakeRedisAsync()
-    with sentry_sdk.start_transaction():
+
+    items = capture_items("span")
+    with sentry_sdk.start_span(name="custom parent"):
         await connection.get("myasynccachekey")
+    sentry_sdk.flush()
 
-    (event,) = events
-    spans = event["spans"]
-    assert len(spans) == 2
-
-    assert spans[0]["op"] == "cache.get"
-    assert spans[1]["op"] == "db.redis"
+    assert len(items) == 3
+    db_span, cache_span, parent_span = [item.payload for item in items]
+    assert parent_span["name"] == "custom parent"
+    assert db_span["attributes"]["sentry.op"] == OP.DB_QUERY
+    assert cache_span["attributes"]["sentry.op"] == "cache.get"
+    assert cache_span["attributes"][SPANDATA.CACHE_KEY] == ["myasynccachekey"]
 
 
 @pytest.mark.asyncio
-async def test_cache_keys(sentry_init, capture_events):
+async def test_cache_keys(sentry_init, capture_items):
     sentry_init(
         integrations=[
             RedisIntegration(
@@ -74,37 +76,47 @@ async def test_cache_keys(sentry_init, capture_events):
         ],
         traces_sample_rate=1.0,
     )
-    events = capture_events()
 
     connection = FakeRedisAsync()
-    with sentry_sdk.start_transaction():
+
+    items = capture_items("span")
+    with sentry_sdk.start_span(name="custom parent"):
         await connection.get("asomethingelse")
         await connection.get("ablub")
         await connection.get("ablubkeything")
         await connection.get("abl")
+    sentry_sdk.flush()
 
-    (event,) = events
-    spans = event["spans"]
-    assert len(spans) == 6
-    assert spans[0]["op"] == "db.redis"
-    assert spans[0]["description"] == "GET 'asomethingelse'"
+    assert len(items) == 7
+    payloads = [item.payload for item in items]
 
-    assert spans[1]["op"] == "cache.get"
-    assert spans[1]["description"] == "ablub"
-    assert spans[2]["op"] == "db.redis"
-    assert spans[2]["description"] == "GET 'ablub'"
+    # asomethingelse: db only
+    assert payloads[0]["attributes"]["sentry.op"] == OP.DB_QUERY
+    assert payloads[0]["name"] == "GET 'asomethingelse'"
 
-    assert spans[3]["op"] == "cache.get"
-    assert spans[3]["description"] == "ablubkeything"
-    assert spans[4]["op"] == "db.redis"
-    assert spans[4]["description"] == "GET 'ablubkeything'"
+    # ablub: db then cache.get
+    assert payloads[1]["attributes"]["sentry.op"] == OP.DB_QUERY
+    assert payloads[1]["name"] == "GET 'ablub'"
+    assert payloads[2]["attributes"]["sentry.op"] == "cache.get"
+    assert payloads[2]["name"] == "ablub"
+    assert payloads[2]["attributes"][SPANDATA.CACHE_KEY] == ["ablub"]
 
-    assert spans[5]["op"] == "db.redis"
-    assert spans[5]["description"] == "GET 'abl'"
+    # ablubkeything: db then cache.get
+    assert payloads[3]["attributes"]["sentry.op"] == OP.DB_QUERY
+    assert payloads[3]["name"] == "GET 'ablubkeything'"
+    assert payloads[4]["attributes"]["sentry.op"] == "cache.get"
+    assert payloads[4]["name"] == "ablubkeything"
+    assert payloads[4]["attributes"][SPANDATA.CACHE_KEY] == ["ablubkeything"]
+
+    # abl: db only (no prefix match)
+    assert payloads[5]["attributes"]["sentry.op"] == OP.DB_QUERY
+    assert payloads[5]["name"] == "GET 'abl'"
+
+    assert payloads[6]["name"] == "custom parent"
 
 
 @pytest.mark.asyncio
-async def test_cache_data(sentry_init, capture_events):
+async def test_cache_data(sentry_init, capture_items):
     sentry_init(
         integrations=[
             RedisIntegration(
@@ -113,75 +125,70 @@ async def test_cache_data(sentry_init, capture_events):
         ],
         traces_sample_rate=1.0,
     )
-    events = capture_events()
 
-    connection = FakeRedisAsync(host="mycacheserver.io", port=6378)
-    with sentry_sdk.start_transaction():
+    # Use a unique host per parametrized run so fakeredis (which shares state
+    # keyed by host:port) doesn't leak the SET from a prior run into this one.
+    host = f"mycacheserver-{uuid.uuid4().hex}.io"
+    connection = FakeRedisAsync(host=host, port=6378)
+
+    items = capture_items("span")
+    with sentry_sdk.start_span(name="custom parent"):
         await connection.get("myasynccachekey")
         await connection.set("myasynccachekey", "事实胜于雄辩")
         await connection.get("myasynccachekey")
+    sentry_sdk.flush()
 
-    (event,) = events
-    spans = event["spans"]
+    assert len(items) == 7
+    payloads = [item.payload for item in items]
 
-    assert len(spans) == 6
-
-    assert spans[0]["op"] == "cache.get"
-    assert spans[0]["description"] == "myasynccachekey"
-    assert spans[0]["data"]["cache.key"] == [
-        "myasynccachekey",
-    ]
-    assert spans[0]["data"]["cache.hit"] == False  # noqa: E712
-    assert "cache.item_size" not in spans[0]["data"]
-    # very old fakeredis can not handle port and/or host.
-    # only applicable for Redis v3
+    # First get (miss)
+    assert payloads[0]["attributes"]["sentry.op"] == OP.DB_QUERY
+    cache_get_miss = payloads[1]
+    assert cache_get_miss["attributes"]["sentry.op"] == "cache.get"
+    assert cache_get_miss["name"] == "myasynccachekey"
+    assert cache_get_miss["attributes"]["cache.key"] == ["myasynccachekey"]
+    assert cache_get_miss["attributes"]["cache.hit"] is False
+    assert "cache.item_size" not in cache_get_miss["attributes"]
     if FAKEREDIS_VERSION <= (2, 7, 1):
-        assert "network.peer.port" not in spans[0]["data"]
+        assert "network.peer.port" not in cache_get_miss["attributes"]
     else:
-        assert spans[0]["data"]["network.peer.port"] == 6378
+        assert cache_get_miss["attributes"]["network.peer.port"] == 6378
     if FAKEREDIS_VERSION <= (1, 7, 1):
-        assert "network.peer.address" not in spans[0]["data"]
+        assert "network.peer.address" not in cache_get_miss["attributes"]
     else:
-        assert spans[0]["data"]["network.peer.address"] == "mycacheserver.io"
+        assert cache_get_miss["attributes"]["network.peer.address"] == host
 
-    assert spans[1]["op"] == "db.redis"  # we ignore db spans in this test.
-
-    assert spans[2]["op"] == "cache.put"
-    assert spans[2]["description"] == "myasynccachekey"
-    assert spans[2]["data"]["cache.key"] == [
-        "myasynccachekey",
-    ]
-    assert "cache.hit" not in spans[1]["data"]
-    assert spans[2]["data"]["cache.item_size"] == 18
-    # very old fakeredis can not handle port.
-    # only used with redis v3
+    # Set
+    assert payloads[2]["attributes"]["sentry.op"] == OP.DB_QUERY
+    cache_put = payloads[3]
+    assert cache_put["attributes"]["sentry.op"] == "cache.put"
+    assert cache_put["name"] == "myasynccachekey"
+    assert cache_put["attributes"]["cache.key"] == ["myasynccachekey"]
+    assert "cache.hit" not in cache_put["attributes"]
+    assert cache_put["attributes"]["cache.item_size"] == 18
     if FAKEREDIS_VERSION <= (2, 7, 1):
-        assert "network.peer.port" not in spans[2]["data"]
+        assert "network.peer.port" not in cache_put["attributes"]
     else:
-        assert spans[2]["data"]["network.peer.port"] == 6378
+        assert cache_put["attributes"]["network.peer.port"] == 6378
     if FAKEREDIS_VERSION <= (1, 7, 1):
-        assert "network.peer.address" not in spans[2]["data"]
+        assert "network.peer.address" not in cache_put["attributes"]
     else:
-        assert spans[2]["data"]["network.peer.address"] == "mycacheserver.io"
+        assert cache_put["attributes"]["network.peer.address"] == host
 
-    assert spans[3]["op"] == "db.redis"  # we ignore db spans in this test.
-
-    assert spans[4]["op"] == "cache.get"
-    assert spans[4]["description"] == "myasynccachekey"
-    assert spans[4]["data"]["cache.key"] == [
-        "myasynccachekey",
-    ]
-    assert spans[4]["data"]["cache.hit"] == True  # noqa: E712
-    assert spans[4]["data"]["cache.item_size"] == 18
-    # very old fakeredis can not handle port.
-    # only used with redis v3
+    # Second get (hit)
+    assert payloads[4]["attributes"]["sentry.op"] == OP.DB_QUERY
+    cache_get_hit = payloads[5]
+    assert cache_get_hit["attributes"]["sentry.op"] == "cache.get"
+    assert cache_get_hit["attributes"]["cache.key"] == ["myasynccachekey"]
+    assert cache_get_hit["attributes"]["cache.hit"] is True
+    assert cache_get_hit["attributes"]["cache.item_size"] == 18
     if FAKEREDIS_VERSION <= (2, 7, 1):
-        assert "network.peer.port" not in spans[4]["data"]
+        assert "network.peer.port" not in cache_get_hit["attributes"]
     else:
-        assert spans[4]["data"]["network.peer.port"] == 6378
+        assert cache_get_hit["attributes"]["network.peer.port"] == 6378
     if FAKEREDIS_VERSION <= (1, 7, 1):
-        assert "network.peer.address" not in spans[4]["data"]
+        assert "network.peer.address" not in cache_get_hit["attributes"]
     else:
-        assert spans[4]["data"]["network.peer.address"] == "mycacheserver.io"
+        assert cache_get_hit["attributes"]["network.peer.address"] == host
 
-    assert spans[5]["op"] == "db.redis"  # we ignore db spans in this test.
+    assert payloads[6]["name"] == "custom parent"

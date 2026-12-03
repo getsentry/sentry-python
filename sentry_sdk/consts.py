@@ -1,15 +1,14 @@
+import inspect
 import itertools
 from enum import Enum
 from typing import TYPE_CHECKING
 
-# up top to prevent circular import due to integration import
-# This is more or less an arbitrary large-ish value for now, so that we allow
-# pretty long strings (like LLM prompts), but still have *some* upper limit
-# until we verify that removing the trimming completely is safe.
-DEFAULT_MAX_VALUE_LENGTH = 100_000
+DEFAULT_MAX_VALUE_LENGTH = None
 
 DEFAULT_MAX_STACK_FRAMES = 100
 DEFAULT_ADD_FULL_STACK = False
+
+_SENTRY_HEADER_NAMES = frozenset(("baggage", "sentry-trace"))
 
 
 # Also needs to be at the top to prevent circular import
@@ -31,7 +30,6 @@ class CompressionAlgo(Enum):
 
 if TYPE_CHECKING:
     from typing import (
-        AbstractSet,
         Any,
         Callable,
         Dict,
@@ -49,15 +47,15 @@ if TYPE_CHECKING:
     from sentry_sdk._types import (
         BreadcrumbProcessor,
         ContinuousProfilerMode,
+        DataCollectionUserOptions,
         Event,
         EventProcessor,
         Hint,
+        IgnoreSpansConfig,
         Log,
-        MeasurementUnit,
         Metric,
-        ProfilerMode,
+        SpanJSON,
         TracesSampler,
-        TransactionProcessor,
     )
 
     # Experiments are feature flags to enable and disable certain unstable SDK
@@ -67,22 +65,15 @@ if TYPE_CHECKING:
     Experiments = TypedDict(
         "Experiments",
         {
-            "max_spans": Optional[int],
+            "agent_setup_complete": Optional[bool],
             "max_flags": Optional[int],
-            "record_sql_params": Optional[bool],
             "continuous_profiling_auto_start": Optional[bool],
-            "continuous_profiling_mode": Optional[ContinuousProfilerMode],
-            "otel_powered_performance": Optional[bool],
             "transport_zlib_compression_level": Optional[int],
             "transport_compression_level": Optional[int],
             "transport_compression_algo": Optional[CompressionAlgo],
             "transport_num_pools": Optional[int],
             "transport_http2": Optional[bool],
-            "enable_logs": Optional[bool],
-            "before_send_log": Optional[Callable[[Log, Hint], Optional[Log]]],
-            "enable_metrics": Optional[bool],
-            "before_send_metric": Optional[Callable[[Metric, Hint], Optional[Metric]]],
-            "trace_lifecycle": Optional[Literal["static", "stream"]],
+            "transport_async": Optional[bool],
         },
         total=False,
     )
@@ -98,21 +89,6 @@ FALSE_VALUES = [
     "n",
     "0",
 ]
-
-
-class SPANTEMPLATE(str, Enum):
-    DEFAULT = "default"
-    AI_AGENT = "ai_agent"
-    AI_TOOL = "ai_tool"
-    AI_CHAT = "ai_chat"
-
-    def __str__(self) -> str:
-        return self.value
-
-
-class INSTRUMENTER:
-    SENTRY = "sentry"
-    OTEL = "otel"
 
 
 class SPANNAME:
@@ -383,6 +359,144 @@ class SPANDATA:
     Example: ["Token limit exceeded"]
     """
 
+    AWS_EXTENDED_REQUEST_ID = "aws.extended_request_id"
+    """
+    The AWS extended request ID as returned in the response headers.
+    Example: "wzHcyEWfmOGDIE5QOhTAqFDoDWP3y8IUvpNINCwL9N4TEHbUw0/gZJ+VZTmCNCWR7fezEN3eCiQ="
+    """
+
+    AWS_KINESIS_STREAM_NAME = "aws.kinesis.stream_name"
+    """
+    The name of the AWS Kinesis stream the request refers to.
+    Example: "orders"
+    """
+
+    AWS_LAMBDA_INVOKED_ARN = "aws.lambda.invoked_arn"
+    """
+    The full ARN of the Lambda function that was invoked.
+    Example: "arn:aws:lambda:us-east-1:123456789012:function:my-function"
+    """
+
+    AWS_LAMBDA_RESOURCE_MAPPING_ID = "aws.lambda.resource_mapping.id"
+    """
+    The UUID of the AWS Lambda event source mapping the request refers to.
+    Example: "587b4f6c-1d0e-4d48-8a3f-2c6f9a1e0b7d"
+    """
+
+    AWS_LAMBDA_TARGET_FUNCTION_NAME = "aws.lambda.target_function.name"
+    """
+    The name of the AWS Lambda function an AWS SDK call acts on, without a qualifier.
+    Example: "billing"
+    """
+
+    AWS_LOG_GROUP_NAMES = "aws.log.group.names"
+    """
+    The name(s) of the AWS log group(s) an application is writing to.
+    Example: ["/aws/lambda/my-function", "opentelemetry-service"]
+    """
+
+    AWS_LOG_STREAM_NAMES = "aws.log.stream.names"
+    """
+    The name(s) of the AWS log stream(s) an application is writing to.
+    Example: ["logs/main/10838bed-421f-43ef-870a-f43feacbbb5b"]
+    """
+
+    AWS_REQUEST_ID = "aws.request_id"
+    """
+    The AWS request ID as returned in the response headers.
+    Example: "79b9da39-b7ae-508a-a6bc-864b2829c622"
+    """
+
+    AWS_S3_BUCKET = "aws.s3.bucket"
+    """
+    The S3 bucket name the request refers to.
+    Example: "ot-demo-test"
+    """
+
+    AWS_S3_COPY_SOURCE = "aws.s3.copy_source"
+    """
+    The source object (in the form bucket/key) for the copy operation.
+    Example: "someFile.yml"
+    """
+
+    AWS_S3_DELETE = "aws.s3.delete"
+    """
+    The delete request container that specifies the objects to be deleted.
+    Example: "Objects=[{Key=string,VersionId=string},{Key=string,VersionId=string}],Quiet=boolean"
+    """
+
+    AWS_S3_KEY = "aws.s3.key"
+    """
+    The S3 object key the request refers to. Corresponds to the --key parameter of the S3 API operations.
+    Example: "someFile.yml"
+    """
+
+    AWS_S3_PART_NUMBER = "aws.s3.part_number"
+    """
+    The part number of the part being uploaded in a multipart-upload operation. This is a positive integer between 1 and 10,000.
+    Example: 3456
+    """
+
+    AWS_S3_UPLOAD_ID = "aws.s3.upload_id"
+    """
+    Upload ID that identifies the multipart upload.
+    Example: "dfRtDYWFbkRONycy.Yxwh66Yjlx.cph0gtNBtJ"
+    """
+
+    AWS_STEP_FUNCTIONS_ACTIVITY_ARN = "aws.step_functions.activity.arn"
+    """
+    The ARN of the AWS Step Functions activity the request refers to.
+    Example: "arn:aws:states:us-east-1:123456789012:activity:approve-order"
+    """
+
+    AWS_STEP_FUNCTIONS_ACTIVITY_NAME = "aws.step_functions.activity.name"
+    """
+    The name of the AWS Step Functions activity the request refers to.
+    Example: "approve-order"
+    """
+
+    AWS_STEP_FUNCTIONS_EXECUTION_ARN = "aws.step_functions.execution.arn"
+    """
+    The ARN of the AWS Step Functions execution the request refers to.
+    Example: "arn:aws:states:us-east-1:123456789012:execution:orders:4f9b1c2e"
+    """
+
+    AWS_STEP_FUNCTIONS_STATE_MACHINE_ARN = "aws.step_functions.state_machine.arn"
+    """
+    The ARN of the AWS Step Functions state machine the request refers to.
+    Example: "arn:aws:states:us-east-1:123456789012:stateMachine:orders"
+    """
+
+    AWS_STEP_FUNCTIONS_STATE_MACHINE_NAME = "aws.step_functions.state_machine.name"
+    """
+    The name of the AWS Step Functions state machine the request refers to, without a version or alias qualifier.
+    Example: "orders"
+    """
+
+    AWS_SECRETSMANAGER_SECRET_ARN = "aws.secretsmanager.secret.arn"
+    """
+    The ARN of the Secrets Manager secret the request refers to.
+    Example: "arn:aws:secretsmanager:us-east-1:123456789012:secret:db-password-AbCdEf"
+    """
+
+    AWS_SECRETSMANAGER_SECRET_NAME = "aws.secretsmanager.secret.name"
+    """
+    The name of the Secrets Manager secret the request refers to.
+    Example: "db-password"
+    """
+
+    AWS_SQS_QUEUE_URL = "aws.sqs.queue.url"
+    """
+    The URL of the AWS SQS queue the request refers to.
+    Example: "https://sqs.us-east-1.amazonaws.com/123456789012/orders"
+    """
+
+    AWS_SNS_TOPIC_ARN = "aws.sns.topic.arn"
+    """
+    The ARN of the AWS SNS topic the request refers to.
+    Example: "arn:aws:sns:us-east-1:123456789012:alerts"
+    """
+
     CACHE_HIT = "cache.hit"
     """
     A boolean indicating whether the requested data was found in the cache.
@@ -401,7 +515,53 @@ class SPANDATA:
     Example: template.cache.some_item.867da7e2af8e6b2f3aa7213a4080edb3
     """
 
+    CLIENT_ADDRESS = "client.address"
+    """
+    Client address of the network connection - IP address or Unix domain socket name.
+    Example: "10.1.2.80"
+    """
+
+    CLOUD_ACCOUNT_ID = "cloud.account.id"
+    """
+    The cloud account ID the resource is assigned to.
+    Example: "123456789012"
+    """
+
+    CLOUD_PLATFORM = "cloud.platform"
+    """
+    The cloud platform in use.
+    Example: "aws_lambda"
+    """
+
+    CLOUD_PROVIDER = "cloud.provider"
+    """
+    Name of the cloud provider.
+
+    Example: "aws"
+    """
+
+    CLOUD_REGION = "cloud.region"
+    """
+    The geographical region the resource is running.
+    Example: "us-east-1"
+    """
+
+    CLOUD_RESOURCE_ID = "cloud.resource_id"
+    """
+    The cloud provider-specific native identifier of the monitored resource.
+    Example: "arn:aws:lambda:us-east-1:123456789012:function:my-function"
+    """
+
     CODE_FILEPATH = "code.filepath"
+    """
+    .. deprecated::
+        This attribute is deprecated. Use CODE_FILE_PATH instead.
+
+    The source code file name that identifies the code unit as uniquely as possible (preferably an absolute file path).
+    Example: "/app/myapplication/http/handler/server.py"
+    """
+
+    CODE_FILE_PATH = "code.file.path"
     """
     The source code file name that identifies the code unit as uniquely as possible (preferably an absolute file path).
     Example: "/app/myapplication/http/handler/server.py"
@@ -409,18 +569,39 @@ class SPANDATA:
 
     CODE_FUNCTION = "code.function"
     """
+    .. deprecated::
+        This attribute is deprecated. Use CODE_FUNCTION_NAME instead.
+
+    The method or function name, or equivalent (usually rightmost part of the code unit's name).
+    Example: "server_request"
+    """
+
+    CODE_FUNCTION_NAME = "code.function.name"
+    """
     The method or function name, or equivalent (usually rightmost part of the code unit's name).
     Example: "server_request"
     """
 
     CODE_LINENO = "code.lineno"
     """
+    .. deprecated::
+        This attribute is deprecated. Use CODE_LINE_NUMBER instead.
+
     The line number in `code.filepath` best representing the operation. It SHOULD point within the code unit named in `code.function`.
+    Example: 42
+    """
+
+    CODE_LINE_NUMBER = "code.line.number"
+    """
+    The line number in `code.file.path` best representing the operation. It SHOULD point within the code unit named in `code.function.name`.
     Example: 42
     """
 
     CODE_NAMESPACE = "code.namespace"
     """
+    .. deprecated::
+        This attribute is deprecated. Use CODE_FUNCTION_NAME instead; the namespace should be included within the function name.
+
     The "namespace" within which `code.function` is defined. Usually the qualified class or module name, such that `code.namespace` + some separator + `code.function` form a unique identifier for the code unit.
     Example: "http.handler"
     """
@@ -434,22 +615,61 @@ class SPANDATA:
 
     DB_NAME = "db.name"
     """
+    .. deprecated::
+        This attribute is deprecated. Use DB_NAMESPACE instead.
+
     The name of the database being accessed. For commands that switch the database, this should be set to the target database (even if the command fails).
     Example: myDatabase
     """
 
+    DB_NAMESPACE = "db.namespace"
+    """
+    The name of the database being accessed.
+    Example: "customers"
+    """
+
+    DB_DRIVER_NAME = "db.driver.name"
+    """
+    The name of the database driver being used for the connection.
+    Example: "psycopg2"
+    """
+
     DB_OPERATION = "db.operation"
     """
+    .. deprecated::
+        This attribute is deprecated. Use DB_OPERATION_NAME instead.
+
     The name of the operation being executed, e.g. the MongoDB command name such as findAndModify, or the SQL keyword.
     See: https://github.com/open-telemetry/opentelemetry-specification/blob/main/specification/trace/semantic_conventions/database.md
     Example: findAndModify, HMSET, SELECT
     """
 
+    DB_OPERATION_NAME = "db.operation.name"
+    """
+    The name of the operation being executed.
+    Example: "SELECT"
+    """
+
     DB_SYSTEM = "db.system"
     """
+    .. deprecated::
+        This attribute is deprecated. Use DB_SYSTEM_NAME instead.
+
     An identifier for the database management system (DBMS) product being used.
     See: https://github.com/open-telemetry/opentelemetry-specification/blob/main/specification/trace/semantic_conventions/database.md
     Example: postgresql
+    """
+
+    DB_QUERY_TEXT = "db.query.text"
+    """
+    The database query being executed.
+    Example: "SELECT * FROM users WHERE id = $1"
+    """
+
+    DB_SYSTEM_NAME = "db.system.name"
+    """
+    An identifier for the database management system (DBMS) product being used. See OpenTelemetry's list of well-known DBMS identifiers.
+    Example: "postgresql"
     """
 
     DB_USER = "db.user"
@@ -457,6 +677,59 @@ class SPANDATA:
     The name of the database user used for connecting to the database.
     See: https://github.com/open-telemetry/opentelemetry-specification/blob/main/specification/trace/semantic_conventions/database.md
     Example: my_user
+    """
+
+    ERROR_TYPE = "error.type"
+    """
+    Describes a class of error the operation ended with.
+    Example: "timeout"
+    """
+
+    FILE_SIZE = "file.size"
+    """
+    File size in bytes.
+    Example: 1024
+    """
+    FAAS_INVOCATION_ID = "faas.invocation_id"
+    """
+    The invocation ID of the current function invocation.
+    Example: "af9d5aa4-a685-4c5f-a22b-444f80b3cc28"
+    """
+
+    FAAS_INVOKED_NAME = "faas.invoked_name"
+    """
+    The name of the invoked function, without a qualifier.
+    Example: "billing"
+    """
+
+    FAAS_INVOKED_PROVIDER = "faas.invoked_provider"
+    """
+    The cloud provider of the invoked function.
+    Example: "aws"
+    """
+
+    FAAS_INVOKED_REGION = "faas.invoked_region"
+    """
+    The cloud region of the invoked function.
+    Example: "eu-north-1"
+    """
+
+    FAAS_NAME = "faas.name"
+    """
+    The name of the serverless function.
+    Example: "my_function"
+    """
+
+    FAAS_TRIGGER = "faas.trigger"
+    """
+    The type of the trigger on which the function is executed.
+    Example: "pubsub"
+    """
+
+    FAAS_VERSION = "faas.version"
+    """
+    The version of the function that was invoked.
+    Example: "$LATEST"
     """
 
     GEN_AI_AGENT_NAME = "gen_ai.agent.name"
@@ -483,6 +756,12 @@ class SPANDATA:
     Example: "Hello!"
     """
 
+    GEN_AI_FUNCTION_ID = "gen_ai.function_id"
+    """
+    Framework-specific tracing label for the execution of a function or other unit of execution in a generative AI system.
+    Example: "my-awesome-function"
+    """
+
     GEN_AI_OPERATION_NAME = "gen_ai.operation.name"
     """
     The name of the operation being performed.
@@ -493,6 +772,12 @@ class SPANDATA:
     """
     Name of the AI pipeline or chain being executed.
     Example: "qa-pipeline"
+    """
+
+    GEN_AI_PROMPT_NAME = "gen_ai.prompt.name"
+    """
+    The name of the prompt that uniquely identifies it.
+    Example: "summarize_text"
     """
 
     GEN_AI_RESPONSE_FINISH_REASONS = "gen_ai.response.finish_reasons"
@@ -521,8 +806,23 @@ class SPANDATA:
 
     GEN_AI_RESPONSE_TEXT = "gen_ai.response.text"
     """
+    .. deprecated::
+        This attribute is deprecated. Use GEN_AI_OUTPUT_MESSAGES instead.
+
     The model's response text messages.
     Example: ["The weather in Paris is rainy and overcast, with temperatures around 57°F", "The weather in London is sunny and warm, with temperatures around 65°F"]
+    """
+
+    GEN_AI_OUTPUT_MESSAGES = "gen_ai.output.messages"
+    """
+    The model's response messages. It has to be a stringified version of an array of message objects, which can include text responses and tool calls.
+    Example: [{"role": "assistant", "parts": [{"type": "text", "content": "The weather in Paris is currently rainy with a temperature of 57°F."}], "finish_reason": "stop"}]
+    """
+
+    GEN_AI_RESPONSE_TIME_TO_FIRST_CHUNK = "gen_ai.response.time_to_first_chunk"
+    """
+    Time in seconds when the first response content chunk arrived in streaming responses.
+    Example: 0.6853435
     """
 
     GEN_AI_RESPONSE_TIME_TO_FIRST_TOKEN = "gen_ai.response.time_to_first_token"
@@ -533,14 +833,26 @@ class SPANDATA:
 
     GEN_AI_RESPONSE_TOOL_CALLS = "gen_ai.response.tool_calls"
     """
+    .. deprecated::
+        This attribute is deprecated. Use GEN_AI_OUTPUT_MESSAGES instead.
+
     The tool calls in the model's response.
     Example: [{"name": "get_weather", "arguments": {"location": "Paris"}}]
     """
 
     GEN_AI_REQUEST_AVAILABLE_TOOLS = "gen_ai.request.available_tools"
     """
+    .. deprecated::
+        This attribute is deprecated. Use GEN_AI_TOOL_DEFINITIONS instead.
+
     The available tools for the model.
     Example: [{"name": "get_weather", "description": "Get the weather for a given location"}, {"name": "get_news", "description": "Get the news for a given topic"}]
+    """
+
+    GEN_AI_TOOL_DEFINITIONS = "gen_ai.tool.definitions"
+    """
+    The list of source system tool definitions available to the GenAI agent or model.
+    Example: [{"type": "function", "name": "get_current_weather", "description": "Get the current weather in a given location", "parameters": {"type": "object", "properties": {"location": {"type": "string", "description": "The city and state, e.g. San Francisco, CA"}, "unit": {"type": "string", "enum": ["celsius", "fahrenheit"]}}, "required": ["location", "unit"]}}]
     """
 
     GEN_AI_REQUEST_FREQUENCY_PENALTY = "gen_ai.request.frequency_penalty"
@@ -563,8 +875,17 @@ class SPANDATA:
 
     GEN_AI_REQUEST_MESSAGES = "gen_ai.request.messages"
     """
+    .. deprecated::
+        This attribute is deprecated. Use GEN_AI_INPUT_MESSAGES instead.
+
     The messages passed to the model. The "content" can be a string or an array of objects.
     Example: [{role: "system", "content: "Generate a random number."}, {"role": "user", "content": [{"text": "Generate a random number between 0 and 10.", "type": "text"}]}]
+    """
+
+    GEN_AI_INPUT_MESSAGES = "gen_ai.input.messages"
+    """
+    The messages passed to the model. It has to be a stringified version of an array of objects. Role values must be "user", "assistant", "tool", or "system".
+    Example: [{"role": "user", "parts": [{"type": "text", "content": "Weather in Paris?"}]}, {"role": "assistant", "parts": [{"type": "tool_call", "id": "call_VSPygqKTWdrhaFErNvMV18Yl", "name": "get_weather", "arguments": {"location": "Paris"}}]}, {"role": "tool", "parts": [{"type": "tool_call_response", "id": "call_VSPygqKTWdrhaFErNvMV18Yl", "result": "rainy, 57°F"}]}]
     """
 
     GEN_AI_REQUEST_MODEL = "gen_ai.request.model"
@@ -577,6 +898,12 @@ class SPANDATA:
     """
     The presence penalty parameter used to reduce repetitiveness of generated tokens.
     Example: 0.1
+    """
+
+    GEN_AI_REQUEST_REASONING_LEVEL = "gen_ai.request.reasoning.level"
+    """
+    The reasoning or thinking effort level requested for a GenAI model.
+    Example: "high"
     """
 
     GEN_AI_REQUEST_SEED = "gen_ai.request.seed"
@@ -605,7 +932,16 @@ class SPANDATA:
 
     GEN_AI_SYSTEM = "gen_ai.system"
     """
+    .. deprecated::
+        This attribute is deprecated. Use GEN_AI_PROVIDER_NAME instead.
+
     The name of the AI system being used.
+    Example: "openai"
+    """
+
+    GEN_AI_PROVIDER_NAME = "gen_ai.provider.name"
+    """
+    The Generative AI provider as identified by the client or server instrumentation.
     Example: "openai"
     """
 
@@ -617,7 +953,16 @@ class SPANDATA:
 
     GEN_AI_TOOL_INPUT = "gen_ai.tool.input"
     """
+    .. deprecated::
+        This attribute is deprecated. Use GEN_AI_TOOL_CALL_ARGUMENTS instead.
+
     The input of the tool being used.
+    Example: {"location": "Paris"}
+    """
+
+    GEN_AI_TOOL_CALL_ARGUMENTS = "gen_ai.tool.call.arguments"
+    """
+    The arguments of the tool call. It has to be a stringified version of the arguments to the tool.
     Example: {"location": "Paris"}
     """
 
@@ -629,14 +974,31 @@ class SPANDATA:
 
     GEN_AI_TOOL_OUTPUT = "gen_ai.tool.output"
     """
+    .. deprecated::
+        This attribute is deprecated. Use GEN_AI_TOOL_CALL_RESULT instead.
+
     The output of the tool being used.
     Example: "rainy, 57°F"
     """
 
-    GEN_AI_TOOL_TYPE = "gen_ai.tool.type"
+    GEN_AI_TOOL_CALL_RESULT = "gen_ai.tool.call.result"
     """
-    The type of tool being used.
-    Example: "function"
+    The result of the tool call. It has to be a stringified version of the result of the tool.
+    Example: "rainy, 57°F"
+    """
+
+    GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS = "gen_ai.usage.cache_read.input_tokens"
+    """
+    The number of cached tokens used to process the AI input (prompt).
+    Example: 50
+    """
+
+    GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS = (
+        "gen_ai.usage.cache_creation.input_tokens"
+    )
+    """
+    The number of tokens written to the cache when processing the AI input (prompt).
+    Example: 100
     """
 
     GEN_AI_USAGE_INPUT_TOKENS = "gen_ai.usage.input_tokens"
@@ -655,6 +1017,12 @@ class SPANDATA:
     """
     The number of tokens written to the cache when processing the AI input (prompt).
     Example: 100
+    """
+
+    GEN_AI_USAGE_REASONING_OUTPUT_TOKENS = "gen_ai.usage.reasoning.output_tokens"
+    """
+    The number of tokens used for reasoning to create the AI output.
+    Example: 75
     """
 
     GEN_AI_USAGE_OUTPUT_TOKENS = "gen_ai.usage.output_tokens"
@@ -689,8 +1057,42 @@ class SPANDATA:
 
     HTTP_METHOD = "http.method"
     """
+    .. deprecated::
+        This attribute is deprecated. Use HTTP_REQUEST_METHOD instead.
+
     The HTTP method used.
     Example: GET
+    """
+
+    HTTP_REQUEST_BODY_DATA = "http.request.body.data"
+    """
+    HTTP request body data. Can be given as string or structural data of any format.
+    Example: "[{\"role\": \"user\", \"message\": \"hello\"}]"
+    """
+
+    HTTP_REQUEST_HEADER = "http.request.header"
+    """
+    Prefix for HTTP request header attributes. The header name (lowercased) is
+    appended to form the full attribute key.
+    Example: "http.request.header.content-type"
+    """
+
+    HTTP_REQUEST_METHOD = "http.request.method"
+    """
+    The HTTP method used.
+    Example: GET
+    """
+
+    HTTP_REQUEST_RESEND_COUNT = "http.request.resend_count"
+    """
+    The ordinal number of request resending attempt (for any reason, including redirects).
+    Example: 2
+    """
+
+    HTTP_ROUTE = "http.route"
+    """
+    The matched route, that is, the path template used to match the request.
+    Example: /users/{id}
     """
 
     HTTP_QUERY = "http.query"
@@ -699,10 +1101,22 @@ class SPANDATA:
     Example: ?foo=bar&bar=baz
     """
 
+    HTTP_BODY_SIZE = "http.response.body.size"
+    """
+    The encoded body size of the response (in bytes).
+    Example: 123
+    """
+
     HTTP_STATUS_CODE = "http.response.status_code"
     """
     The HTTP status code as an integer.
     Example: 418
+    """
+
+    MESSAGING_BATCH_MESSAGE_COUNT = "messaging.batch.message_count"
+    """
+    The number of messages sent, received, or processed in the scope of the batching operation.
+    Example: 10
     """
 
     MESSAGING_DESTINATION_NAME = "messaging.destination.name"
@@ -726,9 +1140,32 @@ class SPANDATA:
     Number of retries/attempts to process a message.
     """
 
+    MESSAGING_OPERATION_NAME = "messaging.operation.name"
+    """
+    The system-specific name of the messaging operation.
+    Example: "publish"
+    """
+
+    MESSAGING_OPERATION_TYPE = "messaging.operation.type"
+    """
+    The type of the messaging operation: `create`, `send`, `receive`, `process` or `settle`.
+    Example: "send"
+    """
+
     MESSAGING_SYSTEM = "messaging.system"
     """
     The messaging system's name, e.g. `kafka`, `aws_sqs`
+    """
+
+    MIDDLEWARE_NAME = "middleware.name"
+    """
+    The middleware's name, e.g. `AuthenticationMiddleware`
+    """
+
+    NETWORK_PROTOCOL_NAME = "network.protocol.name"
+    """
+    The application layer protocol name used for the network connection.
+    Example: "http", "https"
     """
 
     NETWORK_PEER_ADDRESS = "network.peer.address"
@@ -749,10 +1186,46 @@ class SPANDATA:
     Example: "tcp", "udp", "unix"
     """
 
+    PROCESS_PID = "process.pid"
+    """
+    The process ID of the running process.
+    Example: 12345
+    """
+
+    PROCESS_COMMAND_ARGS = "process.command_args"
+    """
+    All the command arguments (including the command/executable itself) as received by the process.
+    Example: ["cmd/otecol","--config=config.yaml"]
+    """
+
     PROFILER_ID = "profiler_id"
     """
     Label identifying the profiler id that the span occurred in. This should be a string.
     Example: "5249fbada8d5416482c2f6e47e337372"
+    """
+
+    RPC_METHOD = "rpc.method"
+    """
+    The fully-qualified logical name of the method from the RPC interface perspective.
+    Example: "com.example.ExampleService/exampleMethod"
+    """
+
+    RPC_SERVICE = "rpc.service"
+    """
+    The full (logical) name of the service being called, including its package name, if applicable.
+    Example: "myService.BestService"
+    """
+
+    RPC_RESPONSE_STATUS_CODE = "rpc.response.status_code"
+    """
+    Status code of the RPC returned by the RPC server or generated by the client.
+    Example: "DEADLINE_EXCEEDED"
+    """
+
+    RPC_SYSTEM_NAME = "rpc.system.name"
+    """
+    A string identifying the remoting system.
+    Example: "aws-api"
     """
 
     SERVER_ADDRESS = "server.address"
@@ -792,14 +1265,68 @@ class SPANDATA:
     Example: "MainThread"
     """
 
+    USER_EMAIL = "user.email"
+    """
+    User email address.
+    Example: "test@example.com"
+    """
+
+    USER_ID = "user.id"
+    """
+    Unique identifier of the user.
+    Example: "S-1-5-21-202424912787-2692429404-2351956786-1000"
+    """
+
+    USER_IP_ADDRESS = "user.ip_address"
+    """
+    The IP address of the user that triggered the request.
+    Example: "10.1.2.80"
+    """
+
+    USER_NAME = "user.name"
+    """
+    Short name or login/username of the user.
+    Example: "j.smith"
+    """
+
+    URL_FULL = "url.full"
+    """
+    The URL of the resource that was fetched.
+    Example: "https://example.com/test?foo=bar#buzz"
+    """
+
+    URL_FRAGMENT = "url.fragment"
+    """
+    The fragments present in the URI. Note that this does not contain the leading # character, while the `http.fragment` attribute does.
+    Example: "details"
+    """
+
+    URL_PATH = "url.path"
+    """
+    The URI path component.
+    Example: "/foo"
+    """
+
+    URL_QUERY = "url.query"
+    """
+    The query string present in the URL. Note that this does not contain the leading ? character, while the `http.query` attribute does.
+    Example: "foo=bar&bar=baz"
+    """
+
     MCP_TOOL_NAME = "mcp.tool.name"
     """
+    .. deprecated::
+        This attribute is deprecated. Use GEN_AI_TOOL_NAME instead.
+
     The name of the MCP tool being called.
     Example: "get_weather"
     """
 
     MCP_PROMPT_NAME = "mcp.prompt.name"
     """
+    .. deprecated::
+        This attribute is deprecated. Use GEN_AI_PROMPT_NAME instead.
+
     The name of the MCP prompt being retrieved.
     Example: "code_review"
     """
@@ -824,6 +1351,9 @@ class SPANDATA:
 
     MCP_TOOL_RESULT_CONTENT = "mcp.tool.result.content"
     """
+    .. deprecated::
+        This attribute is deprecated. Use GEN_AI_TOOL_CALL_RESULT instead.
+
     The result/output content from an MCP tool execution.
     Example: "The weather is sunny"
     """
@@ -876,31 +1406,92 @@ class SPANDATA:
     Example: "a1b2c3d4e5f6"
     """
 
-
-class SPANSTATUS:
+    SENTRY_DIST = "sentry.dist"
     """
-    The status of a Sentry span.
-
-    See: https://develop.sentry.dev/sdk/event-payloads/contexts/#trace-context
+    The Sentry dist.
+    Example: "1.0"
     """
 
-    ABORTED = "aborted"
-    ALREADY_EXISTS = "already_exists"
-    CANCELLED = "cancelled"
-    DATA_LOSS = "data_loss"
-    DEADLINE_EXCEEDED = "deadline_exceeded"
-    FAILED_PRECONDITION = "failed_precondition"
-    INTERNAL_ERROR = "internal_error"
-    INVALID_ARGUMENT = "invalid_argument"
-    NOT_FOUND = "not_found"
-    OK = "ok"
-    OUT_OF_RANGE = "out_of_range"
-    PERMISSION_DENIED = "permission_denied"
-    RESOURCE_EXHAUSTED = "resource_exhausted"
-    UNAUTHENTICATED = "unauthenticated"
-    UNAVAILABLE = "unavailable"
-    UNIMPLEMENTED = "unimplemented"
-    UNKNOWN_ERROR = "unknown_error"
+    SENTRY_ENVIRONMENT = "sentry.environment"
+    """
+    The Sentry environment.
+    Example: "prod"
+    """
+
+    SENTRY_IS_LOCALHOST = "sentry.is_localhost"
+    """
+    Indicates whether a telemetry item was sent on a host, device or browser on
+    a localhost URL or IP address.
+
+    Used in inbound filters.
+    """
+
+    SENTRY_KIND = "sentry.kind"
+    """
+    Used to clarify the relationship between parents and children, or to distinguish between spans, e.g. a `server` and `client` span with the same name.
+    Example: "client", "server", "producer", "consumer", "internal"
+    """
+
+    SENTRY_LINK_TYPE = "sentry.link.type"
+    """
+    Set on a span link. Describes the relationship between the span and the linked span.
+    Example: "message_origin"
+    """
+
+    SENTRY_OP = "sentry.op"
+    """
+    The operation of a span.
+    Example: "http.client"
+    """
+
+    SENTRY_ORIGIN = "sentry.origin"
+    """
+    The origin of the instrumentation (e.g. span, log, etc.)
+    Example: "auto.http.otel.fastify"
+    """
+
+    SENTRY_RELEASE = "sentry.release"
+    """
+    The Sentry release.
+    Example: "1.2.3"
+    """
+
+    SENTRY_PLATFORM = "sentry.platform"
+    """
+    The sdk platform that generated the event.
+    Example: "python"
+    """
+
+    SENTRY_SDK_NAME = "sentry.sdk.name"
+    """
+    The name of the SDK.
+    Example: "python"
+    """
+
+    SENTRY_SDK_VERSION = "sentry.sdk.version"
+    """
+    The SDK version.
+    Example: "1.2.3"
+    """
+
+    SENTRY_SDK_INTEGRATIONS = "sentry.sdk.integrations"
+    """
+    A list of names identifying enabled integrations.
+    Example: ["AtexitIntegration", "StdlibIntegration"]
+    """
+
+    SENTRY_SEGMENT_NAME_SOURCE = "sentry.segment.name.source"
+    """
+    The source of the segment span name. Should only be set on segment spans.
+    Example: "route", "component", "view", "task", "custom", "url"
+    """
+
+    USER_AGENT_ORIGINAL = "user_agent.original"
+    """
+    Value of the HTTP User-Agent header sent by the client.
+
+    Used in inbound filters.
+    """
 
 
 class OP:
@@ -910,6 +1501,9 @@ class OP:
     COHERE_CHAT_COMPLETIONS_CREATE = "ai.chat_completions.create.cohere"
     COHERE_EMBEDDINGS_CREATE = "ai.embeddings.create.cohere"
     DB = "db"
+    DB_CURSOR_ITERATOR = "db.cursor.iter"
+    DB_CURSOR_FETCH = "db.cursor.fetch"
+    DB_QUERY = "db.query"
     DB_REDIS = "db.redis"
     EVENT_DJANGO = "event.django"
     FUNCTION = "function"
@@ -917,11 +1511,12 @@ class OP:
     FUNCTION_GCP = "function.gcp"
     GEN_AI_CHAT = "gen_ai.chat"
     GEN_AI_CREATE_AGENT = "gen_ai.create_agent"
+    GEN_AI_DECIDE = "gen_ai.decide"
     GEN_AI_EMBEDDINGS = "gen_ai.embeddings"
+    GEN_AI_EVALUATE = "gen_ai.evaluate"
     GEN_AI_EXECUTE_TOOL = "gen_ai.execute_tool"
-    GEN_AI_GENERATE_TEXT = "gen_ai.generate_text"
+    GEN_AI_TEXT_COMPLETION = "gen_ai.text_completion"
     GEN_AI_HANDOFF = "gen_ai.handoff"
-    GEN_AI_PIPELINE = "gen_ai.pipeline"
     GEN_AI_INVOKE_AGENT = "gen_ai.invoke_agent"
     GEN_AI_RESPONSES = "gen_ai.responses"
     GRAPHQL_EXECUTE = "graphql.execute"
@@ -936,6 +1531,7 @@ class OP:
     HTTP_CLIENT = "http.client"
     HTTP_CLIENT_STREAM = "http.client.stream"
     HTTP_SERVER = "http.server"
+    MIDDLEWARE = "middleware"
     MIDDLEWARE_DJANGO = "middleware.django"
     MIDDLEWARE_LITESTAR = "middleware.litestar"
     MIDDLEWARE_LITESTAR_RECEIVE = "middleware.litestar.receive"
@@ -949,8 +1545,20 @@ class OP:
     HUGGINGFACE_HUB_CHAT_COMPLETIONS_CREATE = (
         "ai.chat_completions.create.huggingface_hub"
     )
+    OBJECT_COPY = "object.copy"
+    OBJECT_DELETE = "object.delete"
+    OBJECT_GET = "object.get"
+    OBJECT_HEAD = "object.head"
+    OBJECT_LIST = "object.list"
+    OBJECT_MULTIPART_UPLOAD_ABORT = "object.multipart_upload.abort"
+    OBJECT_MULTIPART_UPLOAD_COMPLETE = "object.multipart_upload.complete"
+    OBJECT_MULTIPART_UPLOAD_CREATE = "object.multipart_upload.create"
+    OBJECT_PUT = "object.put"
+    OBJECT_UPLOAD_PART = "object.upload_part"
     QUEUE_PROCESS = "queue.process"
     QUEUE_PUBLISH = "queue.publish"
+    QUEUE_RECEIVE = "queue.receive"
+    QUEUE_SETTLE = "queue.settle"
     QUEUE_SUBMIT_ARQ = "queue.submit.arq"
     QUEUE_TASK_ARQ = "queue.task.arq"
     QUEUE_SUBMIT_CELERY = "queue.submit.celery"
@@ -962,10 +1570,13 @@ class OP:
     QUEUE_TASK_RAY = "queue.task.ray"
     QUEUE_TASK_DRAMATIQ = "queue.task.dramatiq"
     QUEUE_SUBMIT_DJANGO = "queue.submit.django"
+    RPC = "rpc"
     SUBPROCESS = "subprocess"
     SUBPROCESS_WAIT = "subprocess.wait"
     SUBPROCESS_COMMUNICATE = "subprocess.communicate"
     TEMPLATE_RENDER = "template.render"
+    VIEW = "view"
+    VIEW_AUTHENTICATE = "view.authenticate"
     VIEW_RENDER = "view.render"
     VIEW_RESPONSE_RENDER = "view.response.render"
     WEBSOCKET_SERVER = "websocket.server"
@@ -986,52 +1597,43 @@ class ClientConstructor:
         environment: "Optional[str]" = None,
         server_name: "Optional[str]" = None,
         shutdown_timeout: float = 2,
-        integrations: "Sequence[sentry_sdk.integrations.Integration]" = [],  # noqa: B006
-        in_app_include: "List[str]" = [],  # noqa: B006
-        in_app_exclude: "List[str]" = [],  # noqa: B006
+        integrations: "Sequence[sentry_sdk.integrations.Integration]" = [],
+        ignore_spans: "Optional[IgnoreSpansConfig]" = None,
+        in_app_include: "List[str]" = [],
+        in_app_exclude: "List[str]" = [],
         default_integrations: bool = True,
         dist: "Optional[str]" = None,
-        transport: "Optional[Union[sentry_sdk.transport.Transport, Type[sentry_sdk.transport.Transport], Callable[[Event], None]]]" = None,
+        transport: "Optional[Union[sentry_sdk.transport.Transport, Type[sentry_sdk.transport.Transport], None]]" = None,
         transport_queue_size: int = DEFAULT_QUEUE_SIZE,
         sample_rate: float = 1.0,
-        send_default_pii: "Optional[bool]" = None,
+        data_collection: "Optional[DataCollectionUserOptions]" = {},
         http_proxy: "Optional[str]" = None,
         https_proxy: "Optional[str]" = None,
-        ignore_errors: "Sequence[Union[type, str]]" = [],  # noqa: B006
+        ignore_errors: "Sequence[Union[type, str]]" = [],
         max_request_body_size: str = "medium",
         socket_options: "Optional[List[Tuple[int, int, int | bytes]]]" = None,
         keep_alive: "Optional[bool]" = None,
         before_send: "Optional[EventProcessor]" = None,
         before_breadcrumb: "Optional[BreadcrumbProcessor]" = None,
         debug: "Optional[bool]" = None,
-        attach_stacktrace: bool = False,
+        attach_stacktrace: bool = True,
         ca_certs: "Optional[str]" = None,
-        propagate_traces: bool = True,
         traces_sample_rate: "Optional[float]" = None,
+        trace_lifecycle: "Optional[str]" = None,
         traces_sampler: "Optional[TracesSampler]" = None,
-        profiles_sample_rate: "Optional[float]" = None,
-        profiles_sampler: "Optional[TracesSampler]" = None,
-        profiler_mode: "Optional[ProfilerMode]" = None,
+        profiler_mode: "Optional[ContinuousProfilerMode]" = None,
         profile_lifecycle: 'Literal["manual", "trace"]' = "manual",
         profile_session_sample_rate: "Optional[float]" = None,
         auto_enabling_integrations: bool = True,
-        disabled_integrations: "Optional[Sequence[sentry_sdk.integrations.Integration]]" = None,
+        disabled_integrations: "Optional[Sequence[Union[sentry_sdk.integrations.Integration, type[sentry_sdk.integrations.Integration]]]]" = None,
         auto_session_tracking: bool = True,
         send_client_reports: bool = True,
-        _experiments: "Experiments" = {},  # noqa: B006
+        _experiments: "Experiments" = {},
         proxy_headers: "Optional[Dict[str, str]]" = None,
-        instrumenter: "Optional[str]" = INSTRUMENTER.SENTRY,
-        before_send_transaction: "Optional[TransactionProcessor]" = None,
         project_root: "Optional[str]" = None,
-        enable_tracing: "Optional[bool]" = None,
-        include_local_variables: "Optional[bool]" = True,
-        include_source_context: "Optional[bool]" = True,
-        trace_propagation_targets: "Optional[Sequence[str]]" = [  # noqa: B006
-            MATCH_ALL
-        ],
-        functions_to_trace: "Sequence[Dict[str, str]]" = [],  # noqa: B006
-        event_scrubber: "Optional[sentry_sdk.scrubber.EventScrubber]" = None,
-        max_value_length: int = DEFAULT_MAX_VALUE_LENGTH,
+        trace_propagation_targets: "Optional[Sequence[str]]" = [MATCH_ALL],
+        functions_to_trace: "Sequence[Dict[str, str]]" = [],
+        max_value_length: "Optional[int]" = DEFAULT_MAX_VALUE_LENGTH,
         enable_backpressure_handling: bool = True,
         error_sampler: "Optional[Callable[[Event, Hint], Union[float, bool]]]" = None,
         enable_db_query_source: bool = True,
@@ -1044,11 +1646,10 @@ class ClientConstructor:
         custom_repr: "Optional[Callable[..., Optional[str]]]" = None,
         add_full_stack: bool = DEFAULT_ADD_FULL_STACK,
         max_stack_frames: "Optional[int]" = DEFAULT_MAX_STACK_FRAMES,
-        enable_logs: bool = False,
         before_send_log: "Optional[Callable[[Log, Hint], Optional[Log]]]" = None,
-        trace_ignore_status_codes: "AbstractSet[int]" = frozenset(),
-        enable_metrics: bool = True,
         before_send_metric: "Optional[Callable[[Metric, Hint], Optional[Metric]]]" = None,
+        before_send_span: "Optional[Callable[[SpanJSON, Hint], Optional[SpanJSON]]]" = None,
+        before_send_check_in: "Optional[EventProcessor]" = None,
         org_id: "Optional[str]" = None,
         strict_trace_continuation: bool = False,
     ) -> None:
@@ -1142,26 +1743,20 @@ class ClientConstructor:
             Grouping in Sentry is different for events with stack traces and without. As a result, you will get new
             groups as you enable or disable this flag for certain events.
 
-        :param send_default_pii: If this flag is enabled, `certain personally identifiable information (PII)
-            <https://docs.sentry.io/platforms/python/data-management/data-collected/>`_ is added by active integrations.
+        :param data_collection: Structured configuration controlling what data integrations collect
+            automatically. Omitted fields use their defaults (most categories are collected, with the sensitive denylist
+            scrubbing values). Restrict collection per category (user identity, cookies,
+            HTTP headers/bodies, query params, generative AI inputs/outputs, stack frame variables,
+            source context).
 
-            If you enable this option, be sure to manually remove what you don't want to send using our features for
-            managing `Sensitive Data <https://docs.sentry.io/data-management/sensitive-data/>`_.
+            Example::
 
-        :param event_scrubber: Scrubs the event payload for sensitive information such as cookies, sessions, and
-            passwords from a `denylist`.
+                sentry_sdk.init(
+                    dsn="...",
+                    data_collection={"user_info": False, "http_bodies": []},
+                )
 
-            It can additionally be used to scrub from another `pii_denylist` if `send_default_pii` is disabled.
-
-            See how to `configure the scrubber here <https://docs.sentry.io/data-management/sensitive-data/#event-scrubber>`_.
-
-        :param include_source_context: When enabled, source context will be included in events sent to Sentry.
-
-            This source context includes the five lines of code above and below the line of code where an error
-            happened.
-
-        :param include_local_variables: When enabled, the SDK will capture a snapshot of local variables to send with
-            the event to help with debugging.
+            See https://docs.sentry.io/platforms/python/configuration/options/#data_collection for more details.
 
         :param add_full_stack: When capturing errors, Sentry stack traces typically only include frames that start the
             moment an error occurs.
@@ -1261,11 +1856,6 @@ class ClientConstructor:
             By the time `before_send` is executed, all scope data has already been applied to the event. Further
             modification of the scope won't have any effect.
 
-        :param before_send_transaction: This function is called with an SDK-specific transaction event object, and can
-            return a modified transaction event object, or `null` to skip reporting the event.
-
-            One way this might be used is for manual PII stripping before sending.
-
         :param before_breadcrumb: This function is called with an SDK-specific breadcrumb object before the breadcrumb
             is added to the scope.
 
@@ -1329,28 +1919,32 @@ class ClientConstructor:
             If provided, the options will override the default `urllib3` `socket options
             <https://urllib3.readthedocs.io/en/stable/reference/urllib3.connection.html#urllib3.connection.HTTPConnection>`_.
 
-        :param traces_sample_rate: A number between `0` and `1`, controlling the percentage chance a given transaction
+        :param traces_sample_rate: A number between `0` and `1`, controlling the percentage chance a given service span
             will be sent to Sentry.
 
-            (`0` represents 0% while `1` represents 100%.) Applies equally to all transactions created in the app.
+            (`0` represents 0% while `1` represents 100%.) Applies equally to all service spans created in the app.
 
             Either this or `traces_sampler` must be defined to enable tracing.
 
             If `traces_sample_rate` is `0`, this means that no new traces will be created. However, if you have
             another service (for example a JS frontend) that makes requests to your service that include trace
-            information, those traces will be continued and thus transactions will be sent to Sentry.
+            information, those traces will be continued and thus spans will be sent to Sentry.
 
             If you want to disable all tracing you need to set `traces_sample_rate=None`. In this case, no new traces
             will be started and no incoming traces will be continued.
 
-        :param traces_sampler: A function responsible for determining the percentage chance a given transaction will be
+        :param trace_lifecycle: Controls how traces are sent. Span streaming is the only supported tracing mode,
+            so the only accepted value is `"stream"`. Other values are ignored and a warning is logged.
+            This option only exists for backwards compatibility with 2.x and has no effect.
+
+        :param traces_sampler: A function responsible for determining the percentage chance a given service span will be
             sent to Sentry.
 
-            It will automatically be passed information about the transaction and the context in which it's being
+            It will automatically be passed information about the service span and the context in which it's being
             created, and must return a number between `0` (0% chance of being sent) and `1` (100% chance of being
             sent).
 
-            Can also be used for filtering transactions, by returning `0` for those that are unwanted.
+            Can also be used for filtering service spans, by returning `0` for those that are unwanted.
 
             Either this or `traces_sample_rate` must be defined to enable tracing.
 
@@ -1411,47 +2005,20 @@ class ClientConstructor:
             Return a string for that repr value to be used or `None` to continue serializing how Sentry would have
             done it anyway.
 
-        :param profiles_sample_rate: A number between `0` and `1`, controlling the percentage chance a given sampled
-            transaction will be profiled.
-
-            (`0` represents 0% while `1` represents 100%.) Applies equally to all transactions created in the app.
-
-            This is relative to the tracing sample rate - e.g. `0.5` means 50% of sampled transactions will be
-            profiled.
-
-        :param profiles_sampler:
-
         :param profiler_mode:
 
         :param profile_lifecycle:
 
         :param profile_session_sample_rate:
 
-        :param enable_tracing:
-
-        :param propagate_traces:
-
         :param auto_session_tracking:
 
         :param spotlight:
-
-        :param instrumenter:
-
-        :param enable_logs: Set `enable_logs` to True to enable the SDK to emit
-            Sentry logs. Defaults to False.
 
         :param before_send_log: An optional function to modify or filter out logs
             before they're sent to Sentry. Any modifications to the log in this
             function will be retained. If the function returns None, the log will
             not be sent to Sentry.
-
-        :param trace_ignore_status_codes: An optional property that disables tracing for
-            HTTP requests with certain status codes.
-
-            Requests are not traced if the status code is contained in the provided set.
-
-            If `trace_ignore_status_codes` is not provided, requests with any status code
-            may be traced.
 
         :param strict_trace_continuation: If set to `True`, the SDK will only continue a trace if the `org_id` of the incoming trace found in the
            `baggage` header matches the `org_id` of the current Sentry client and only if BOTH are present.
@@ -1466,14 +2033,22 @@ class ClientConstructor:
             but you can provide it explicitly for self-hosted and Relay setups. This value is used for
             trace propagation and for features like `strict_trace_continuation`.
 
-        :param _experiments:
+        :param before_send_span: An optional function to modify spans before they're sent to Sentry.
+            Modifications to the span's attributes and name will be retained. Unlike ``before_send_log``
+            and ``before_send_metric``, spans cannot be dropped by returning None.
+
+        :param before_send_check_in: An optional function to modify or filter out cron check-ins before they're
+            sent to Sentry. Check-ins don't go through `before_send`. Any modifications to the check-in in this
+            function will be retained. If the function returns None, the check-in will not be sent to Sentry.
+
+        :param ignore_spans: A sequence of span-matching rules. Matching spans are ignored.
+
+        :param _experiments: Dictionary of experimental, opt-in features that are not yet stable.
         """
         pass
 
 
 def _get_default_options() -> "dict[str, Any]":
-    import inspect
-
     a = inspect.getfullargspec(ClientConstructor.__init__)
     defaults = a.defaults or ()
     kwonlydefaults = a.kwonlydefaults or {}
@@ -1490,4 +2065,4 @@ DEFAULT_OPTIONS = _get_default_options()
 del _get_default_options
 
 
-VERSION = "2.53.0"
+VERSION = "3.0.2"

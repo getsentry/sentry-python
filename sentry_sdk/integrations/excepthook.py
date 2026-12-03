@@ -1,21 +1,16 @@
 import sys
+from typing import TYPE_CHECKING
 
 import sentry_sdk
+from sentry_sdk.integrations import Integration
 from sentry_sdk.utils import (
     capture_internal_exceptions,
     event_from_exception,
 )
-from sentry_sdk.integrations import Integration
-
-from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from typing import Callable
-    from typing import Any
-    from typing import Type
-    from typing import Optional
-
     from types import TracebackType
+    from typing import Any, Callable, Optional, Type
 
     Excepthook = Callable[
         [Type[BaseException], BaseException, Optional[TracebackType]],
@@ -59,7 +54,6 @@ def _make_excepthook(old_excepthook: "Excepthook") -> "Excepthook":
             with capture_internal_exceptions():
                 event, hint = event_from_exception(
                     (type_, value, traceback),
-                    client_options=sentry_sdk.get_client().options,
                     mechanism={"type": "excepthook", "handled": False},
                 )
                 sentry_sdk.capture_event(event, hint=hint)

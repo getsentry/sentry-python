@@ -7,18 +7,8 @@ import os
 import re
 import threading
 import warnings
-from unittest import mock
 
 import pytest
-
-from sentry_sdk import capture_message, get_baggage, get_traceparent
-from sentry_sdk.integrations.asgi import SentryAsgiMiddleware
-from sentry_sdk.integrations.starlette import (
-    StarletteIntegration,
-    StarletteRequestExtractor,
-)
-from sentry_sdk.utils import parse_version
-
 import starlette
 from starlette.authentication import (
     AuthCredentials,
@@ -31,28 +21,35 @@ from starlette.middleware import Middleware
 from starlette.middleware.authentication import AuthenticationMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.testclient import TestClient
+
+import sentry_sdk
+from sentry_sdk import capture_message, get_baggage, get_traceparent
+from sentry_sdk._types import SENSITIVE_DATA_SUBSTITUTE
+from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.integrations.asgi import SentryAsgiMiddleware
+from sentry_sdk.integrations.logging import LoggingIntegration
+from sentry_sdk.integrations.starlette import (
+    StarletteIntegration,
+)
+from sentry_sdk.utils import parse_version
 from tests.integrations.conftest import parametrize_test_configurable_status_codes
 
-
 STARLETTE_VERSION = parse_version(starlette.__version__)
+assert STARLETTE_VERSION is not None
 
 PICTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "photo.jpg")
 
 BODY_JSON = {"some": "json", "for": "testing", "nested": {"numbers": 123}}
 
+COOKIE_HEADER = "jwt=tokenval; theme=dark; lang=en; identity=alice"
+
+# Query string used across the query-param filtering tests below. ``auth`` is a
+# built-in sensitive term, so it is redacted by the default denylist.
+QUERY_STRING = "toy=tennisball&color=red&auth=secret"
+
 BODY_FORM = """--fd721ef49ea403a6\r\nContent-Disposition: form-data; name="username"\r\n\r\nJane\r\n--fd721ef49ea403a6\r\nContent-Disposition: form-data; name="password"\r\n\r\nhello123\r\n--fd721ef49ea403a6\r\nContent-Disposition: form-data; name="photo"; filename="photo.jpg"\r\nContent-Type: image/jpg\r\nContent-Transfer-Encoding: base64\r\n\r\n{{image_data}}\r\n--fd721ef49ea403a6--\r\n""".replace(
     "{{image_data}}", str(base64.b64encode(open(PICTURE, "rb").read()))
 )
-
-FORM_RECEIVE_MESSAGES = [
-    {"type": "http.request", "body": BODY_FORM.encode("utf-8")},
-    {"type": "http.disconnect"},
-]
-
-JSON_RECEIVE_MESSAGES = [
-    {"type": "http.request", "body": json.dumps(BODY_JSON).encode("utf-8")},
-    {"type": "http.disconnect"},
-]
 
 PARSED_FORM = starlette.datastructures.FormData(
     [
@@ -67,27 +64,6 @@ PARSED_FORM = starlette.datastructures.FormData(
         ),
     ]
 )
-
-# Dummy ASGI scope for creating mock Starlette requests
-SCOPE = {
-    "client": ("172.29.0.10", 34784),
-    "headers": [
-        [b"host", b"example.com"],
-        [b"user-agent", b"Mozilla/5.0 Gecko/20100101 Firefox/60.0"],
-        [b"content-type", b"application/json"],
-        [b"accept-language", b"en-US,en;q=0.5"],
-        [b"accept-encoding", b"gzip, deflate, br"],
-        [b"upgrade-insecure-requests", b"1"],
-        [b"cookie", b"yummy_cookie=choco; tasty_cookie=strawberry"],
-    ],
-    "http_version": "0.0",
-    "method": "GET",
-    "path": "/path",
-    "query_string": b"qs=hello",
-    "scheme": "http",
-    "server": ("172.28.0.10", 8000),
-    "type": "http",
-}
 
 
 async def _mock_receive(msg):
@@ -144,7 +120,27 @@ def starlette_app_factory(middleware=None, debug=True):
             "request": request,
             "msg": "Hello Template World!",
         }
-        return templates.TemplateResponse("trace_meta.html", template_context)
+        if STARLETTE_VERSION >= (1,):
+            return templates.TemplateResponse(
+                request, "trace_meta.html", template_context
+            )
+        else:
+            return templates.TemplateResponse("trace_meta.html", template_context)
+
+    async def _body_json(request):
+        await request.json()
+        capture_message("hi")
+        return starlette.responses.JSONResponse({"status": "ok"})
+
+    async def _body_form(request):
+        await request.form()
+        capture_message("hi")
+        return starlette.responses.JSONResponse({"status": "ok"})
+
+    async def _body_raw(request):
+        await request.body()
+        capture_message("hi")
+        return starlette.responses.JSONResponse({"status": "ok"})
 
     all_methods = [
         "CONNECT",
@@ -158,6 +154,12 @@ def starlette_app_factory(middleware=None, debug=True):
         "TRACE",
     ]
 
+    mounted_app = starlette.applications.Starlette(
+        routes=[
+            starlette.routing.Route("/nomessage", _nomessage, methods=all_methods),
+        ],
+    )
+
     app = starlette.applications.Starlette(
         debug=debug,
         routes=[
@@ -169,6 +171,10 @@ def starlette_app_factory(middleware=None, debug=True):
             starlette.routing.Route("/sync/thread_ids", _thread_ids_sync),
             starlette.routing.Route("/async/thread_ids", _thread_ids_async),
             starlette.routing.Route("/render_template", _render_template),
+            starlette.routing.Route("/body/json", _body_json, methods=["POST"]),
+            starlette.routing.Route("/body/form", _body_form, methods=["POST"]),
+            starlette.routing.Route("/body/raw", _body_raw, methods=["POST"]),
+            starlette.routing.Mount("/root", app=mounted_app),
         ],
         middleware=middleware,
     )
@@ -283,237 +289,528 @@ class SamplePartialReceiveSendMiddleware:
 
 
 @pytest.mark.asyncio
-async def test_starletterequestextractor_content_length(sentry_init):
-    scope = SCOPE.copy()
-    scope["headers"] = [
-        [b"content-length", str(len(json.dumps(BODY_JSON))).encode()],
-    ]
-    starlette_request = starlette.requests.Request(scope)
-    extractor = StarletteRequestExtractor(starlette_request)
+async def test_request_info_json_body(sentry_init, capture_items):
+    sentry_init(
+        traces_sample_rate=1.0,
+        integrations=[StarletteIntegration()],
+    )
 
-    assert await extractor.content_length() == len(json.dumps(BODY_JSON))
+    starlette_app = starlette_app_factory()
+    client = TestClient(starlette_app)
 
+    items = capture_items("event", "span")
 
-@pytest.mark.asyncio
-async def test_starletterequestextractor_cookies(sentry_init):
-    starlette_request = starlette.requests.Request(SCOPE)
-    extractor = StarletteRequestExtractor(starlette_request)
+    client.post(
+        "/body/json",
+        json=BODY_JSON,
+        headers={
+            "cookie": "yummy_cookie=choco; tasty_cookie=strawberry",
+        },
+    )
 
-    assert extractor.cookies() == {
+    (event,) = (item.payload for item in items if item.type == "event")
+    assert event["request"]["cookies"] == {
         "tasty_cookie": "strawberry",
         "yummy_cookie": "choco",
+    }
+    assert event["request"]["data"] == BODY_JSON
+
+    sentry_sdk.flush()
+    spans = [item.payload for item in items if item.type == "span"]
+    server_span = next(
+        span for span in spans if span["attributes"]["sentry.op"] == "http.server"
+    )
+
+    assert json.loads(server_span["attributes"][SPANDATA.HTTP_REQUEST_BODY_DATA]) == {
+        "some": "json",
+        "for": "testing",
+        "nested": {"numbers": 123},
     }
 
 
 @pytest.mark.asyncio
-async def test_starletterequestextractor_json(sentry_init):
-    starlette_request = starlette.requests.Request(SCOPE)
-
-    # Mocking async `_receive()` that works in Python 3.7+
-    side_effect = [_mock_receive(msg) for msg in JSON_RECEIVE_MESSAGES]
-    starlette_request._receive = mock.Mock(side_effect=side_effect)
-
-    extractor = StarletteRequestExtractor(starlette_request)
-
-    assert extractor.is_json()
-    assert await extractor.json() == BODY_JSON
-
-
-@pytest.mark.asyncio
-async def test_starletterequestextractor_form(sentry_init):
-    scope = SCOPE.copy()
-    scope["headers"] = [
-        [b"content-type", b"multipart/form-data; boundary=fd721ef49ea403a6"],
-    ]
-    # TODO add test for content-type: "application/x-www-form-urlencoded"
-
-    starlette_request = starlette.requests.Request(scope)
-
-    # Mocking async `_receive()` that works in Python 3.7+
-    side_effect = [_mock_receive(msg) for msg in FORM_RECEIVE_MESSAGES]
-    starlette_request._receive = mock.Mock(side_effect=side_effect)
-
-    extractor = StarletteRequestExtractor(starlette_request)
-
-    form_data = await extractor.form()
-    assert form_data.keys() == PARSED_FORM.keys()
-    assert form_data["username"] == PARSED_FORM["username"]
-    assert form_data["password"] == PARSED_FORM["password"]
-    assert form_data["photo"].filename == PARSED_FORM["photo"].filename
-
-    # Make sure we still can read the body
-    # after alreading it with extractor.form() above.
-    body = await extractor.request.body()
-    assert body
-
-
-@pytest.mark.asyncio
-async def test_starletterequestextractor_body_consumed_twice(
-    sentry_init, capture_events
-):
-    """
-    Starlette does cache when you read the request data via `request.json()`
-    or `request.body()`, but it does NOT when using `request.form()`.
-    So we have an edge case when the Sentry Starlette reads the body using `.form()`
-    and the user wants to read the body using `.body()`.
-    Because the underlying stream can not be consumed twice and is not cached.
-
-    We have fixed this in `StarletteRequestExtractor.form()` by consuming the body
-    first with `.body()` (to put it into the `_body` cache and then consume it with `.form()`.
-
-    If this behavior is changed in Starlette and the `request.form()` in Starlette
-    is also caching the body, this test will fail.
-
-    See also https://github.com/encode/starlette/discussions/1933
-    """
-    scope = SCOPE.copy()
-    scope["headers"] = [
-        [b"content-type", b"multipart/form-data; boundary=fd721ef49ea403a6"],
-    ]
-
-    starlette_request = starlette.requests.Request(scope)
-
-    # Mocking async `_receive()` that works in Python 3.7+
-    side_effect = [_mock_receive(msg) for msg in FORM_RECEIVE_MESSAGES]
-    starlette_request._receive = mock.Mock(side_effect=side_effect)
-
-    extractor = StarletteRequestExtractor(starlette_request)
-
-    await extractor.request.form()
-
-    with pytest.raises(RuntimeError):
-        await extractor.request.body()
-
-
-@pytest.mark.asyncio
-async def test_starletterequestextractor_extract_request_info_too_big(sentry_init):
+async def test_formdata_request_body(sentry_init, capture_items):
     sentry_init(
-        send_default_pii=True,
+        traces_sample_rate=1.0,
+        max_request_body_size="always",
         integrations=[StarletteIntegration()],
     )
-    scope = SCOPE.copy()
-    scope["headers"] = [
-        [b"content-type", b"multipart/form-data; boundary=fd721ef49ea403a6"],
-        [b"content-length", str(len(BODY_FORM)).encode()],
-        [b"cookie", b"yummy_cookie=choco; tasty_cookie=strawberry"],
-    ]
-    starlette_request = starlette.requests.Request(scope)
 
-    # Mocking async `_receive()` that works in Python 3.7+
-    side_effect = [_mock_receive(msg) for msg in FORM_RECEIVE_MESSAGES]
-    starlette_request._receive = mock.Mock(side_effect=side_effect)
+    starlette_app = starlette_app_factory()
+    client = TestClient(starlette_app)
 
-    extractor = StarletteRequestExtractor(starlette_request)
+    items = capture_items("event", "span")
 
-    request_info = await extractor.extract_request_info()
+    client.post(
+        "/body/form",
+        data=BODY_FORM.encode("utf-8"),
+        headers={
+            "content-type": "multipart/form-data; boundary=fd721ef49ea403a6",
+        },
+    )
 
-    assert request_info
-    assert request_info["cookies"] == {
+    (event,) = (item.payload for item in items if item.type == "event")
+    assert event["request"]["data"].keys() == PARSED_FORM.keys()
+    assert event["request"]["data"]["username"] == PARSED_FORM["username"]
+    assert event["request"]["data"]["password"] == PARSED_FORM["password"]
+    assert event["request"]["data"]["photo"] == ""
+
+    sentry_sdk.flush()
+    spans = [item.payload for item in items if item.type == "span"]
+    server_span = next(
+        span for span in spans if span["attributes"]["sentry.op"] == "http.server"
+    )
+
+    # Going forward, the sanitization of data will need to happen within the `before_send_span` hooks
+    # See https://sentry.slack.com/archives/C09RR0KD2N7/p1776951331206129?thread_ts=1776951227.440659&cid=C09RR0KD2N7
+    parsed_form_attribute = json.loads(
+        server_span["attributes"][SPANDATA.HTTP_REQUEST_BODY_DATA]
+    )
+    assert parsed_form_attribute.keys() == PARSED_FORM.keys()
+    assert parsed_form_attribute["username"] == PARSED_FORM["username"]
+    assert parsed_form_attribute["password"] == "hello123"
+    assert parsed_form_attribute["photo"] == "[Unparsable]"
+
+
+@pytest.mark.asyncio
+async def test_request_body_too_big(sentry_init, capture_items):
+    sentry_init(
+        traces_sample_rate=1.0,
+        integrations=[StarletteIntegration()],
+    )
+
+    starlette_app = starlette_app_factory()
+    client = TestClient(starlette_app)
+
+    items = capture_items("event", "span")
+
+    client.post(
+        "/body/form",
+        data=BODY_FORM.encode("utf-8"),
+        headers={
+            "content-type": "multipart/form-data; boundary=fd721ef49ea403a6",
+            "cookie": "yummy_cookie=choco; tasty_cookie=strawberry",
+        },
+    )
+
+    (event,) = (item.payload for item in items if item.type == "event")
+    assert event["request"]["cookies"] == {
         "tasty_cookie": "strawberry",
         "yummy_cookie": "choco",
     }
     # Because request is too big only the AnnotatedValue is extracted.
-    assert request_info["data"].metadata == {"rem": [["!config", "x"]]}
+    assert event["_meta"]["request"]["data"] == {"": {"rem": [["!config", "x"]]}}
+
+    sentry_sdk.flush()
+    spans = [item.payload for item in items if item.type == "span"]
+    server_span = next(
+        span for span in spans if span["attributes"]["sentry.op"] == "http.server"
+    )
+
+    # Because request is too big only the AnnotatedValue is extracted.
+    assert (
+        server_span["attributes"][SPANDATA.HTTP_REQUEST_BODY_DATA]
+        == "[Exceeds maximum size]"
+    )
 
 
 @pytest.mark.asyncio
-async def test_starletterequestextractor_extract_request_info(sentry_init):
+async def test_formdata_request_body_data_collection_http_bodies_empty(
+    sentry_init, capture_items
+):
     sentry_init(
-        send_default_pii=True,
+        traces_sample_rate=1.0,
+        max_request_body_size="always",
         integrations=[StarletteIntegration()],
+        data_collection={"http_bodies": []},
     )
-    scope = SCOPE.copy()
-    scope["headers"] = [
-        [b"content-type", b"application/json"],
-        [b"content-length", str(len(json.dumps(BODY_JSON))).encode()],
-        [b"cookie", b"yummy_cookie=choco; tasty_cookie=strawberry"],
-    ]
 
-    starlette_request = starlette.requests.Request(scope)
+    starlette_app = starlette_app_factory()
+    client = TestClient(starlette_app)
 
-    # Mocking async `_receive()` that works in Python 3.7+
-    side_effect = [_mock_receive(msg) for msg in JSON_RECEIVE_MESSAGES]
-    starlette_request._receive = mock.Mock(side_effect=side_effect)
+    headers = {"content-type": "multipart/form-data; boundary=fd721ef49ea403a6"}
 
-    extractor = StarletteRequestExtractor(starlette_request)
+    items = capture_items("event", "span")
 
-    request_info = await extractor.extract_request_info()
+    client.post("/body/form", data=BODY_FORM.encode("utf-8"), headers=headers)
 
-    assert request_info
-    assert request_info["cookies"] == {
-        "tasty_cookie": "strawberry",
-        "yummy_cookie": "choco",
-    }
-    assert request_info["data"] == BODY_JSON
+    (event,) = (item.payload for item in items if item.type == "event")
+    assert "data" not in event["request"]
+
+    sentry_sdk.flush()
+    spans = [item.payload for item in items if item.type == "span"]
+    server_span = next(
+        span for span in spans if span["attributes"]["sentry.op"] == "http.server"
+    )
+    assert SPANDATA.HTTP_REQUEST_BODY_DATA not in server_span["attributes"]
 
 
 @pytest.mark.asyncio
-async def test_starletterequestextractor_extract_request_info_no_pii(sentry_init):
-    sentry_init(
-        send_default_pii=False,
-        integrations=[StarletteIntegration()],
-    )
-    scope = SCOPE.copy()
-    scope["headers"] = [
-        [b"content-type", b"application/json"],
-        [b"content-length", str(len(json.dumps(BODY_JSON))).encode()],
-        [b"cookie", b"yummy_cookie=choco; tasty_cookie=strawberry"],
-    ]
-
-    starlette_request = starlette.requests.Request(scope)
-
-    # Mocking async `_receive()` that works in Python 3.7+
-    side_effect = [_mock_receive(msg) for msg in JSON_RECEIVE_MESSAGES]
-    starlette_request._receive = mock.Mock(side_effect=side_effect)
-
-    extractor = StarletteRequestExtractor(starlette_request)
-
-    request_info = await extractor.extract_request_info()
-
-    assert request_info
-    assert "cookies" not in request_info
-    assert request_info["data"] == BODY_JSON
-
-
 @pytest.mark.parametrize(
-    "url,transaction_style,expected_transaction,expected_source",
+    "data_collection, expect_body",
     [
-        (
-            "/message",
-            "url",
-            "/message",
-            "route",
+        pytest.param({}, True, id="data_collection_http_bodies_default"),
+        pytest.param(
+            {"http_bodies": ["incoming_request"]},
+            True,
+            id="data_collection_http_bodies_incoming_request",
         ),
-        (
-            "/message",
-            "endpoint",
-            "tests.integrations.starlette.test_starlette.starlette_app_factory.<locals>._message",
-            "component",
-        ),
-        (
-            "/message/123456",
-            "url",
-            "/message/{message_id}",
-            "route",
-        ),
-        (
-            "/message/123456",
-            "endpoint",
-            "tests.integrations.starlette.test_starlette.starlette_app_factory.<locals>._message_with_id",
-            "component",
+        pytest.param(
+            {"http_bodies": []}, False, id="data_collection_http_bodies_empty"
         ),
     ],
 )
-def test_transaction_style(
+async def test_request_body_data_collection(
+    sentry_init,
+    capture_items,
+    data_collection,
+    expect_body,
+):
+    sentry_init(
+        traces_sample_rate=1.0,
+        integrations=[StarletteIntegration()],
+        data_collection=data_collection,
+    )
+
+    starlette_app = starlette_app_factory()
+    client = TestClient(starlette_app)
+
+    items = capture_items("event", "span")
+
+    client.post("/body/json", json=BODY_JSON)
+
+    (event,) = (item.payload for item in items if item.type == "event")
+
+    sentry_sdk.flush()
+    spans = [item.payload for item in items if item.type == "span"]
+    server_span = next(
+        span for span in spans if span["attributes"]["sentry.op"] == "http.server"
+    )
+
+    if expect_body:
+        assert event["request"]["data"] == BODY_JSON
+        assert (
+            json.loads(server_span["attributes"][SPANDATA.HTTP_REQUEST_BODY_DATA])
+            == BODY_JSON
+        )
+    else:
+        assert "data" not in event["request"]
+        assert SPANDATA.HTTP_REQUEST_BODY_DATA not in server_span["attributes"]
+
+
+@pytest.mark.asyncio
+async def test_request_info_cookies_off(sentry_init, capture_items):
+    sentry_init(
+        traces_sample_rate=1.0,
+        data_collection={"cookies": {"mode": "off"}},
+        integrations=[StarletteIntegration()],
+    )
+
+    starlette_app = starlette_app_factory()
+
+    items = capture_items("event", "span")
+
+    client = TestClient(starlette_app)
+    client.post(
+        "/body/json",
+        json=BODY_JSON,
+        headers={
+            "cookie": "yummy_cookie=choco; tasty_cookie=strawberry",
+        },
+    )
+
+    (event,) = (item.payload for item in items if item.type == "event")
+    assert "cookies" not in event["request"]
+    assert event["request"]["data"] == BODY_JSON
+
+    sentry_sdk.flush()
+    spans = [item.payload for item in items if item.type == "span"]
+    server_span = next(
+        span for span in spans if span["attributes"]["sentry.op"] == "http.server"
+    )
+    assert (
+        json.loads(server_span["attributes"][SPANDATA.HTTP_REQUEST_BODY_DATA])
+        == BODY_JSON
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "data_collection, expected_cookies",
+    [
+        pytest.param(
+            {},
+            {
+                "jwt": SENSITIVE_DATA_SUBSTITUTE,
+                "theme": "dark",
+                "lang": "en",
+                "identity": SENSITIVE_DATA_SUBSTITUTE,
+            },
+            id="data_collection_default",
+        ),
+        pytest.param(
+            {"cookies": {"mode": "denylist", "terms": []}},
+            {
+                "jwt": SENSITIVE_DATA_SUBSTITUTE,
+                "theme": "dark",
+                "lang": "en",
+                "identity": SENSITIVE_DATA_SUBSTITUTE,
+            },
+            id="data_collection_denylist_empty_terms",
+        ),
+        pytest.param(
+            {"cookies": {"mode": "off"}},
+            None,
+            id="data_collection_off",
+        ),
+        pytest.param(
+            {"cookies": {"mode": "denylist"}},
+            {
+                "jwt": SENSITIVE_DATA_SUBSTITUTE,
+                "theme": "dark",
+                "lang": "en",
+                "identity": SENSITIVE_DATA_SUBSTITUTE,
+            },
+            id="data_collection_denylist_default",
+        ),
+        pytest.param(
+            {"cookies": {"mode": "denylist", "terms": ["theme"]}},
+            {
+                "jwt": SENSITIVE_DATA_SUBSTITUTE,
+                "theme": SENSITIVE_DATA_SUBSTITUTE,
+                "lang": "en",
+                "identity": SENSITIVE_DATA_SUBSTITUTE,
+            },
+            id="data_collection_denylist_custom_terms",
+        ),
+        pytest.param(
+            {"cookies": {"mode": "allowlist", "terms": ["theme"]}},
+            {
+                "jwt": SENSITIVE_DATA_SUBSTITUTE,
+                "theme": "dark",
+                "lang": SENSITIVE_DATA_SUBSTITUTE,
+                "identity": SENSITIVE_DATA_SUBSTITUTE,
+            },
+            id="data_collection_allowlist",
+        ),
+        pytest.param(
+            {"cookies": {"mode": "allowlist", "terms": ["identity"]}},
+            {
+                "jwt": SENSITIVE_DATA_SUBSTITUTE,
+                "theme": SENSITIVE_DATA_SUBSTITUTE,
+                "lang": SENSITIVE_DATA_SUBSTITUTE,
+                "identity": SENSITIVE_DATA_SUBSTITUTE,
+            },
+            id="data_collection_allowlist_sensitive_term",
+        ),
+    ],
+)
+async def test_cookie_data_collection(
+    sentry_init, capture_events, data_collection, expected_cookies
+):
+    sentry_init(
+        traces_sample_rate=1.0,
+        integrations=[StarletteIntegration()],
+        data_collection=data_collection,
+    )
+
+    starlette_app = starlette_app_factory()
+    events = capture_events()
+
+    client = TestClient(starlette_app)
+    client.get("/message", headers={"cookie": COOKIE_HEADER})
+
+    (event,) = events
+
+    if expected_cookies is None:
+        assert "cookies" not in event["request"]
+    else:
+        assert event["request"]["cookies"] == expected_cookies
+
+
+@pytest.mark.parametrize(
+    "data_collection, expected_query_string",
+    [
+        pytest.param(
+            {},
+            "toy=tennisball&color=red&auth=%5BFiltered%5D",
+            id="data_collection_denylist_default",
+        ),
+        pytest.param(
+            {"url_query_params": {"mode": "allowlist", "terms": ["toy"]}},
+            "toy=tennisball&color=%5BFiltered%5D&auth=%5BFiltered%5D",
+            id="data_collection_allowlist",
+        ),
+        pytest.param(
+            {"url_query_params": {"mode": "off"}},
+            None,
+            id="data_collection_off",
+        ),
+    ],
+)
+def test_query_string_data_collection(
+    sentry_init, capture_items, data_collection, expected_query_string
+):
+    sentry_init(
+        traces_sample_rate=1.0,
+        integrations=[StarletteIntegration()],
+        data_collection=data_collection,
+    )
+
+    starlette_app = starlette_app_factory()
+    items = capture_items("event", "span")
+
+    client = TestClient(starlette_app)
+    client.get("/message?" + QUERY_STRING)
+
+    sentry_sdk.flush()
+
+    events = [item.payload for item in items if item.type == "event"]
+    (event,) = events
+
+    segments = [
+        item.payload
+        for item in items
+        if item.type == "span" and item.payload.get("is_segment")
+    ]
+    assert len(segments) == 1
+
+    if expected_query_string is None:
+        assert "query_string" not in event["request"]
+        assert SPANDATA.HTTP_QUERY not in segments[0]["attributes"]
+    else:
+        assert event["request"]["query_string"] == expected_query_string
+        assert segments[0]["attributes"][SPANDATA.HTTP_QUERY] == expected_query_string
+
+
+@pytest.mark.parametrize(
+    "data_collection, expected_query, expected_url_full",
+    [
+        pytest.param(
+            {},
+            "toy=tennisball&color=red&auth=%5BFiltered%5D",
+            "http://testserver/message?toy=tennisball&color=red&auth=%5BFiltered%5D",
+            id="data_collection_denylist_default",
+        ),
+        pytest.param(
+            {"url_query_params": {"mode": "off"}},
+            None,
+            "http://testserver/message",
+            id="data_collection_off",
+        ),
+    ],
+)
+def test_span_http_query_data_collection(
+    sentry_init, capture_items, data_collection, expected_query, expected_url_full
+):
+    sentry_init(
+        auto_enabling_integrations=False,
+        integrations=[StarletteIntegration()],
+        traces_sample_rate=1.0,
+        data_collection=data_collection,
+    )
+
+    starlette_app = starlette_app_factory()
+    items = capture_items("span")
+
+    client = TestClient(starlette_app)
+    client.get("/message?" + QUERY_STRING)
+
+    sentry_sdk.flush()
+
+    segments = [
+        item.payload
+        for item in items
+        if item.payload.get("is_segment")
+        and item.payload["attributes"].get("sentry.op") == "http.server"
+    ]
+    (segment,) = segments
+    attributes = segment["attributes"]
+
+    if expected_query is None:
+        assert SPANDATA.HTTP_QUERY not in attributes
+    else:
+        assert attributes[SPANDATA.HTTP_QUERY] == expected_query
+
+    assert attributes["url.full"] == expected_url_full
+    assert attributes["url.path"] == "/message"
+
+
+# TestClient provides ("testclient", 50000) as the scope's client.
+TESTCLIENT_IP = "testclient"
+NO_USER_INFO = object()
+
+USER_INFO_CASES = [
+    pytest.param(
+        {},
+        TESTCLIENT_IP,
+        id="data_collection_default_user_info_true",
+    ),
+    pytest.param(
+        {"user_info": True},
+        TESTCLIENT_IP,
+        id="data_collection_user_info_true",
+    ),
+    pytest.param(
+        {"user_info": False},
+        NO_USER_INFO,
+        id="data_collection_user_info_false",
+    ),
+]
+
+
+@pytest.mark.parametrize("data_collection, expected_ip", USER_INFO_CASES)
+def test_user_info_data_collection(
+    sentry_init, capture_items, data_collection, expected_ip
+):
+    sentry_init(
+        auto_enabling_integrations=False,
+        integrations=[StarletteIntegration()],
+        traces_sample_rate=1.0,
+        data_collection=data_collection,
+    )
+
+    starlette_app = starlette_app_factory()
+    items = capture_items("span")
+
+    client = TestClient(starlette_app)
+    client.get("/message")
+
+    sentry_sdk.flush()
+
+    assert len(items) == 1
+    attributes = items[0].payload["attributes"]
+
+    if expected_ip is NO_USER_INFO:
+        assert SPANDATA.CLIENT_ADDRESS not in attributes
+    else:
+        assert attributes[SPANDATA.CLIENT_ADDRESS] == expected_ip
+
+
+@pytest.mark.parametrize(
+    "url,expected_transaction,expected_source",
+    [
+        (
+            "/message",
+            "/message",
+            "route",
+        ),
+        (
+            "/message/123456",
+            "/message/{message_id}",
+            "route",
+        ),
+    ],
+)
+def test_segment_name_and_source(
     sentry_init,
     capture_events,
     url,
-    transaction_style,
     expected_transaction,
     expected_source,
 ):
     sentry_init(
-        integrations=[StarletteIntegration(transaction_style=transaction_style)],
+        integrations=[StarletteIntegration()],
     )
     starlette_app = starlette_app_factory()
 
@@ -525,6 +822,45 @@ def test_transaction_style(
     (event,) = events
     assert event["transaction"] == expected_transaction
     assert event["transaction_info"] == {"source": expected_source}
+
+
+def test_hosted_route_transaction_info(sentry_init, capture_items):
+    sentry_init(
+        integrations=[StarletteIntegration()],
+        traces_sample_rate=1.0,
+    )
+
+    async def hosted_endpoint(request):
+        sentry_sdk.capture_message("hi")
+        return starlette.responses.JSONResponse({"status": "ok"})
+
+    subapp = starlette.applications.Starlette(
+        routes=[starlette.routing.Route("/users/{user_id}", hosted_endpoint)]
+    )
+    app = starlette.applications.Starlette(
+        routes=[starlette.routing.Host("subapp", subapp)]
+    )
+
+    items = capture_items("event", "span")
+    client = TestClient(app)
+    client.get("/users/123456", headers={"Host": "subapp"})
+
+    sentry_sdk.flush()
+
+    segments = [
+        item.payload
+        for item in items
+        if item.type == "span" and item.payload.get("is_segment")
+    ]
+    assert len(segments) == 1
+
+    # Starlette starting setting scope["route"] with https://github.com/Kludex/starlette/commit/9c594b56e8da9c3d8c35baa40f357e7bc94f6d02
+    if STARLETTE_VERSION >= (1, 7):
+        assert segments[0]["name"].endswith("/users/{user_id}")
+        assert segments[0]["attributes"]["sentry.segment.name.source"] == "route"
+    else:
+        assert segments[0]["name"].endswith("/users/123456")
+        assert segments[0]["attributes"]["sentry.segment.name.source"] == "url"
 
 
 @pytest.mark.parametrize(
@@ -561,10 +897,32 @@ def test_catch_exceptions(
     assert event["exception"]["values"][0]["mechanism"]["type"] == "starlette"
 
 
-def test_user_information_error(sentry_init, capture_events):
+USER_AUTH_CASES = [
+    pytest.param(
+        {},
+        True,
+        id="dc_default_user_info",
+    ),
+    pytest.param(
+        {"user_info": True},
+        True,
+        id="dc_user_info_true",
+    ),
+    pytest.param(
+        {"user_info": False},
+        False,
+        id="dc_user_info_false",
+    ),
+]
+
+
+@pytest.mark.parametrize("data_collection, expect_user", USER_AUTH_CASES)
+def test_user_information_error(
+    sentry_init, capture_events, data_collection, expect_user
+):
     sentry_init(
-        send_default_pii=True,
         integrations=[StarletteIntegration()],
+        data_collection=data_collection,
     )
     starlette_app = starlette_app_factory(
         middleware=[Middleware(AuthenticationMiddleware, backend=BasicAuthBackend())]
@@ -576,122 +934,142 @@ def test_user_information_error(sentry_init, capture_events):
         client.get("/custom_error", auth=("Gabriela", "hello123"))
     except Exception:
         pass
+
+    (event,) = events
+    if expect_user:
+        user = event.get("user", None)
+        assert user
+        assert "username" in user
+        assert user["username"] == "Gabriela"
+    else:
+        assert "user" not in event
+
+
+@pytest.mark.parametrize("data_collection, expect_user", USER_AUTH_CASES)
+def test_user_information(sentry_init, capture_events, data_collection, expect_user):
+    sentry_init(
+        traces_sample_rate=1.0,
+        integrations=[StarletteIntegration()],
+        data_collection=data_collection,
+    )
+    starlette_app = starlette_app_factory(
+        middleware=[Middleware(AuthenticationMiddleware, backend=BasicAuthBackend())]
+    )
+    events = capture_events()
+
+    client = TestClient(starlette_app, raise_server_exceptions=False)
+    client.get("/message", auth=("Gabriela", "hello123"))
+
+    (event,) = events
+    if expect_user:
+        user = event.get("user", None)
+        assert user
+        assert "username" in user
+        assert user["username"] == "Gabriela"
+    else:
+        assert "user" not in event
+
+
+def test_user_information_does_not_clobber_app_set_user(sentry_init, capture_events):
+    """
+    Regression test for PY-2596/GH-6756: the AuthenticationMiddleware patch must add the
+    request-derived user *before* the request handler runs, so that a user the app
+    sets during the request (via ``sentry_sdk.set_user``) is preserved rather than
+    overwritten. Starlette's ``SimpleUser`` only carries a username, so an app-set
+    ``id``/``email`` would otherwise be lost.
+    """
+    sentry_init(
+        traces_sample_rate=1.0,
+        integrations=[StarletteIntegration()],
+    )
+
+    async def _set_user(request):
+        sentry_sdk.set_user(
+            {
+                "id": "user_42",
+                "email": "ada@beans.com",
+                "username": "Ada",
+            }
+        )
+        capture_message("hi")
+        return starlette.responses.JSONResponse({"status": "ok"})
+
+    app = starlette.applications.Starlette(
+        routes=[starlette.routing.Route("/set_user", _set_user)],
+        middleware=[Middleware(AuthenticationMiddleware, backend=BasicAuthBackend())],
+    )
+
+    events = capture_events()
+
+    client = TestClient(app, raise_server_exceptions=False)
+    client.get("/set_user", auth=("Ada", "hello123"))
 
     (event,) = events
     user = event.get("user", None)
     assert user
-    assert "username" in user
-    assert user["username"] == "Gabriela"
+    assert user["username"] == "Ada"
+    assert user["id"] == "user_42"
+    assert user["email"] == "ada@beans.com"
 
 
-def test_user_information_error_no_pii(sentry_init, capture_events):
-    sentry_init(
-        send_default_pii=False,
-        integrations=[StarletteIntegration()],
-    )
-    starlette_app = starlette_app_factory(
-        middleware=[Middleware(AuthenticationMiddleware, backend=BasicAuthBackend())]
-    )
-    events = capture_events()
-
-    client = TestClient(starlette_app, raise_server_exceptions=False)
-    try:
-        client.get("/custom_error", auth=("Gabriela", "hello123"))
-    except Exception:
-        pass
-
-    (event,) = events
-    assert "user" not in event
-
-
-def test_user_information_transaction(sentry_init, capture_events):
-    sentry_init(
-        traces_sample_rate=1.0,
-        send_default_pii=True,
-        integrations=[StarletteIntegration()],
-    )
-    starlette_app = starlette_app_factory(
-        middleware=[Middleware(AuthenticationMiddleware, backend=BasicAuthBackend())]
-    )
-    events = capture_events()
-
-    client = TestClient(starlette_app, raise_server_exceptions=False)
-    client.get("/message", auth=("Gabriela", "hello123"))
-
-    (_, transaction_event) = events
-    user = transaction_event.get("user", None)
-    assert user
-    assert "username" in user
-    assert user["username"] == "Gabriela"
-
-
-def test_user_information_transaction_no_pii(sentry_init, capture_events):
-    sentry_init(
-        traces_sample_rate=1.0,
-        send_default_pii=False,
-        integrations=[StarletteIntegration()],
-    )
-    starlette_app = starlette_app_factory(
-        middleware=[Middleware(AuthenticationMiddleware, backend=BasicAuthBackend())]
-    )
-    events = capture_events()
-
-    client = TestClient(starlette_app, raise_server_exceptions=False)
-    client.get("/message", auth=("Gabriela", "hello123"))
-
-    (_, transaction_event) = events
-    assert "user" not in transaction_event
-
-
-def test_middleware_spans(sentry_init, capture_events):
+def test_middleware_spans(sentry_init, capture_items):
     sentry_init(
         traces_sample_rate=1.0,
         integrations=[StarletteIntegration(middleware_spans=True)],
+        auto_enabling_integrations=False,  # disable because httpx will enable otherwise, leading to the segment span being an `http.client` sentry.op (the TestClient initiating the request), rather than the more realistic `http.server`.
     )
     starlette_app = starlette_app_factory(
         middleware=[Middleware(AuthenticationMiddleware, backend=BasicAuthBackend())]
     )
-    events = capture_events()
+
+    items = capture_items("span")
 
     client = TestClient(starlette_app, raise_server_exceptions=False)
     try:
         client.get("/message", auth=("Gabriela", "hello123"))
     except Exception:
         pass
-
-    (_, transaction_event) = events
 
     expected_middleware_spans = [
         "ServerErrorMiddleware",
         "AuthenticationMiddleware",
         "ExceptionMiddleware",
-        "AuthenticationMiddleware",  # 'op': 'middleware.starlette.send'
-        "ServerErrorMiddleware",  # 'op': 'middleware.starlette.send'
-        "AuthenticationMiddleware",  # 'op': 'middleware.starlette.send'
-        "ServerErrorMiddleware",  # 'op': 'middleware.starlette.send'
+        "AuthenticationMiddleware",  # 'op': 'middleware'
+        "ServerErrorMiddleware",  # 'op': 'middleware'
+        "AuthenticationMiddleware",  # 'op': 'middleware'
+        "ServerErrorMiddleware",  # 'op': 'middleware'
     ]
 
-    assert len(transaction_event["spans"]) == len(expected_middleware_spans)
+    sentry_sdk.flush()
+
+    segment = items.pop().payload
+    middleware_spans = [item.payload for item in items]
+
+    # In span-first, the `middleware` ops appear first,
+    # so the list needs to be reversed for the assertions below
+    middleware_spans.reverse()
+
+    assert len(middleware_spans) == len(expected_middleware_spans)
+
+    assert segment["is_segment"] is True
+    assert segment["attributes"]["sentry.op"] == "http.server"
 
     idx = 0
-    for span in transaction_event["spans"]:
-        if span["op"].startswith("middleware.starlette"):
-            assert (
-                span["tags"]["starlette.middleware_name"]
-                == expected_middleware_spans[idx]
-            )
-            idx += 1
+    for idx, span in enumerate(middleware_spans):
+        assert span["attributes"]["middleware.name"] == expected_middleware_spans[idx]
 
 
-def test_middleware_spans_disabled(sentry_init, capture_events):
+def test_middleware_spans_disabled(sentry_init, capture_items):
     sentry_init(
         traces_sample_rate=1.0,
         integrations=[StarletteIntegration(middleware_spans=False)],
+        auto_enabling_integrations=False,  # disable because httpx will enable otherwise, leading to the segment span being an `http.client` sentry.op (the TestClient initiating the request), rather than the more realistic `http.server`.
     )
     starlette_app = starlette_app_factory(
         middleware=[Middleware(AuthenticationMiddleware, backend=BasicAuthBackend())]
     )
-    events = capture_events()
+
+    items = capture_items("span")
 
     client = TestClient(starlette_app, raise_server_exceptions=False)
     try:
@@ -699,84 +1077,102 @@ def test_middleware_spans_disabled(sentry_init, capture_events):
     except Exception:
         pass
 
-    (_, transaction_event) = events
+    sentry_sdk.flush()
 
-    assert len(transaction_event["spans"]) == 0
+    segment = items.pop().payload
+    middleware_spans = [item.payload for item in items]
+
+    assert len(middleware_spans) == 0
+
+    assert segment["is_segment"] is True
+    assert segment["attributes"]["sentry.op"] == "http.server"
 
 
-def test_middleware_callback_spans(sentry_init, capture_events):
+def test_middleware_callback_spans(sentry_init, capture_items):
     sentry_init(
         traces_sample_rate=1.0,
-        integrations=[StarletteIntegration()],
+        integrations=[StarletteIntegration(middleware_spans=True)],
+        auto_enabling_integrations=False,  # disable because httpx will enable otherwise, leading to the segment span being an `http.client` sentry.op (the TestClient initiating the request), rather than the more realistic `http.server`.
     )
     starlette_app = starlette_app_factory(middleware=[Middleware(SampleMiddleware)])
-    events = capture_events()
+
+    items = capture_items("span")
 
     client = TestClient(starlette_app, raise_server_exceptions=False)
     try:
         client.get("/message", auth=("Gabriela", "hello123"))
     except Exception:
         pass
-
-    (_, transaction_event) = events
 
     expected = [
         {
-            "op": "middleware.starlette",
+            "op": OP.MIDDLEWARE,
             "description": "ServerErrorMiddleware",
-            "tags": {"starlette.middleware_name": "ServerErrorMiddleware"},
+            "middleware_name": "ServerErrorMiddleware",
         },
         {
-            "op": "middleware.starlette",
+            "op": OP.MIDDLEWARE,
             "description": "SampleMiddleware",
-            "tags": {"starlette.middleware_name": "SampleMiddleware"},
+            "middleware_name": "SampleMiddleware",
         },
         {
-            "op": "middleware.starlette",
+            "op": OP.MIDDLEWARE,
             "description": "ExceptionMiddleware",
-            "tags": {"starlette.middleware_name": "ExceptionMiddleware"},
+            "middleware_name": "ExceptionMiddleware",
         },
         {
-            "op": "middleware.starlette.send",
+            "op": OP.MIDDLEWARE,
             "description": "SampleMiddleware.__call__.<locals>.do_stuff",
-            "tags": {"starlette.middleware_name": "ExceptionMiddleware"},
+            "middleware_name": "ExceptionMiddleware",
         },
         {
-            "op": "middleware.starlette.send",
+            "op": OP.MIDDLEWARE,
             "description": "ServerErrorMiddleware.__call__.<locals>._send",
-            "tags": {"starlette.middleware_name": "SampleMiddleware"},
+            "middleware_name": "SampleMiddleware",
         },
         {
-            "op": "middleware.starlette.send",
+            "op": OP.MIDDLEWARE,
             "description": "SentryAsgiMiddleware._run_app.<locals>._sentry_wrapped_send",
-            "tags": {"starlette.middleware_name": "ServerErrorMiddleware"},
+            "middleware_name": "ServerErrorMiddleware",
         },
         {
-            "op": "middleware.starlette.send",
+            "op": OP.MIDDLEWARE,
             "description": "SampleMiddleware.__call__.<locals>.do_stuff",
-            "tags": {"starlette.middleware_name": "ExceptionMiddleware"},
+            "middleware_name": "ExceptionMiddleware",
         },
         {
-            "op": "middleware.starlette.send",
+            "op": OP.MIDDLEWARE,
             "description": "ServerErrorMiddleware.__call__.<locals>._send",
-            "tags": {"starlette.middleware_name": "SampleMiddleware"},
+            "middleware_name": "SampleMiddleware",
         },
         {
-            "op": "middleware.starlette.send",
+            "op": OP.MIDDLEWARE,
             "description": "SentryAsgiMiddleware._run_app.<locals>._sentry_wrapped_send",
-            "tags": {"starlette.middleware_name": "ServerErrorMiddleware"},
+            "middleware_name": "ServerErrorMiddleware",
         },
     ]
 
-    idx = 0
-    for span in transaction_event["spans"]:
-        assert span["op"] == expected[idx]["op"]
-        assert span["description"] == expected[idx]["description"]
-        assert span["tags"] == expected[idx]["tags"]
-        idx += 1
+    sentry_sdk.flush()
+
+    segment = items.pop().payload
+    middleware_spans = [item.payload for item in items]
+
+    # In span-first, the `middleware` ops appear first,
+    # so the list needs to be reversed for the assertions below
+    middleware_spans.reverse()
+
+    assert len(middleware_spans) == len(expected)
+
+    assert segment["is_segment"] is True
+    assert segment["attributes"]["sentry.op"] == "http.server"
+
+    for span, exp in zip(middleware_spans, expected):
+        assert span["attributes"]["sentry.op"] == exp["op"]
+        assert span["name"] == exp["description"]
+        assert span["attributes"]["middleware.name"] == exp["middleware_name"]
 
 
-def test_middleware_receive_send(sentry_init, capture_events):
+def test_middleware_receive_send(sentry_init):
     sentry_init(
         traces_sample_rate=1.0,
         integrations=[StarletteIntegration()],
@@ -794,7 +1190,7 @@ def test_middleware_receive_send(sentry_init, capture_events):
         pass
 
 
-def test_middleware_partial_receive_send(sentry_init, capture_events):
+def test_middleware_partial_receive_send(sentry_init, capture_items):
     sentry_init(
         traces_sample_rate=1.0,
         integrations=[StarletteIntegration()],
@@ -802,7 +1198,7 @@ def test_middleware_partial_receive_send(sentry_init, capture_events):
     starlette_app = starlette_app_factory(
         middleware=[Middleware(SamplePartialReceiveSendMiddleware)]
     )
-    events = capture_events()
+    items = capture_items("span")
 
     client = TestClient(starlette_app, raise_server_exceptions=False)
     try:
@@ -810,61 +1206,56 @@ def test_middleware_partial_receive_send(sentry_init, capture_events):
     except Exception:
         pass
 
-    (_, transaction_event) = events
+    sentry_sdk.flush()
+
+    segment = items.pop().payload
+    middleware_spans = [item.payload for item in items]
 
     expected = [
         {
-            "op": "middleware.starlette",
-            "description": "ServerErrorMiddleware",
-            "tags": {"starlette.middleware_name": "ServerErrorMiddleware"},
+            "op": OP.MIDDLEWARE,
+            "description": "functools.partial(<function SamplePartialReceiveSendMiddleware.__call__.<locals>.my_send at ",
         },
         {
-            "op": "middleware.starlette",
-            "description": "SamplePartialReceiveSendMiddleware",
-            "tags": {"starlette.middleware_name": "SamplePartialReceiveSendMiddleware"},
+            "op": OP.MIDDLEWARE,
+            "description": "functools.partial(<function SamplePartialReceiveSendMiddleware.__call__.<locals>.my_send at ",
         },
         {
-            "op": "middleware.starlette.receive",
+            "op": OP.MIDDLEWARE,
+            "description": "ExceptionMiddleware",
+        },
+        {
+            "op": OP.MIDDLEWARE,
+            "description": "SentryAsgiMiddleware._run_app.<locals>._sentry_wrapped_send",
+        },
+        {
+            "op": OP.MIDDLEWARE,
+            "description": "ServerErrorMiddleware.__call__.<locals>._send",
+        },
+        {
+            "op": OP.MIDDLEWARE,
             "description": (
                 "_ASGIAdapter.send.<locals>.receive"
                 if STARLETTE_VERSION < (0, 21)
                 else "_TestClientTransport.handle_request.<locals>.receive"
             ),
-            "tags": {"starlette.middleware_name": "ServerErrorMiddleware"},
         },
         {
-            "op": "middleware.starlette.send",
-            "description": "ServerErrorMiddleware.__call__.<locals>._send",
-            "tags": {"starlette.middleware_name": "SamplePartialReceiveSendMiddleware"},
+            "op": OP.MIDDLEWARE,
+            "description": "SamplePartialReceiveSendMiddleware",
         },
         {
-            "op": "middleware.starlette.send",
-            "description": "SentryAsgiMiddleware._run_app.<locals>._sentry_wrapped_send",
-            "tags": {"starlette.middleware_name": "ServerErrorMiddleware"},
-        },
-        {
-            "op": "middleware.starlette",
-            "description": "ExceptionMiddleware",
-            "tags": {"starlette.middleware_name": "ExceptionMiddleware"},
-        },
-        {
-            "op": "middleware.starlette.send",
-            "description": "functools.partial(<function SamplePartialReceiveSendMiddleware.__call__.<locals>.my_send at ",
-            "tags": {"starlette.middleware_name": "ExceptionMiddleware"},
-        },
-        {
-            "op": "middleware.starlette.send",
-            "description": "functools.partial(<function SamplePartialReceiveSendMiddleware.__call__.<locals>.my_send at ",
-            "tags": {"starlette.middleware_name": "ExceptionMiddleware"},
+            "op": OP.MIDDLEWARE,
+            "description": "ServerErrorMiddleware",
         },
     ]
 
-    idx = 0
-    for span in transaction_event["spans"]:
-        assert span["op"] == expected[idx]["op"]
-        assert span["description"].startswith(expected[idx]["description"])
-        assert span["tags"] == expected[idx]["tags"]
-        idx += 1
+    assert segment["is_segment"] is True
+    assert segment["attributes"]["sentry.op"] == "http.server"
+
+    for span, exp in zip(middleware_spans, expected):
+        assert span["attributes"]["sentry.op"] == exp["op"]
+        assert span["name"].startswith(exp["description"])
 
 
 @pytest.mark.skipif(
@@ -904,51 +1295,91 @@ def test_legacy_setup(
 
 
 @pytest.mark.parametrize("endpoint", ["/sync/thread_ids", "/async/thread_ids"])
-@mock.patch("sentry_sdk.profiler.transaction_profiler.PROFILE_MINIMUM_SAMPLES", 0)
-def test_active_thread_id(sentry_init, capture_envelopes, teardown_profiling, endpoint):
+def test_active_thread_id(sentry_init, capture_items, endpoint):
     sentry_init(
+        auto_enabling_integrations=False,  # avoid legacy spans from auto-enabled integrations leaking into streaming mode
+        integrations=[StarletteIntegration()],
         traces_sample_rate=1.0,
-        profiles_sample_rate=1.0,
     )
     app = starlette_app_factory()
-    asgi_app = SentryAsgiMiddleware(app)
 
-    envelopes = capture_envelopes()
+    items = capture_items("span")
 
-    client = TestClient(asgi_app)
+    client = TestClient(app)
     response = client.get(endpoint)
     assert response.status_code == 200
 
     data = json.loads(response.content)
 
-    envelopes = [envelope for envelope in envelopes]
-    assert len(envelopes) == 1
+    sentry_sdk.flush()
 
-    profiles = [item for item in envelopes[0].items if item.type == "profile"]
-    assert len(profiles) == 1
+    segments = [item.payload for item in items if item.payload.get("is_segment")]
+    assert len(segments) == 1
+    assert str(data["active"]) == segments[0]["attributes"]["thread.id"]
 
-    for item in profiles:
-        transactions = item.payload.json["transactions"]
-        assert len(transactions) == 1
-        assert str(data["active"]) == transactions[0]["active_thread_id"]
 
-    transactions = [item for item in envelopes[0].items if item.type == "transaction"]
-    assert len(transactions) == 1
+@pytest.mark.parametrize("endpoint", ["/sync/thread_ids", "/async/thread_ids"])
+def test_http_route(sentry_init, capture_items, endpoint):
+    sentry_init(
+        auto_enabling_integrations=False,
+        integrations=[StarletteIntegration()],
+        traces_sample_rate=1.0,
+    )
+    app = starlette_app_factory()
 
-    for item in transactions:
-        transaction = item.payload.json
-        trace_context = transaction["contexts"]["trace"]
-        assert str(data["active"]) == trace_context["data"]["thread.id"]
+    items = capture_items("span")
+
+    client = TestClient(app)
+    response = client.get(endpoint)
+    assert response.status_code == 200
+
+    sentry_sdk.flush()
+
+    segments = [item.payload for item in items if item.payload.get("is_segment")]
+    assert len(segments) == 1
+    assert segments[0]["name"] == endpoint
+    assert segments[0]["attributes"]["sentry.segment.name.source"] == "route"
+    assert segments[0]["attributes"]["http.route"] == endpoint
+
+
+@pytest.mark.parametrize("endpoint", ["/sync/thread_ids", "/async/thread_ids"])
+def test_segment_name_is_route_resolved_name_static(
+    sentry_init, capture_items, endpoint
+):
+    sentry_init(
+        auto_enabling_integrations=False,
+        integrations=[StarletteIntegration()],
+        traces_sample_rate=1.0,
+    )
+    items = capture_items("span")
+
+    client = TestClient(starlette_app_factory())
+    response = client.get(endpoint)
+    assert response.status_code == 200
+
+    sentry_sdk.flush()
+
+    segments = [item.payload for item in items if item.payload.get("is_segment")]
+    assert len(segments) == 1
+    assert segments[0]["name"] == endpoint
+    assert segments[0]["attributes"]["sentry.segment.name.source"] == "route"
 
 
 def test_original_request_not_scrubbed(sentry_init, capture_events):
-    sentry_init(integrations=[StarletteIntegration()])
+    sentry_init(
+        integrations=[
+            StarletteIntegration(),
+            LoggingIntegration(event_level=logging.ERROR),
+        ]
+    )
 
     events = capture_events()
 
     async def _error(request):
+        await request.json()
         logging.critical("Oh no!")
         assert request.headers["Authorization"] == "Bearer ohno"
+        assert request.headers["Proxy-Authorization"] == "Basic ohno"
         assert await request.json() == {"password": "ohno"}
         return starlette.responses.JSONResponse({"status": "Oh no!"})
 
@@ -962,12 +1393,17 @@ def test_original_request_not_scrubbed(sentry_init, capture_events):
     client.post(
         "/error",
         json={"password": "ohno"},
-        headers={"Authorization": "Bearer ohno"},
+        headers={
+            "Authorization": "Bearer ohno",
+            "Proxy-Authorization": "Basic ohno",
+        },
     )
 
     event = events[0]
-    assert event["request"]["data"] == {"password": "[Filtered]"}
+    # Expectation in data collection is that the user scrubs this within `before_send`
+    assert event["request"]["data"] == {"password": "ohno"}
     assert event["request"]["headers"]["authorization"] == "[Filtered]"
+    assert event["request"]["headers"]["proxy-authorization"] == "[Filtered]"
 
 
 @pytest.mark.skipif(STARLETTE_VERSION < (0, 24), reason="Requires Starlette >= 0.24")
@@ -1000,78 +1436,35 @@ def test_template_tracing_meta(sentry_init, capture_events):
     assert rendered_baggage == baggage
 
 
-@pytest.mark.parametrize(
-    "request_url,transaction_style,expected_transaction_name,expected_transaction_source",
-    [
-        (
-            "/message/123456",
-            "endpoint",
-            "tests.integrations.starlette.test_starlette.starlette_app_factory.<locals>._message_with_id",
-            "component",
-        ),
-        (
-            "/message/123456",
-            "url",
-            "/message/{message_id}",
-            "route",
-        ),
-    ],
-)
 def test_transaction_name(
     sentry_init,
-    request_url,
-    transaction_style,
-    expected_transaction_name,
-    expected_transaction_source,
-    capture_envelopes,
+    capture_items,
 ):
     """
     Tests that the transaction name is something meaningful.
     """
     sentry_init(
         auto_enabling_integrations=False,  # Make sure that httpx integration is not added, because it adds tracing information to the starlette test clients request.
-        integrations=[StarletteIntegration(transaction_style=transaction_style)],
+        integrations=[StarletteIntegration()],
         traces_sample_rate=1.0,
     )
 
-    envelopes = capture_envelopes()
+    items = capture_items("span")
 
     app = starlette_app_factory()
     client = TestClient(app)
-    client.get(request_url)
+    client.get("/message/123456")
 
-    (_, transaction_envelope) = envelopes
-    transaction_event = transaction_envelope.get_transaction_event()
+    sentry_sdk.flush()
 
-    assert transaction_event["transaction"] == expected_transaction_name
-    assert (
-        transaction_event["transaction_info"]["source"] == expected_transaction_source
-    )
+    segments = [item.payload for item in items if item.payload.get("is_segment")]
+    assert len(segments) == 1
+    assert segments[0]["name"] == "/message/{message_id}"
+    assert segments[0]["attributes"]["sentry.segment.name.source"] == "route"
 
 
-@pytest.mark.parametrize(
-    "request_url,transaction_style,expected_transaction_name,expected_transaction_source",
-    [
-        (
-            "/message/123456",
-            "endpoint",
-            "http://testserver/message/123456",
-            "url",
-        ),
-        (
-            "/message/123456",
-            "url",
-            "http://testserver/message/123456",
-            "url",
-        ),
-    ],
-)
 def test_transaction_name_in_traces_sampler(
     sentry_init,
-    request_url,
-    transaction_style,
-    expected_transaction_name,
-    expected_transaction_source,
 ):
     """
     Tests that a custom traces_sampler has a meaningful transaction name.
@@ -1080,51 +1473,28 @@ def test_transaction_name_in_traces_sampler(
 
     def dummy_traces_sampler(sampling_context):
         assert (
-            sampling_context["transaction_context"]["name"] == expected_transaction_name
+            sampling_context["transaction_context"]["name"]
+            == "http://testserver/message/123456"
         )
-        assert (
-            sampling_context["transaction_context"]["source"]
-            == expected_transaction_source
-        )
+        assert sampling_context["transaction_context"]["source"] == "url"
 
     sentry_init(
         auto_enabling_integrations=False,  # Make sure that httpx integration is not added, because it adds tracing information to the starlette test clients request.
-        integrations=[StarletteIntegration(transaction_style=transaction_style)],
+        integrations=[StarletteIntegration()],
         traces_sampler=dummy_traces_sampler,
         traces_sample_rate=1.0,
     )
 
     app = starlette_app_factory()
     client = TestClient(app)
-    client.get(request_url)
+    client.get("/message/123456")
 
 
 @pytest.mark.parametrize("middleware_spans", [False, True])
-@pytest.mark.parametrize(
-    "request_url,transaction_style,expected_transaction_name,expected_transaction_source",
-    [
-        (
-            "/message/123456",
-            "endpoint",
-            "starlette.middleware.trustedhost.TrustedHostMiddleware",
-            "component",
-        ),
-        (
-            "/message/123456",
-            "url",
-            "http://testserver/message/123456",
-            "url",
-        ),
-    ],
-)
 def test_transaction_name_in_middleware(
     sentry_init,
     middleware_spans,
-    request_url,
-    transaction_style,
-    expected_transaction_name,
-    expected_transaction_source,
-    capture_envelopes,
+    capture_items,
 ):
     """
     Tests that the transaction name is something meaningful.
@@ -1132,14 +1502,12 @@ def test_transaction_name_in_middleware(
     sentry_init(
         auto_enabling_integrations=False,  # Make sure that httpx integration is not added, because it adds tracing information to the starlette test clients request.
         integrations=[
-            StarletteIntegration(
-                transaction_style=transaction_style, middleware_spans=middleware_spans
-            ),
+            StarletteIntegration(middleware_spans=middleware_spans),
         ],
         traces_sample_rate=1.0,
     )
 
-    envelopes = capture_envelopes()
+    items = capture_items("span")
 
     middleware = [
         Middleware(
@@ -1150,27 +1518,27 @@ def test_transaction_name_in_middleware(
 
     app = starlette_app_factory(middleware=middleware)
     client = TestClient(app)
-    client.get(request_url)
+    client.get("/message/123456")
 
-    (transaction_envelope,) = envelopes
-    transaction_event = transaction_envelope.get_transaction_event()
+    sentry_sdk.flush()
 
-    assert transaction_event["contexts"]["response"]["status_code"] == 400
-    assert transaction_event["transaction"] == expected_transaction_name
-    assert (
-        transaction_event["transaction_info"]["source"] == expected_transaction_source
-    )
+    segments = [item.payload for item in items if item.payload.get("is_segment")]
+    assert len(segments) == 1
+    assert segments[0]["name"] == "http://testserver/message/123456"
+    assert segments[0]["attributes"]["sentry.segment.name.source"] == "url"
 
 
-def test_span_origin(sentry_init, capture_events):
+def test_span_origin(sentry_init, capture_items):
     sentry_init(
-        integrations=[StarletteIntegration()],
+        auto_enabling_integrations=False,  # avoid httpx auto-instrumentation leaking spans
+        integrations=[StarletteIntegration(middleware_spans=True)],
         traces_sample_rate=1.0,
     )
     starlette_app = starlette_app_factory(
         middleware=[Middleware(AuthenticationMiddleware, backend=BasicAuthBackend())]
     )
-    events = capture_events()
+
+    items = capture_items("span")
 
     client = TestClient(starlette_app, raise_server_exceptions=False)
     try:
@@ -1178,104 +1546,29 @@ def test_span_origin(sentry_init, capture_events):
     except Exception:
         pass
 
-    (_, event) = events
+    sentry_sdk.flush()
 
-    assert event["contexts"]["trace"]["origin"] == "auto.http.starlette"
-    for span in event["spans"]:
-        assert span["origin"] == "auto.http.starlette"
-
-
-class NonIterableContainer:
-    """Wraps any container and makes it non-iterable.
-
-    Used to test backwards compatibility with our old way of defining failed_request_status_codes, which allowed
-    passing in a list of (possibly non-iterable) containers. The Python standard library does not provide any built-in
-    non-iterable containers, so we have to define our own.
-    """
-
-    def __init__(self, inner):
-        self.inner = inner
-
-    def __contains__(self, item):
-        return item in self.inner
-
-
-parametrize_test_configurable_status_codes_deprecated = pytest.mark.parametrize(
-    "failed_request_status_codes,status_code,expected_error",
-    [
-        (None, 500, True),
-        (None, 400, False),
-        ([500, 501], 500, True),
-        ([500, 501], 401, False),
-        ([range(400, 499)], 401, True),
-        ([range(400, 499)], 500, False),
-        ([range(400, 499), range(500, 599)], 300, False),
-        ([range(400, 499), range(500, 599)], 403, True),
-        ([range(400, 499), range(500, 599)], 503, True),
-        ([range(400, 403), 500, 501], 401, True),
-        ([range(400, 403), 500, 501], 405, False),
-        ([range(400, 403), 500, 501], 501, True),
-        ([range(400, 403), 500, 501], 503, False),
-        ([], 500, False),
-        ([NonIterableContainer(range(500, 600))], 500, True),
-        ([NonIterableContainer(range(500, 600))], 404, False),
-    ],
-)
-"""Test cases for configurable status codes (deprecated API).
-Also used by the FastAPI tests.
-"""
-
-
-@parametrize_test_configurable_status_codes_deprecated
-def test_configurable_status_codes_deprecated(
-    sentry_init,
-    capture_events,
-    failed_request_status_codes,
-    status_code,
-    expected_error,
-):
-    with pytest.warns(DeprecationWarning):
-        starlette_integration = StarletteIntegration(
-            failed_request_status_codes=failed_request_status_codes
-        )
-
-    sentry_init(integrations=[starlette_integration])
-
-    events = capture_events()
-
-    async def _error(request):
-        raise HTTPException(status_code)
-
-    app = starlette.applications.Starlette(
-        routes=[
-            starlette.routing.Route("/error", _error, methods=["GET"]),
-        ],
-    )
-
-    client = TestClient(app)
-    client.get("/error")
-
-    if expected_error:
-        assert len(events) == 1
-    else:
-        assert not events
+    assert len(items) > 0
+    for item in items:
+        assert item.payload["attributes"]["sentry.origin"] == "auto.http.starlette"
 
 
 @pytest.mark.skipif(
     STARLETTE_VERSION < (0, 21),
     reason="Requires Starlette >= 0.21, because earlier versions do not support HTTP 'HEAD' requests",
 )
-def test_transaction_http_method_default(sentry_init, capture_events):
+def test_segment_http_method_default(sentry_init, capture_items):
     """
-    By default OPTIONS and HEAD requests do not create a transaction.
+    By default OPTIONS and HEAD requests do not create a segment span.
     """
     sentry_init(
+        auto_enabling_integrations=False,
         traces_sample_rate=1.0,
         integrations=[
             StarletteIntegration(),
         ],
     )
-    events = capture_events()
+    items = capture_items("span")
 
     starlette_app = starlette_app_factory()
 
@@ -1284,19 +1577,47 @@ def test_transaction_http_method_default(sentry_init, capture_events):
     client.options("/nomessage")
     client.head("/nomessage")
 
-    assert len(events) == 1
+    sentry_sdk.flush()
 
-    (event,) = events
+    segments = [item.payload for item in items if item.payload.get("is_segment")]
+    assert len(segments) == 1
+    assert segments[0]["attributes"]["http.request.method"] == "GET"
 
-    assert event["request"]["method"] == "GET"
+
+def test_request_url(sentry_init, capture_items):
+    sentry_init(
+        traces_sample_rate=1.0,
+        integrations=[
+            StarletteIntegration(),
+        ],
+    )
+
+    starlette_app = starlette_app_factory()
+
+    client = TestClient(starlette_app)
+
+    items = capture_items("span")
+
+    client.get("/root/nomessage")
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+
+    (server_span,) = (
+        span for span in spans if span["attributes"].get("sentry.op") == "http.server"
+    )
+    assert server_span["attributes"][SPANDATA.URL_FULL] == (
+        "http://testserver/root/nomessage"
+    )
+    assert server_span["attributes"][SPANDATA.URL_PATH] == "/root/nomessage"
 
 
 @pytest.mark.skipif(
     STARLETTE_VERSION < (0, 21),
     reason="Requires Starlette >= 0.21, because earlier versions do not support HTTP 'HEAD' requests",
 )
-def test_transaction_http_method_custom(sentry_init, capture_events):
+def test_segment_http_method_custom(sentry_init, capture_items):
     sentry_init(
+        auto_enabling_integrations=False,
         traces_sample_rate=1.0,
         integrations=[
             StarletteIntegration(
@@ -1306,9 +1627,8 @@ def test_transaction_http_method_custom(sentry_init, capture_events):
                 ),  # capitalization does not matter
             ),
         ],
-        debug=True,
     )
-    events = capture_events()
+    items = capture_items("span")
 
     starlette_app = starlette_app_factory()
 
@@ -1317,12 +1637,13 @@ def test_transaction_http_method_custom(sentry_init, capture_events):
     client.options("/nomessage")
     client.head("/nomessage")
 
-    assert len(events) == 2
+    sentry_sdk.flush()
 
-    (event1, event2) = events
+    segments = [item.payload for item in items if item.payload.get("is_segment")]
+    assert len(segments) == 2
 
-    assert event1["request"]["method"] == "OPTIONS"
-    assert event2["request"]["method"] == "HEAD"
+    assert segments[0]["attributes"]["http.request.method"] == "OPTIONS"
+    assert segments[1]["attributes"]["http.request.method"] == "HEAD"
 
 
 @parametrize_test_configurable_status_codes
@@ -1361,25 +1682,21 @@ def test_configurable_status_codes(
 
 
 @pytest.mark.asyncio
-async def test_starletterequestextractor_malformed_json_error_handling(sentry_init):
-    scope = SCOPE.copy()
-    scope["headers"] = [
-        [b"content-type", b"application/json"],
-    ]
-    starlette_request = starlette.requests.Request(scope)
+async def test_malformed_json_request_body(sentry_init, capture_events):
+    sentry_init(
+        traces_sample_rate=1.0,
+        integrations=[StarletteIntegration()],
+    )
 
-    malformed_json = "{invalid json"
-    malformed_messages = [
-        {"type": "http.request", "body": malformed_json.encode("utf-8")},
-        {"type": "http.disconnect"},
-    ]
+    starlette_app = starlette_app_factory()
+    events = capture_events()
 
-    side_effect = [_mock_receive(msg) for msg in malformed_messages]
-    starlette_request._receive = mock.Mock(side_effect=side_effect)
+    client = TestClient(starlette_app)
+    client.post(
+        "/body/raw",
+        data="{invalid json".encode("utf-8"),
+        headers={"content-type": "application/json"},
+    )
 
-    extractor = StarletteRequestExtractor(starlette_request)
-
-    assert extractor.is_json()
-
-    result = await extractor.json()
-    assert result is None
+    (event,) = events
+    assert event["request"]["data"] == ""

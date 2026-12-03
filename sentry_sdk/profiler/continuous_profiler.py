@@ -5,13 +5,13 @@ import sys
 import threading
 import time
 import uuid
-import warnings
 from collections import deque
 from datetime import datetime, timezone
+from typing import TYPE_CHECKING
 
+from sentry_sdk._lru_cache import LRUCache
 from sentry_sdk.consts import VERSION
 from sentry_sdk.envelope import Envelope
-from sentry_sdk._lru_cache import LRUCache
 from sentry_sdk.profiler.utils import (
     DEFAULT_SAMPLING_FREQUENCY,
     extract_stack,
@@ -24,27 +24,19 @@ from sentry_sdk.utils import (
     set_in_app_in_frames,
 )
 
-from typing import TYPE_CHECKING
-
 if TYPE_CHECKING:
-    from typing import Any
-    from typing import Callable
-    from typing import Deque
-    from typing import Dict
-    from typing import List
-    from typing import Optional
-    from typing import Set
-    from typing import Type
-    from typing import Union
+    from typing import Any, Callable, Deque, Dict, List, Optional, Set, Type, Union
+
     from typing_extensions import TypedDict
+
     from sentry_sdk._types import ContinuousProfilerMode, SDKInfo
     from sentry_sdk.profiler.utils import (
         ExtractedSample,
         FrameId,
-        StackId,
-        ThreadId,
         ProcessedFrame,
         ProcessedStack,
+        StackId,
+        ThreadId,
     )
 
     ProcessedSample = TypedDict(
@@ -89,19 +81,12 @@ def setup_continuous_profiler(
         # them to spawn a native thread for sampling.
         # Instead we default to the GeventContinuousScheduler which is capable of
         # spawning native threads within gevent.
-        default_profiler_mode = GeventContinuousScheduler.mode
+        profiler_mode = GeventContinuousScheduler.mode
     else:
-        default_profiler_mode = ThreadContinuousScheduler.mode
+        profiler_mode = ThreadContinuousScheduler.mode
 
     if options.get("profiler_mode") is not None:
         profiler_mode = options["profiler_mode"]
-    else:
-        # TODO: deprecate this and just use the existing `profiler_mode`
-        experiments = options.get("_experiments", {})
-
-        profiler_mode = (
-            experiments.get("continuous_profiling_mode") or default_profiler_mode
-        )
 
     frequency = DEFAULT_SAMPLING_FREQUENCY
 
@@ -160,29 +145,11 @@ def start_profiler() -> None:
     _scheduler.manual_start()
 
 
-def start_profile_session() -> None:
-    warnings.warn(
-        "The `start_profile_session` function is deprecated. Please use `start_profile` instead.",
-        DeprecationWarning,
-        stacklevel=2,
-    )
-    start_profiler()
-
-
 def stop_profiler() -> None:
     if _scheduler is None:
         return
 
     _scheduler.manual_stop()
-
-
-def stop_profile_session() -> None:
-    warnings.warn(
-        "The `stop_profile_session` function is deprecated. Please use `stop_profile` instead.",
-        DeprecationWarning,
-        stacklevel=2,
-    )
-    stop_profiler()
 
 
 def teardown_continuous_profiler() -> None:
@@ -298,9 +265,6 @@ class ContinuousScheduler:
     def teardown(self) -> None:
         raise NotImplementedError
 
-    def pause(self) -> None:
-        raise NotImplementedError
-
     def reset_buffer(self) -> None:
         self.buffer = ProfileBuffer(
             self.options, self.sdk_info, PROFILE_BUFFER_SECONDS, self.capture_func
@@ -308,7 +272,7 @@ class ContinuousScheduler:
 
     @property
     def profiler_id(self) -> "Union[str, None]":
-        if self.buffer is None:
+        if not self.running or self.buffer is None:
             return None
         return self.buffer.profiler_id
 
@@ -355,7 +319,7 @@ class ContinuousScheduler:
                 # Move the new profiles into the active_profiles set.
                 #
                 # We cannot directly add the to active_profiles set
-                # in `start_profiling` because it is called from other
+                # in `auto_start` because it is called from other
                 # threads which can cause a RuntimeError when it the
                 # set sizes changes during iteration without a lock.
                 #
@@ -436,9 +400,9 @@ class ContinuousScheduler:
             # timestamp so we can use it next iteration
             last = time.perf_counter()
 
-        if self.buffer is not None:
-            self.buffer.flush()
-            self.buffer = None
+        buffer = self.buffer
+        if buffer is not None:
+            buffer.flush()
 
 
 class ThreadContinuousScheduler(ContinuousScheduler):
@@ -505,8 +469,6 @@ class ThreadContinuousScheduler(ContinuousScheduler):
         if self.thread is not None:
             self.thread.join()
             self.thread = None
-
-        self.buffer = None
 
 
 class GeventContinuousScheduler(ContinuousScheduler):
@@ -579,8 +541,6 @@ class GeventContinuousScheduler(ContinuousScheduler):
         if self.thread is not None:
             self.thread.join()
             self.thread = None
-
-        self.buffer = None
 
 
 PROFILE_BUFFER_SECONDS = 60

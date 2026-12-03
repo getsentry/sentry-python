@@ -1,27 +1,29 @@
-import contextvars
 import itertools
-import sys
 import json
-import warnings
+import sys
 from collections import OrderedDict
 from functools import wraps
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import sentry_sdk
-from sentry_sdk.ai.monitoring import set_ai_pipeline_name
 from sentry_sdk.ai.utils import (
     GEN_AI_ALLOWED_MESSAGE_ROLES,
-    get_start_span_function,
     normalize_message_roles,
     set_data_normalized,
-    truncate_and_annotate_messages,
     transform_content_part,
 )
 from sentry_sdk.consts import OP, SPANDATA
-from sentry_sdk.integrations import DidNotEnable, Integration
-from sentry_sdk.scope import should_send_default_pii
-from sentry_sdk.tracing_utils import _get_value, set_span_errored
-from sentry_sdk.utils import capture_internal_exceptions, logger
+from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
+from sentry_sdk.traces import Span, _AgentFrameworkChatGenerationContext
+from sentry_sdk.tracing_utils import (
+    _get_value,
+)
+from sentry_sdk.utils import (
+    capture_internal_exceptions,
+    event_from_exception,
+    logger,
+    parse_version,
+)
 
 if TYPE_CHECKING:
     from typing import (
@@ -36,23 +38,37 @@ if TYPE_CHECKING:
     )
     from uuid import UUID
 
-    from sentry_sdk.tracing import Span
     from sentry_sdk._types import TextPart
 
 
 try:
-    from langchain_core.agents import AgentFinish
+    from langchain_core import __version__ as LANGCHAIN_VERSION
     from langchain_core.callbacks import (
         BaseCallbackHandler,
         BaseCallbackManager,
         Callbacks,
         manager,
     )
-    from langchain_core.messages import BaseMessage
-    from langchain_core.outputs import LLMResult
+    from langchain_core.messages import AIMessage, BaseMessage
+    from langchain_core.outputs import (
+        ChatGeneration,
+        ChatGenerationChunk,
+        Generation,
+        GenerationChunk,
+        LLMResult,
+    )
 
 except ImportError:
-    raise DidNotEnable("langchain not installed")
+    raise DidNotEnable("langchain not installed or incompatible")
+
+
+class TokenUsage(NamedTuple):
+    input_tokens: "Optional[int]"
+    output_tokens: "Optional[int]"
+    total_tokens: "Optional[int]"
+    cache_read: "Optional[int]"
+    cache_creation: "Optional[int]"
+    reasoning: "Optional[int]"
 
 
 try:
@@ -62,62 +78,18 @@ except ImportError:
     try:
         # <v1
         from langchain.agents import AgentExecutor
-    except ImportError:
+    # Catch TypeError due to changes in type hint evaluation order: https://github.com/pydantic/pydantic/issues/13036
+    except (ImportError, TypeError):
         AgentExecutor = None
 
 
-# Conditional imports for embeddings providers
-try:
-    from langchain_openai import OpenAIEmbeddings  # type: ignore[import-not-found]
-except ImportError:
-    OpenAIEmbeddings = None
+def _get_ai_system(all_params: "Dict[str, Any]") -> "Optional[str]":
+    ai_type = all_params.get("_type")
 
-try:
-    from langchain_openai import AzureOpenAIEmbeddings
-except ImportError:
-    AzureOpenAIEmbeddings = None
+    if not ai_type or not isinstance(ai_type, str):
+        return None
 
-try:
-    from langchain_google_vertexai import VertexAIEmbeddings  # type: ignore[import-not-found]
-except ImportError:
-    VertexAIEmbeddings = None
-
-try:
-    from langchain_aws import BedrockEmbeddings  # type: ignore[import-not-found]
-except ImportError:
-    BedrockEmbeddings = None
-
-try:
-    from langchain_cohere import CohereEmbeddings  # type: ignore[import-not-found]
-except ImportError:
-    CohereEmbeddings = None
-
-try:
-    from langchain_mistralai import MistralAIEmbeddings  # type: ignore[import-not-found]
-except ImportError:
-    MistralAIEmbeddings = None
-
-try:
-    from langchain_huggingface import HuggingFaceEmbeddings  # type: ignore[import-not-found]
-except ImportError:
-    HuggingFaceEmbeddings = None
-
-try:
-    from langchain_ollama import OllamaEmbeddings  # type: ignore[import-not-found]
-except ImportError:
-    OllamaEmbeddings = None
-
-
-DATA_FIELDS = {
-    "frequency_penalty": SPANDATA.GEN_AI_REQUEST_FREQUENCY_PENALTY,
-    "function_call": SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS,
-    "max_tokens": SPANDATA.GEN_AI_REQUEST_MAX_TOKENS,
-    "presence_penalty": SPANDATA.GEN_AI_REQUEST_PRESENCE_PENALTY,
-    "temperature": SPANDATA.GEN_AI_REQUEST_TEMPERATURE,
-    "tool_calls": SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS,
-    "top_k": SPANDATA.GEN_AI_REQUEST_TOP_K,
-    "top_p": SPANDATA.GEN_AI_REQUEST_TOP_P,
-}
+    return ai_type
 
 
 def _transform_langchain_content_block(
@@ -151,44 +123,6 @@ def _transform_langchain_message_content(content: "Any") -> "Any":
         return transformed
 
     return content
-
-
-# Contextvar to track agent names in a stack for re-entrant agent support
-_agent_stack: "contextvars.ContextVar[Optional[List[Optional[str]]]]" = (
-    contextvars.ContextVar("langchain_agent_stack", default=None)
-)
-
-
-def _push_agent(agent_name: "Optional[str]") -> None:
-    """Push an agent name onto the stack."""
-    stack = _agent_stack.get()
-    if stack is None:
-        stack = []
-    else:
-        # Copy the list to maintain contextvar isolation across async contexts
-        stack = stack.copy()
-    stack.append(agent_name)
-    _agent_stack.set(stack)
-
-
-def _pop_agent() -> "Optional[str]":
-    """Pop an agent name from the stack and return it."""
-    stack = _agent_stack.get()
-    if stack:
-        # Copy the list to maintain contextvar isolation across async contexts
-        stack = stack.copy()
-        agent_name = stack.pop()
-        _agent_stack.set(stack)
-        return agent_name
-    return None
-
-
-def _get_current_agent() -> "Optional[str]":
-    """Get the current agent name (top of stack) without removing it."""
-    stack = _agent_stack.get()
-    if stack:
-        return stack[-1]
-    return None
 
 
 def _get_system_instructions(messages: "List[List[BaseMessage]]") -> "List[str]":
@@ -229,78 +163,54 @@ class LangchainIntegration(Integration):
     identifier = "langchain"
     origin = f"auto.ai.{identifier}"
 
-    def __init__(
-        self: "LangchainIntegration",
-        include_prompts: bool = True,
-        max_spans: "Optional[int]" = None,
-    ) -> None:
-        self.include_prompts = include_prompts
-        self.max_spans = max_spans
-
-        if max_spans is not None:
-            warnings.warn(
-                "The `max_spans` parameter of `LangchainIntegration` is "
-                "deprecated and will be removed in version 3.0 of sentry-sdk.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
+    _ignored_exceptions: "set[type[Exception]]" = set()
 
     @staticmethod
     def setup_once() -> None:
+        version = parse_version(LANGCHAIN_VERSION)
+        _check_minimum_version(LangchainIntegration, version)
+
         manager._configure = _wrap_configure(manager._configure)
 
         if AgentExecutor is not None:
             AgentExecutor.invoke = _wrap_agent_executor_invoke(AgentExecutor.invoke)
             AgentExecutor.stream = _wrap_agent_executor_stream(AgentExecutor.stream)
 
-        # Patch embeddings providers
-        _patch_embeddings_provider(OpenAIEmbeddings)
-        _patch_embeddings_provider(AzureOpenAIEmbeddings)
-        _patch_embeddings_provider(VertexAIEmbeddings)
-        _patch_embeddings_provider(BedrockEmbeddings)
-        _patch_embeddings_provider(CohereEmbeddings)
-        _patch_embeddings_provider(MistralAIEmbeddings)
-        _patch_embeddings_provider(HuggingFaceEmbeddings)
-        _patch_embeddings_provider(OllamaEmbeddings)
+
+def _capture_exception(exc: "Any", scope: "Optional[Any]" = None) -> None:
+    event, hint = event_from_exception(
+        exc,
+        mechanism={"type": "langchain", "handled": False},
+    )
+    sentry_sdk.capture_event(event, hint=hint, scope=scope)
 
 
-class WatchedSpan:
-    span: "Span" = None  # type: ignore[assignment]
-    children: "List[WatchedSpan]" = []
-    is_pipeline: bool = False
-
-    def __init__(self, span: "Span") -> None:
-        self.span = span
-
-
-class SentryLangchainCallback(BaseCallbackHandler):  # type: ignore[misc]
+class SentryLangchainCallback(BaseCallbackHandler):
     """Callback handler that creates Sentry spans."""
 
-    def __init__(
-        self, max_span_map_size: "Optional[int]", include_prompts: bool
-    ) -> None:
-        self.span_map: "OrderedDict[UUID, WatchedSpan]" = OrderedDict()
-        self.max_span_map_size = max_span_map_size
-        self.include_prompts = include_prompts
-
-    def gc_span_map(self) -> None:
-        if self.max_span_map_size is not None:
-            while len(self.span_map) > self.max_span_map_size:
-                run_id, watched_span = self.span_map.popitem(last=False)
-                self._exit_span(watched_span, run_id)
+    def __init__(self) -> None:
+        self.span_map: "OrderedDict[UUID, Union[Span, _AgentFrameworkChatGenerationContext]]" = OrderedDict()
 
     def _handle_error(self, run_id: "UUID", error: "Any") -> None:
+        is_ignored = isinstance(error, tuple(LangchainIntegration._ignored_exceptions))
+
         with capture_internal_exceptions():
             if not run_id or run_id not in self.span_map:
                 return
 
-            span_data = self.span_map[run_id]
-            span = span_data.span
-            set_span_errored(span)
+            context = self.span_map[run_id]
 
-            sentry_sdk.capture_exception(error, span.scope)
+            if is_ignored:
+                context.__exit__(None, None, None)
+            else:
+                _capture_exception(
+                    error,
+                    context.span._scope
+                    if isinstance(context, _AgentFrameworkChatGenerationContext)
+                    else context._scope,
+                )
+                context.__exit__(type(error), error, error.__traceback__)
 
-            span.__exit__(None, None, None)
             del self.span_map[run_id]
 
     def _normalize_langchain_message(self, message: "BaseMessage") -> "Any":
@@ -314,30 +224,82 @@ class SentryLangchainCallback(BaseCallbackHandler):  # type: ignore[misc]
         self: "SentryLangchainCallback",
         run_id: "UUID",
         parent_id: "Optional[Any]",
-        **kwargs: "Any",
-    ) -> "WatchedSpan":
-        watched_span: "Optional[WatchedSpan]" = None
+        op: str,
+        name: str,
+        origin: str,
+    ) -> "Span":
+        span = None
         if parent_id:
-            parent_span: "Optional[WatchedSpan]" = self.span_map.get(parent_id)
-            if parent_span:
-                watched_span = WatchedSpan(parent_span.span.start_child(**kwargs))
-                parent_span.children.append(watched_span)
+            parent: "Optional[Union[Span, _AgentFrameworkChatGenerationContext]]" = (
+                self.span_map.get(parent_id)
+            )
+            if parent:
+                span = sentry_sdk.start_span(
+                    parent_span=parent.span
+                    if isinstance(parent, _AgentFrameworkChatGenerationContext)
+                    else parent,
+                    name=name,
+                    attributes={
+                        "sentry.op": op,
+                        "sentry.origin": origin,
+                    },
+                )
 
-        if watched_span is None:
-            watched_span = WatchedSpan(sentry_sdk.start_span(**kwargs))
+        if span is None:
+            span = sentry_sdk.start_span(
+                name=name,
+                attributes={
+                    "sentry.op": op,
+                    "sentry.origin": origin,
+                },
+            )
 
-        watched_span.span.__enter__()
-        self.span_map[run_id] = watched_span
-        self.gc_span_map()
-        return watched_span
+        self.span_map[run_id] = span
+        return span
+
+    def _create_generation_span(
+        self: "SentryLangchainCallback",
+        run_id: "UUID",
+        parent_id: "Optional[Any]",
+        op: str,
+        name: str,
+        origin: str,
+    ) -> "_AgentFrameworkChatGenerationContext":
+        context = None
+        if parent_id:
+            parent: "Optional[Union[Span, _AgentFrameworkChatGenerationContext]]" = (
+                self.span_map.get(parent_id)
+            )
+            if parent:
+                context = _AgentFrameworkChatGenerationContext(
+                    parent_span=parent.span
+                    if isinstance(parent, _AgentFrameworkChatGenerationContext)
+                    else parent,
+                    name=name,
+                    attributes={
+                        "sentry.op": op,
+                        "sentry.origin": origin,
+                    },
+                )
+
+        if context is None:
+            context = _AgentFrameworkChatGenerationContext(
+                name=name,
+                attributes={
+                    "sentry.op": op,
+                    "sentry.origin": origin,
+                },
+            )
+
+        self.span_map[run_id] = context
+        return context
 
     def _exit_span(
-        self: "SentryLangchainCallback", span_data: "WatchedSpan", run_id: "UUID"
+        self: "SentryLangchainCallback",
+        span: "Span",
+        run_id: "UUID",
     ) -> None:
-        if span_data.is_pipeline:
-            set_ai_pipeline_name(None)
-
-        span_data.span.__exit__(None, None, None)
+        span.__exit__(None, None, None)
         del self.span_map[run_id]
 
     def on_llm_start(
@@ -351,7 +313,6 @@ class SentryLangchainCallback(BaseCallbackHandler):  # type: ignore[misc]
         metadata: "Optional[Dict[str, Any]]" = None,
         **kwargs: "Any",
     ) -> "Any":
-        """Run when LLM starts running."""
         with capture_internal_exceptions():
             if not run_id:
                 return
@@ -366,52 +327,110 @@ class SentryLangchainCallback(BaseCallbackHandler):  # type: ignore[misc]
                 or ""
             )
 
-            watched_span = self._create_span(
+            span = self._create_span(
                 run_id,
                 parent_run_id,
-                op=OP.GEN_AI_PIPELINE,
-                name=kwargs.get("name") or "Langchain LLM call",
+                op=OP.GEN_AI_TEXT_COMPLETION,
+                name=f"text_completion {model}".strip(),
                 origin=LangchainIntegration.origin,
             )
-            span = watched_span.span
+
+            span.set_attribute(SPANDATA.GEN_AI_OPERATION_NAME, "text_completion")
+
+            run_name = kwargs.get("name")
+            if run_name:
+                span.set_attribute(SPANDATA.GEN_AI_FUNCTION_ID, run_name)
 
             if model:
-                span.set_data(
+                span.set_attribute(
                     SPANDATA.GEN_AI_REQUEST_MODEL,
                     model,
                 )
 
-            ai_type = all_params.get("_type", "")
-            if "anthropic" in ai_type:
-                span.set_data(SPANDATA.GEN_AI_SYSTEM, "anthropic")
-            elif "openai" in ai_type:
-                span.set_data(SPANDATA.GEN_AI_SYSTEM, "openai")
+            ai_system = _get_ai_system(all_params)
+            if ai_system:
+                span.set_attribute(SPANDATA.GEN_AI_PROVIDER_NAME, ai_system)
 
-            for key, attribute in DATA_FIELDS.items():
-                if key in all_params and all_params[key] is not None:
-                    set_data_normalized(span, attribute, all_params[key], unpack=False)
+            client = sentry_sdk.get_client()
+
+            frequency_penalty = all_params.get("frequency_penalty")
+            if frequency_penalty is not None:
+                set_data_normalized(
+                    span,
+                    SPANDATA.GEN_AI_REQUEST_FREQUENCY_PENALTY,
+                    frequency_penalty,
+                    unpack=False,
+                )
+
+            max_tokens = all_params.get("max_tokens")
+            if max_tokens is not None:
+                set_data_normalized(
+                    span, SPANDATA.GEN_AI_REQUEST_MAX_TOKENS, max_tokens, unpack=False
+                )
+
+            presence_penalty = all_params.get("presence_penalty")
+            if presence_penalty is not None:
+                set_data_normalized(
+                    span,
+                    SPANDATA.GEN_AI_REQUEST_PRESENCE_PENALTY,
+                    presence_penalty,
+                    unpack=False,
+                )
+
+            temperature = all_params.get("temperature")
+            if temperature is not None:
+                set_data_normalized(
+                    span, SPANDATA.GEN_AI_REQUEST_TEMPERATURE, temperature, unpack=False
+                )
+
+            top_k = all_params.get("top_k")
+            if top_k is not None:
+                set_data_normalized(
+                    span, SPANDATA.GEN_AI_REQUEST_TOP_K, top_k, unpack=False
+                )
+
+            top_p = all_params.get("top_p")
+            if top_p is not None:
+                set_data_normalized(
+                    span, SPANDATA.GEN_AI_REQUEST_TOP_P, top_p, unpack=False
+                )
 
             _set_tools_on_span(span, all_params.get("tools"))
 
-            if should_send_default_pii() and self.include_prompts:
-                normalized_messages = [
-                    {
-                        "role": GEN_AI_ALLOWED_MESSAGE_ROLES.USER,
-                        "content": {"type": "text", "text": prompt},
-                    }
-                    for prompt in prompts
-                ]
-                scope = sentry_sdk.get_current_scope()
-                messages_data = truncate_and_annotate_messages(
-                    normalized_messages, span, scope
+            if not client.options["data_collection"]["gen_ai"]["inputs"]:
+                return
+
+            function_call = all_params.get("function_call")
+            if function_call is not None:
+                set_data_normalized(
+                    span,
+                    SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS,
+                    function_call,
+                    unpack=False,
                 )
-                if messages_data is not None:
-                    set_data_normalized(
-                        span,
-                        SPANDATA.GEN_AI_REQUEST_MESSAGES,
-                        messages_data,
-                        unpack=False,
-                    )
+
+            tool_calls = all_params.get("tool_calls")
+            if tool_calls is not None:
+                set_data_normalized(
+                    span,
+                    SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS,
+                    tool_calls,
+                    unpack=False,
+                )
+
+            normalized_messages = [
+                {
+                    "role": GEN_AI_ALLOWED_MESSAGE_ROLES.USER,
+                    "content": {"type": "text", "text": prompt},
+                }
+                for prompt in prompts
+            ]
+            set_data_normalized(
+                span,
+                SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                normalized_messages,
+                unpack=False,
+            )
 
     def on_chat_model_start(
         self: "SentryLangchainCallback",
@@ -436,64 +455,126 @@ class SentryLangchainCallback(BaseCallbackHandler):  # type: ignore[misc]
                 or ""
             )
 
-            watched_span = self._create_span(
+            context = self._create_generation_span(
                 run_id,
                 kwargs.get("parent_run_id"),
                 op=OP.GEN_AI_CHAT,
                 name=f"chat {model}".strip(),
                 origin=LangchainIntegration.origin,
             )
-            span = watched_span.span
+            span = context.span
 
-            span.set_data(SPANDATA.GEN_AI_OPERATION_NAME, "chat")
+            span.set_attribute(SPANDATA.GEN_AI_OPERATION_NAME, "chat")
             if model:
-                span.set_data(SPANDATA.GEN_AI_REQUEST_MODEL, model)
+                span.set_attribute(SPANDATA.GEN_AI_REQUEST_MODEL, model)
 
-            ai_type = all_params.get("_type", "")
-            if "anthropic" in ai_type:
-                span.set_data(SPANDATA.GEN_AI_SYSTEM, "anthropic")
-            elif "openai" in ai_type:
-                span.set_data(SPANDATA.GEN_AI_SYSTEM, "openai")
+            ai_system = _get_ai_system(all_params)
+            if ai_system:
+                span.set_attribute(SPANDATA.GEN_AI_PROVIDER_NAME, ai_system)
 
-            agent_name = _get_current_agent()
-            if agent_name:
-                span.set_data(SPANDATA.GEN_AI_AGENT_NAME, agent_name)
+            agent_metadata = kwargs.get("metadata")
+            if isinstance(agent_metadata, dict) and "lc_agent_name" in agent_metadata:
+                span.set_attribute(
+                    SPANDATA.GEN_AI_AGENT_NAME, agent_metadata["lc_agent_name"]
+                )
 
-            for key, attribute in DATA_FIELDS.items():
-                if key in all_params and all_params[key] is not None:
-                    set_data_normalized(span, attribute, all_params[key], unpack=False)
+            run_name = kwargs.get("name")
+            if run_name:
+                span.set_attribute(
+                    SPANDATA.GEN_AI_FUNCTION_ID,
+                    run_name,
+                )
+
+            client = sentry_sdk.get_client()
+
+            frequency_penalty = all_params.get("frequency_penalty")
+            if frequency_penalty is not None:
+                set_data_normalized(
+                    span,
+                    SPANDATA.GEN_AI_REQUEST_FREQUENCY_PENALTY,
+                    frequency_penalty,
+                    unpack=False,
+                )
+
+            max_tokens = all_params.get("max_tokens")
+            if max_tokens is not None:
+                set_data_normalized(
+                    span, SPANDATA.GEN_AI_REQUEST_MAX_TOKENS, max_tokens, unpack=False
+                )
+
+            presence_penalty = all_params.get("presence_penalty")
+            if presence_penalty is not None:
+                set_data_normalized(
+                    span,
+                    SPANDATA.GEN_AI_REQUEST_PRESENCE_PENALTY,
+                    presence_penalty,
+                    unpack=False,
+                )
+
+            temperature = all_params.get("temperature")
+            if temperature is not None:
+                set_data_normalized(
+                    span, SPANDATA.GEN_AI_REQUEST_TEMPERATURE, temperature, unpack=False
+                )
+
+            top_k = all_params.get("top_k")
+            if top_k is not None:
+                set_data_normalized(
+                    span, SPANDATA.GEN_AI_REQUEST_TOP_K, top_k, unpack=False
+                )
+
+            top_p = all_params.get("top_p")
+            if top_p is not None:
+                set_data_normalized(
+                    span, SPANDATA.GEN_AI_REQUEST_TOP_P, top_p, unpack=False
+                )
 
             _set_tools_on_span(span, all_params.get("tools"))
 
-            if should_send_default_pii() and self.include_prompts:
-                system_instructions = _get_system_instructions(messages)
-                if len(system_instructions) > 0:
-                    span.set_data(
-                        SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS,
-                        json.dumps(_transform_system_instructions(system_instructions)),
-                    )
+            if not client.options["data_collection"]["gen_ai"]["inputs"]:
+                return
 
-                normalized_messages = []
-                for list_ in messages:
-                    for message in list_:
-                        if message.type == "system":
-                            continue
-
-                        normalized_messages.append(
-                            self._normalize_langchain_message(message)
-                        )
-                normalized_messages = normalize_message_roles(normalized_messages)
-                scope = sentry_sdk.get_current_scope()
-                messages_data = truncate_and_annotate_messages(
-                    normalized_messages, span, scope
+            function_call = all_params.get("function_call")
+            if function_call is not None:
+                set_data_normalized(
+                    span,
+                    SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS,
+                    function_call,
+                    unpack=False,
                 )
-                if messages_data is not None:
-                    set_data_normalized(
-                        span,
-                        SPANDATA.GEN_AI_REQUEST_MESSAGES,
-                        messages_data,
-                        unpack=False,
+
+            tool_calls = all_params.get("tool_calls")
+            if tool_calls is not None:
+                set_data_normalized(
+                    span,
+                    SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS,
+                    tool_calls,
+                    unpack=False,
+                )
+
+            system_instructions = _get_system_instructions(messages)
+            if len(system_instructions) > 0:
+                span.set_attribute(
+                    SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS,
+                    json.dumps(_transform_system_instructions(system_instructions)),
+                )
+
+            normalized_messages = []
+            for list_ in messages:
+                for message in list_:
+                    if message.type == "system":
+                        continue
+
+                    normalized_messages.append(
+                        self._normalize_langchain_message(message)
                     )
+            normalized_messages = normalize_message_roles(normalized_messages)
+            set_data_normalized(
+                span,
+                SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                normalized_messages,
+                unpack=False,
+            )
 
     def on_chat_model_end(
         self: "SentryLangchainCallback",
@@ -507,10 +588,14 @@ class SentryLangchainCallback(BaseCallbackHandler):  # type: ignore[misc]
             if not run_id or run_id not in self.span_map:
                 return
 
-            span_data = self.span_map[run_id]
-            span = span_data.span
+            context = self.span_map[run_id]
+            span = (
+                context.span
+                if isinstance(context, _AgentFrameworkChatGenerationContext)
+                else context
+            )
 
-            if should_send_default_pii() and self.include_prompts:
+            if sentry_sdk.get_client().options["data_collection"]["gen_ai"]["outputs"]:
                 set_data_normalized(
                     span,
                     SPANDATA.GEN_AI_RESPONSE_TEXT,
@@ -518,7 +603,7 @@ class SentryLangchainCallback(BaseCallbackHandler):  # type: ignore[misc]
                 )
 
             _record_token_usage(span, response)
-            self._exit_span(span_data, run_id)
+            self._exit_span(span, run_id)
 
     def on_llm_end(
         self: "SentryLangchainCallback",
@@ -532,47 +617,44 @@ class SentryLangchainCallback(BaseCallbackHandler):  # type: ignore[misc]
             if not run_id or run_id not in self.span_map:
                 return
 
-            span_data = self.span_map[run_id]
-            span = span_data.span
+            context = self.span_map[run_id]
+            span = (
+                context.span
+                if isinstance(context, _AgentFrameworkChatGenerationContext)
+                else context
+            )
+
+            client = sentry_sdk.get_client()
 
             try:
                 generation = response.generations[0][0]
             except IndexError:
                 generation = None
 
-            if generation is not None:
-                try:
-                    response_model = generation.message.response_metadata.get(
-                        "model_name"
+            if generation is not None and generation.generation_info is not None:
+                finish_reason = generation.generation_info.get("finish_reason")
+                if finish_reason is not None:
+                    span.set_attribute(
+                        SPANDATA.GEN_AI_RESPONSE_FINISH_REASONS,
+                        [finish_reason],
                     )
-                    if response_model is not None:
-                        span.set_data(SPANDATA.GEN_AI_RESPONSE_MODEL, response_model)
-                except AttributeError:
-                    pass
 
-                try:
-                    finish_reason = generation.generation_info.get("finish_reason")
-                    if finish_reason is not None:
-                        span.set_data(
-                            SPANDATA.GEN_AI_RESPONSE_FINISH_REASONS, finish_reason
+            if isinstance(generation, ChatGeneration):
+                response_model = generation.message.response_metadata.get("model_name")
+                if response_model is not None:
+                    span.set_attribute(SPANDATA.GEN_AI_RESPONSE_MODEL, response_model)
+
+                if client.options["data_collection"]["gen_ai"]["outputs"]:
+                    tool_calls = getattr(generation.message, "tool_calls", None)
+                    if tool_calls is not None and tool_calls != []:
+                        set_data_normalized(
+                            span,
+                            SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS,
+                            tool_calls,
+                            unpack=False,
                         )
-                except AttributeError:
-                    pass
 
-                try:
-                    if should_send_default_pii() and self.include_prompts:
-                        tool_calls = getattr(generation.message, "tool_calls", None)
-                        if tool_calls is not None and tool_calls != []:
-                            set_data_normalized(
-                                span,
-                                SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS,
-                                tool_calls,
-                                unpack=False,
-                            )
-                except AttributeError:
-                    pass
-
-            if should_send_default_pii() and self.include_prompts:
+            if client.options["data_collection"]["gen_ai"]["outputs"]:
                 set_data_normalized(
                     span,
                     SPANDATA.GEN_AI_RESPONSE_TEXT,
@@ -580,11 +662,11 @@ class SentryLangchainCallback(BaseCallbackHandler):  # type: ignore[misc]
                 )
 
             _record_token_usage(span, response)
-            self._exit_span(span_data, run_id)
+            self._exit_span(span, run_id)
 
     def on_llm_error(
         self: "SentryLangchainCallback",
-        error: "Union[Exception, KeyboardInterrupt]",
+        error: "BaseException",
         *,
         run_id: "UUID",
         **kwargs: "Any",
@@ -602,27 +684,6 @@ class SentryLangchainCallback(BaseCallbackHandler):  # type: ignore[misc]
         """Run when Chat Model errors."""
         self._handle_error(run_id, error)
 
-    def on_agent_finish(
-        self: "SentryLangchainCallback",
-        finish: "AgentFinish",
-        *,
-        run_id: "UUID",
-        **kwargs: "Any",
-    ) -> "Any":
-        with capture_internal_exceptions():
-            if not run_id or run_id not in self.span_map:
-                return
-
-            span_data = self.span_map[run_id]
-            span = span_data.span
-
-            if should_send_default_pii() and self.include_prompts:
-                set_data_normalized(
-                    span, SPANDATA.GEN_AI_RESPONSE_TEXT, finish.return_values.items()
-                )
-
-            self._exit_span(span_data, run_id)
-
     def on_tool_start(
         self: "SentryLangchainCallback",
         serialized: "Dict[str, Any]",
@@ -638,32 +699,44 @@ class SentryLangchainCallback(BaseCallbackHandler):  # type: ignore[misc]
 
             tool_name = serialized.get("name") or kwargs.get("name") or ""
 
-            watched_span = self._create_span(
+            span = self._create_span(
                 run_id,
                 kwargs.get("parent_run_id"),
                 op=OP.GEN_AI_EXECUTE_TOOL,
                 name=f"execute_tool {tool_name}".strip(),
                 origin=LangchainIntegration.origin,
             )
-            span = watched_span.span
 
-            span.set_data(SPANDATA.GEN_AI_OPERATION_NAME, "execute_tool")
-            span.set_data(SPANDATA.GEN_AI_TOOL_NAME, tool_name)
+            span.set_attribute(SPANDATA.GEN_AI_OPERATION_NAME, "execute_tool")
+            span.set_attribute(SPANDATA.GEN_AI_TOOL_NAME, tool_name)
 
             tool_description = serialized.get("description")
             if tool_description is not None:
-                span.set_data(SPANDATA.GEN_AI_TOOL_DESCRIPTION, tool_description)
+                span.set_attribute(SPANDATA.GEN_AI_TOOL_DESCRIPTION, tool_description)
 
-            agent_name = _get_current_agent()
-            if agent_name:
-                span.set_data(SPANDATA.GEN_AI_AGENT_NAME, agent_name)
-
-            if should_send_default_pii() and self.include_prompts:
-                set_data_normalized(
-                    span,
-                    SPANDATA.GEN_AI_TOOL_INPUT,
-                    kwargs.get("inputs", [input_str]),
+            agent_metadata = kwargs.get("metadata")
+            if isinstance(agent_metadata, dict) and "lc_agent_name" in agent_metadata:
+                span.set_attribute(
+                    SPANDATA.GEN_AI_AGENT_NAME, agent_metadata["lc_agent_name"]
                 )
+
+            run_name = kwargs.get("name")
+            if run_name:
+                span.set_attribute(
+                    SPANDATA.GEN_AI_FUNCTION_ID,
+                    run_name,
+                )
+
+            client = sentry_sdk.get_client()
+
+            if not client.options["data_collection"]["gen_ai"]["inputs"]:
+                return
+
+            set_data_normalized(
+                span,
+                SPANDATA.GEN_AI_TOOL_CALL_ARGUMENTS,
+                kwargs.get("inputs", [input_str]),
+            )
 
     def on_tool_end(
         self: "SentryLangchainCallback", output: str, *, run_id: "UUID", **kwargs: "Any"
@@ -673,18 +746,22 @@ class SentryLangchainCallback(BaseCallbackHandler):  # type: ignore[misc]
             if not run_id or run_id not in self.span_map:
                 return
 
-            span_data = self.span_map[run_id]
-            span = span_data.span
+            context = self.span_map[run_id]
+            span = (
+                context.span
+                if isinstance(context, _AgentFrameworkChatGenerationContext)
+                else context
+            )
 
-            if should_send_default_pii() and self.include_prompts:
-                set_data_normalized(span, SPANDATA.GEN_AI_TOOL_OUTPUT, output)
+            if sentry_sdk.get_client().options["data_collection"]["gen_ai"]["outputs"]:
+                set_data_normalized(span, SPANDATA.GEN_AI_TOOL_CALL_RESULT, output)
 
-            self._exit_span(span_data, run_id)
+            self._exit_span(span, run_id)
 
     def on_tool_error(
         self,
-        error: "SentryLangchainCallback",
-        *args: "Union[Exception, KeyboardInterrupt]",
+        error: "BaseException",
+        *,
         run_id: "UUID",
         **kwargs: "Any",
     ) -> "Any":
@@ -710,28 +787,66 @@ def _extract_tokens(
 
 
 def _extract_tokens_from_generations(
-    generations: "Any",
-) -> "tuple[Optional[int], Optional[int], Optional[int]]":
+    generations: "list[list[Generation | ChatGeneration | GenerationChunk | ChatGenerationChunk]]",
+) -> "TokenUsage":
     """Extract token usage from response.generations structure."""
-    if not generations:
-        return None, None, None
-
     total_input = 0
     total_output = 0
     total_total = 0
+    total_cache_read = None
+    total_cache_creation = None
+    reasoning = None
 
     for gen_list in generations:
-        for gen in gen_list:
-            token_usage = _get_token_usage(gen)
-            input_tokens, output_tokens, total_tokens = _extract_tokens(token_usage)
-            total_input += input_tokens if input_tokens is not None else 0
-            total_output += output_tokens if output_tokens is not None else 0
-            total_total += total_tokens if total_tokens is not None else 0
+        if not gen_list:
+            continue
 
-    return (
+        token_usage = _get_token_usage(gen_list[0])
+        input_tokens, output_tokens, total_tokens = _extract_tokens(token_usage)
+        total_input += input_tokens if isinstance(input_tokens, int) else 0
+        total_output += output_tokens if isinstance(output_tokens, int) else 0
+        total_total += total_tokens if isinstance(total_tokens, int) else 0
+
+        if not isinstance(gen_list[0], ChatGeneration):
+            continue
+
+        message = gen_list[0].message
+
+        # The property was added in https://github.com/langchain-ai/langchain/commit/fbfed65fb1ccff3eb8477c4f114450537a0510b2
+        if not isinstance(message, AIMessage) or not hasattr(message, "usage_metadata"):
+            continue
+
+        usage_metadata = message.usage_metadata
+
+        if not isinstance(usage_metadata, dict):
+            continue
+
+        input_token_details = usage_metadata.get("input_token_details")
+        if isinstance(input_token_details, dict):
+            if isinstance(input_token_details.get("cache_read"), int):
+                total_cache_read = (total_cache_read or 0) + input_token_details[
+                    "cache_read"
+                ]
+
+            if isinstance(input_token_details.get("cache_creation"), int):
+                total_cache_creation = (
+                    total_cache_creation or 0
+                ) + input_token_details["cache_creation"]
+
+        output_token_details = usage_metadata.get("output_token_details")
+        if not isinstance(output_token_details, dict):
+            continue
+
+        if isinstance(output_token_details.get("reasoning"), int):
+            reasoning = (reasoning or 0) + output_token_details["reasoning"]
+
+    return TokenUsage(
         total_input if total_input > 0 else None,
         total_output if total_output > 0 else None,
         total_total if total_total > 0 else None,
+        total_cache_read,
+        total_cache_creation,
+        reasoning,
     )
 
 
@@ -763,23 +878,56 @@ def _get_token_usage(obj: "Any") -> "Optional[Dict[str, Any]]":
     return None
 
 
-def _record_token_usage(span: "Span", response: "Any") -> None:
+def _record_token_usage(span: "Span", response: "LLMResult") -> None:
+    input_tokens = None
+    output_tokens = None
+    total_tokens = None
+    cache_read_tokens = None
+    cache_creation_tokens = None
+    reasoning = None
+
+    # Legacy that reads provider-specific token information.
     token_usage = _get_token_usage(response)
     if token_usage:
         input_tokens, output_tokens, total_tokens = _extract_tokens(token_usage)
-    else:
-        input_tokens, output_tokens, total_tokens = _extract_tokens_from_generations(
-            response.generations
-        )
+
+    # Prefer provider-agnostic UsageMetadata if available.
+    if response.generations is not None:
+        token_usage = _extract_tokens_from_generations(response.generations)
+        if token_usage.input_tokens is not None:
+            input_tokens = token_usage.input_tokens
+        if token_usage.output_tokens is not None:
+            output_tokens = token_usage.output_tokens
+        if token_usage.total_tokens is not None:
+            total_tokens = token_usage.total_tokens
+        if token_usage.cache_read is not None:
+            cache_read_tokens = token_usage.cache_read
+        if token_usage.cache_creation is not None:
+            cache_creation_tokens = token_usage.cache_creation
+        if token_usage.reasoning is not None:
+            reasoning = token_usage.reasoning
 
     if input_tokens is not None:
-        span.set_data(SPANDATA.GEN_AI_USAGE_INPUT_TOKENS, input_tokens)
+        span.set_attribute(SPANDATA.GEN_AI_USAGE_INPUT_TOKENS, input_tokens)
 
     if output_tokens is not None:
-        span.set_data(SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS, output_tokens)
+        span.set_attribute(SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS, output_tokens)
 
     if total_tokens is not None:
-        span.set_data(SPANDATA.GEN_AI_USAGE_TOTAL_TOKENS, total_tokens)
+        span.set_attribute(SPANDATA.GEN_AI_USAGE_TOTAL_TOKENS, total_tokens)
+
+    if cache_read_tokens is not None:
+        span.set_attribute(
+            SPANDATA.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS, cache_read_tokens
+        )
+
+    if cache_creation_tokens is not None:
+        span.set_attribute(
+            SPANDATA.GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS, cache_creation_tokens
+        )
+
+    if reasoning is not None:
+        span.set_attribute(SPANDATA.GEN_AI_USAGE_REASONING_OUTPUT_TOKENS, reasoning)
 
 
 def _get_request_data(
@@ -799,8 +947,8 @@ def _get_request_data(
     )
     tools = tools if tools and len(tools) > 0 else None
 
+    agent_name = None
     try:
-        agent_name = None
         if len(args) > 1:
             agent_name = args[1].get("run_name")
         if agent_name is None:
@@ -878,15 +1026,21 @@ def _simplify_langchain_tools(tools: "Any") -> "Optional[List[Any]]":
 
 def _set_tools_on_span(span: "Span", tools: "Any") -> None:
     """Set available tools data on a span if tools are provided."""
-    if tools is not None:
-        simplified_tools = _simplify_langchain_tools(tools)
-        if simplified_tools:
-            set_data_normalized(
-                span,
-                SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS,
-                simplified_tools,
-                unpack=False,
-            )
+    if tools is None:
+        return
+
+    client = sentry_sdk.get_client()
+    if not client.options["data_collection"]["gen_ai"]["inputs"]:
+        return
+
+    simplified_tools = _simplify_langchain_tools(tools)
+    if simplified_tools:
+        set_data_normalized(
+            span,
+            SPANDATA.GEN_AI_TOOL_DEFINITIONS,
+            simplified_tools,
+            unpack=False,
+        )
 
 
 def _wrap_configure(f: "Callable[..., Any]") -> "Callable[..., Any]":
@@ -943,10 +1097,7 @@ def _wrap_configure(f: "Callable[..., Any]") -> "Callable[..., Any]":
             isinstance(cb, SentryLangchainCallback)
             for cb in itertools.chain(callbacks_list, inheritable_callbacks_list)
         ):
-            sentry_handler = SentryLangchainCallback(
-                integration.max_spans,
-                integration.include_prompts,
-            )
+            sentry_handler = SentryLangchainCallback()
             if isinstance(local_callbacks, BaseCallbackManager):
                 local_callbacks = local_callbacks.copy()
                 local_callbacks.handlers = [
@@ -972,62 +1123,48 @@ def _wrap_configure(f: "Callable[..., Any]") -> "Callable[..., Any]":
 def _wrap_agent_executor_invoke(f: "Callable[..., Any]") -> "Callable[..., Any]":
     @wraps(f)
     def new_invoke(self: "Any", *args: "Any", **kwargs: "Any") -> "Any":
-        integration = sentry_sdk.get_client().get_integration(LangchainIntegration)
+        client = sentry_sdk.get_client()
+        integration = client.get_integration(LangchainIntegration)
         if integration is None:
             return f(self, *args, **kwargs)
 
-        agent_name, tools = _get_request_data(self, args, kwargs)
-        start_span_function = get_start_span_function()
+        run_name, tools = _get_request_data(self, args, kwargs)
 
-        with start_span_function(
-            op=OP.GEN_AI_INVOKE_AGENT,
-            name=f"invoke_agent {agent_name}" if agent_name else "invoke_agent",
-            origin=LangchainIntegration.origin,
+        with sentry_sdk.start_span(
+            name=f"invoke_agent {run_name}" if run_name else "invoke_agent",
+            attributes={
+                "sentry.op": OP.GEN_AI_INVOKE_AGENT,
+                "sentry.origin": LangchainIntegration.origin,
+                SPANDATA.GEN_AI_OPERATION_NAME: "invoke_agent",
+            },
         ) as span:
-            _push_agent(agent_name)
-            try:
-                if agent_name:
-                    span.set_data(SPANDATA.GEN_AI_AGENT_NAME, agent_name)
+            if run_name:
+                span.set_attribute(SPANDATA.GEN_AI_FUNCTION_ID, run_name)
 
-                span.set_data(SPANDATA.GEN_AI_OPERATION_NAME, "invoke_agent")
-                span.set_data(SPANDATA.GEN_AI_RESPONSE_STREAMING, False)
+            # Run the agent
+            result = f(self, *args, **kwargs)
 
-                _set_tools_on_span(span, tools)
+            input = result.get("input")
+            if (
+                input is not None
+                and client.options["data_collection"]["gen_ai"]["inputs"]
+            ):
+                normalized_messages = normalize_message_roles([input])
+                set_data_normalized(
+                    span,
+                    SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                    normalized_messages,
+                    unpack=False,
+                )
 
-                # Run the agent
-                result = f(self, *args, **kwargs)
+            output = result.get("output")
+            if (
+                output is not None
+                and client.options["data_collection"]["gen_ai"]["outputs"]
+            ):
+                set_data_normalized(span, SPANDATA.GEN_AI_RESPONSE_TEXT, output)
 
-                input = result.get("input")
-                if (
-                    input is not None
-                    and should_send_default_pii()
-                    and integration.include_prompts
-                ):
-                    normalized_messages = normalize_message_roles([input])
-                    scope = sentry_sdk.get_current_scope()
-                    messages_data = truncate_and_annotate_messages(
-                        normalized_messages, span, scope
-                    )
-                    if messages_data is not None:
-                        set_data_normalized(
-                            span,
-                            SPANDATA.GEN_AI_REQUEST_MESSAGES,
-                            messages_data,
-                            unpack=False,
-                        )
-
-                output = result.get("output")
-                if (
-                    output is not None
-                    and should_send_default_pii()
-                    and integration.include_prompts
-                ):
-                    set_data_normalized(span, SPANDATA.GEN_AI_RESPONSE_TEXT, output)
-
-                return result
-            finally:
-                # Ensure agent is popped even if an exception occurs
-                _pop_agent()
+            return result
 
     return new_invoke
 
@@ -1035,48 +1172,34 @@ def _wrap_agent_executor_invoke(f: "Callable[..., Any]") -> "Callable[..., Any]"
 def _wrap_agent_executor_stream(f: "Callable[..., Any]") -> "Callable[..., Any]":
     @wraps(f)
     def new_stream(self: "Any", *args: "Any", **kwargs: "Any") -> "Any":
-        integration = sentry_sdk.get_client().get_integration(LangchainIntegration)
+        client = sentry_sdk.get_client()
+        integration = client.get_integration(LangchainIntegration)
         if integration is None:
             return f(self, *args, **kwargs)
 
-        agent_name, tools = _get_request_data(self, args, kwargs)
-        start_span_function = get_start_span_function()
+        run_name, tools = _get_request_data(self, args, kwargs)
 
-        span = start_span_function(
-            op=OP.GEN_AI_INVOKE_AGENT,
-            name=f"invoke_agent {agent_name}" if agent_name else "invoke_agent",
-            origin=LangchainIntegration.origin,
+        span = sentry_sdk.start_span(
+            name=f"invoke_agent {run_name}" if run_name else "invoke_agent",
+            attributes={
+                "sentry.op": OP.GEN_AI_INVOKE_AGENT,
+                "sentry.origin": LangchainIntegration.origin,
+                SPANDATA.GEN_AI_OPERATION_NAME: "invoke_agent",
+            },
         )
-        span.__enter__()
 
-        _push_agent(agent_name)
-
-        if agent_name:
-            span.set_data(SPANDATA.GEN_AI_AGENT_NAME, agent_name)
-
-        span.set_data(SPANDATA.GEN_AI_OPERATION_NAME, "invoke_agent")
-        span.set_data(SPANDATA.GEN_AI_RESPONSE_STREAMING, True)
-
-        _set_tools_on_span(span, tools)
+        if run_name:
+            span.set_attribute(SPANDATA.GEN_AI_FUNCTION_ID, run_name)
 
         input = args[0].get("input") if len(args) >= 1 else None
-        if (
-            input is not None
-            and should_send_default_pii()
-            and integration.include_prompts
-        ):
+        if input is not None and client.options["data_collection"]["gen_ai"]["inputs"]:
             normalized_messages = normalize_message_roles([input])
-            scope = sentry_sdk.get_current_scope()
-            messages_data = truncate_and_annotate_messages(
-                normalized_messages, span, scope
+            set_data_normalized(
+                span,
+                SPANDATA.GEN_AI_REQUEST_MESSAGES,
+                normalized_messages,
+                unpack=False,
             )
-            if messages_data is not None:
-                set_data_normalized(
-                    span,
-                    SPANDATA.GEN_AI_REQUEST_MESSAGES,
-                    messages_data,
-                    unpack=False,
-                )
 
         # Run the agent
         result = f(self, *args, **kwargs)
@@ -1096,18 +1219,16 @@ def _wrap_agent_executor_stream(f: "Callable[..., Any]") -> "Callable[..., Any]"
 
                 if (
                     output is not None
-                    and should_send_default_pii()
-                    and integration.include_prompts
+                    and client.options["data_collection"]["gen_ai"]["outputs"]
                 ):
                     set_data_normalized(span, SPANDATA.GEN_AI_RESPONSE_TEXT, output)
+
+                span.__exit__(None, None, None)
             except Exception:
                 exc_info = sys.exc_info()
-                set_span_errored(span)
+                with capture_internal_exceptions():
+                    span.__exit__(*exc_info)
                 raise
-            finally:
-                # Ensure cleanup happens even if iterator is abandoned or fails
-                _pop_agent()
-                span.__exit__(*exc_info)
 
         async def new_iterator_async() -> "AsyncIterator[Any]":
             exc_info: "tuple[Any, Any, Any]" = (None, None, None)
@@ -1122,18 +1243,16 @@ def _wrap_agent_executor_stream(f: "Callable[..., Any]") -> "Callable[..., Any]"
 
                 if (
                     output is not None
-                    and should_send_default_pii()
-                    and integration.include_prompts
+                    and client.options["data_collection"]["gen_ai"]["outputs"]
                 ):
                     set_data_normalized(span, SPANDATA.GEN_AI_RESPONSE_TEXT, output)
+
+                span.__exit__(None, None, None)
             except Exception:
                 exc_info = sys.exc_info()
-                set_span_errored(span)
+                with capture_internal_exceptions():
+                    span.__exit__(*exc_info)
                 raise
-            finally:
-                # Ensure cleanup happens even if iterator is abandoned or fails
-                _pop_agent()
-                span.__exit__(*exc_info)
 
         if str(type(result)) == "<class 'async_generator'>":
             result = new_iterator_async()
@@ -1143,102 +1262,3 @@ def _wrap_agent_executor_stream(f: "Callable[..., Any]") -> "Callable[..., Any]"
         return result
 
     return new_stream
-
-
-def _patch_embeddings_provider(provider_class: "Any") -> None:
-    """Patch an embeddings provider class with monitoring wrappers."""
-    if provider_class is None:
-        return
-
-    if hasattr(provider_class, "embed_documents"):
-        provider_class.embed_documents = _wrap_embedding_method(
-            provider_class.embed_documents
-        )
-    if hasattr(provider_class, "embed_query"):
-        provider_class.embed_query = _wrap_embedding_method(provider_class.embed_query)
-    if hasattr(provider_class, "aembed_documents"):
-        provider_class.aembed_documents = _wrap_async_embedding_method(
-            provider_class.aembed_documents
-        )
-    if hasattr(provider_class, "aembed_query"):
-        provider_class.aembed_query = _wrap_async_embedding_method(
-            provider_class.aembed_query
-        )
-
-
-def _wrap_embedding_method(f: "Callable[..., Any]") -> "Callable[..., Any]":
-    """Wrap sync embedding methods (embed_documents and embed_query)."""
-
-    @wraps(f)
-    def new_embedding_method(self: "Any", *args: "Any", **kwargs: "Any") -> "Any":
-        integration = sentry_sdk.get_client().get_integration(LangchainIntegration)
-        if integration is None:
-            return f(self, *args, **kwargs)
-
-        model_name = getattr(self, "model", None) or getattr(self, "model_name", None)
-        with sentry_sdk.start_span(
-            op=OP.GEN_AI_EMBEDDINGS,
-            name=f"embeddings {model_name}" if model_name else "embeddings",
-            origin=LangchainIntegration.origin,
-        ) as span:
-            span.set_data(SPANDATA.GEN_AI_OPERATION_NAME, "embeddings")
-            if model_name:
-                span.set_data(SPANDATA.GEN_AI_REQUEST_MODEL, model_name)
-
-            # Capture input if PII is allowed
-            if (
-                should_send_default_pii()
-                and integration.include_prompts
-                and len(args) > 0
-            ):
-                input_data = args[0]
-                # Normalize to list format
-                texts = input_data if isinstance(input_data, list) else [input_data]
-                set_data_normalized(
-                    span, SPANDATA.GEN_AI_EMBEDDINGS_INPUT, texts, unpack=False
-                )
-
-            result = f(self, *args, **kwargs)
-            return result
-
-    return new_embedding_method
-
-
-def _wrap_async_embedding_method(f: "Callable[..., Any]") -> "Callable[..., Any]":
-    """Wrap async embedding methods (aembed_documents and aembed_query)."""
-
-    @wraps(f)
-    async def new_async_embedding_method(
-        self: "Any", *args: "Any", **kwargs: "Any"
-    ) -> "Any":
-        integration = sentry_sdk.get_client().get_integration(LangchainIntegration)
-        if integration is None:
-            return await f(self, *args, **kwargs)
-
-        model_name = getattr(self, "model", None) or getattr(self, "model_name", None)
-        with sentry_sdk.start_span(
-            op=OP.GEN_AI_EMBEDDINGS,
-            name=f"embeddings {model_name}" if model_name else "embeddings",
-            origin=LangchainIntegration.origin,
-        ) as span:
-            span.set_data(SPANDATA.GEN_AI_OPERATION_NAME, "embeddings")
-            if model_name:
-                span.set_data(SPANDATA.GEN_AI_REQUEST_MODEL, model_name)
-
-            # Capture input if PII is allowed
-            if (
-                should_send_default_pii()
-                and integration.include_prompts
-                and len(args) > 0
-            ):
-                input_data = args[0]
-                # Normalize to list format
-                texts = input_data if isinstance(input_data, list) else [input_data]
-                set_data_normalized(
-                    span, SPANDATA.GEN_AI_EMBEDDINGS_INPUT, texts, unpack=False
-                )
-
-            result = await f(self, *args, **kwargs)
-            return result
-
-    return new_async_embedding_method

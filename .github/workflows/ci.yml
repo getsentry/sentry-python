@@ -5,17 +5,15 @@ on:
     branches:
       - master
       - release/**
-      - potel-base
 
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
-
-env:
-  BUILD_CACHE_KEY: ${{ github.sha }}
-  CACHED_BUILD_PATHS: |
-    ${{ github.workspace }}/dist-serverless
 
 jobs:
   lint:
@@ -24,14 +22,26 @@ jobs:
     timeout-minutes: 10
 
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install uv
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
           python-version: 3.14
 
-      - run: |
-          pip install tox
-          tox -e linters
+      - name: Ruff check
+        run: uv run ruff check tests sentry_sdk
+
+      - name: Ruff format
+        run: uv run ruff format --check tests sentry_sdk
+
+      - name: Typos
+        run: uv run typos --hidden
+
+      - name: Find raise from None
+        run: uv run python scripts/find_raise_from_none.py
+
+      - name: Mypy
+        run: uv run --group typing mypy sentry_sdk tests
 
   build_lambda_layer:
     name: Build Package
@@ -39,23 +49,19 @@ jobs:
     timeout-minutes: 10
 
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install uv
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
-          python-version: 3.12
-      - name: Setup build cache
-        uses: actions/cache@v5
-        id: build_cache
-        with:
-          path: ${{ env.CACHED_BUILD_PATHS }}
-          key: ${{ env.BUILD_CACHE_KEY }}
+          python-version: 3.14
       - name: Build Packages
         run: |
-          echo "Creating directory containing Python SDK Lambda Layer"
-          # This will also trigger "make dist" that creates the Python packages
-          make aws-lambda-layer
+          echo "Building SDK dist wheel and tar.gz"
+          uv build
+          echo "Building AWS Lambda Layer"
+          uv run --group aws --with-editable . python scripts/build_aws_lambda_layer.py
       - name: Upload Python Packages
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: artifact-build_lambda_layer
           path: |
@@ -68,16 +74,18 @@ jobs:
     timeout-minutes: 10
 
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install uv
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
-          python-version: 3.12
+          python-version: 3.14
 
       - run: |
-          make apidocs
+          rm -rf docs/_build
+          uv run --group docs sphinx-build -vv -W -b html docs/ docs/_build
           cd docs/_build && zip -r gh-pages ./
 
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: artifact-docs
           path: |
