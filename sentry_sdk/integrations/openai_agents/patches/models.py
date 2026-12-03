@@ -77,14 +77,14 @@ def _get_model(
     if hasattr(model, "_fetch_response"):
         original_fetch_response = model._fetch_response
 
-        @wraps(original_fetch_response)
+        @wraps(original_fetch_response)  # ty: ignore[invalid-argument-type]
         async def wrapped_fetch_response(*args: "Any", **kwargs: "Any") -> "Any":
-            response = await original_fetch_response(*args, **kwargs)
+            response = await original_fetch_response(*args, **kwargs)  # ty: ignore[not-callable]
             if hasattr(response, "model") and response.model:
                 agent._sentry_response_model = str(response.model)
             return response
 
-        model._fetch_response = wrapped_fetch_response
+        model._fetch_response = wrapped_fetch_response  # ty: ignore[invalid-assignment]
 
     original_get_response = model.get_response
 

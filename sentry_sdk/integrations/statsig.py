@@ -34,4 +34,4 @@ class StatsigIntegration(Integration):
             add_feature_flag(gate, enabled)
             return enabled
 
-        statsig_module.check_gate = sentry_check_gate
+        statsig_module.check_gate = sentry_check_gate  # ty: ignore[invalid-assignment]

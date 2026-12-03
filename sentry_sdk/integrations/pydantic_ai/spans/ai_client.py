@@ -63,7 +63,7 @@ def _transform_system_instructions(
     text_parts: "list[_types.TextPart]" = [
         {
             "type": "text",
-            "content": instruction.content,
+            "content": instruction.content,  # ty: ignore[missing-union-attribute]
         }
         for instruction in permanent_instructions
     ]
@@ -94,7 +94,7 @@ def _get_system_instructions(
         if hasattr(msg, "instructions") and msg.instructions is not None:
             current_instructions.append(msg.instructions)
 
-    return permanent_instructions, current_instructions
+    return permanent_instructions, current_instructions  # ty: ignore[invalid-explicit-return]
 
 
 def _set_input_messages(span: "Span", messages: "list[ModelMessage]") -> None:
@@ -217,7 +217,7 @@ def _set_output_data(
     if not response:
         return
 
-    span.set_attribute(SPANDATA.GEN_AI_RESPONSE_MODEL, response.model_name)  # type: ignore[arg-type]
+    span.set_attribute(SPANDATA.GEN_AI_RESPONSE_MODEL, response.model_name)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
 
     if not sentry_sdk.get_client().options["data_collection"]["gen_ai"]["outputs"]:
         return
@@ -298,7 +298,7 @@ def ai_client_context(
     if model_obj:
         # Set system from model
         if hasattr(model_obj, "system"):
-            context.span.set_attribute(SPANDATA.GEN_AI_PROVIDER_NAME, model_obj.system)
+            context.span.set_attribute(SPANDATA.GEN_AI_PROVIDER_NAME, model_obj.system)  # ty: ignore[invalid-argument-type]
 
         # Set model name
         model_name = _get_model_name(model_obj)

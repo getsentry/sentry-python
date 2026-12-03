@@ -178,7 +178,7 @@ class PyramidRequestExtractor(RequestExtractor):
             if getattr(value, "filename", None)
         }
 
-    def size_of_file(self, postdata: "_FieldStorageWithFile") -> int:
+    def size_of_file(self, postdata: "_FieldStorageWithFile") -> int:  # ty: ignore[lost-keyword-for-regular-parameter]
         file = postdata.file
         try:
             return os.fstat(file.fileno()).st_size

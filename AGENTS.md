@@ -16,9 +16,10 @@ Use **tox** for testing (not pytest directly):
 
 ## Type Checking
 
-Mypy and its type stubs live in the opt-in `typing` dependency group:
-- Run `uv run --group typing mypy sentry_sdk tests` before committing (must pass with zero errors)
-- Strict mode enabled (`check_untyped_defs`, `disallow_untyped_defs`)
+ty and the type stubs live in the opt-in `typing` dependency group:
+- Run `uv run --group typing ty check` before committing (must pass with zero errors and warnings)
+- All functions in `sentry_sdk` must be annotated (enforced by ruff's `ANN` rules)
+- Tests are checked leniently (see the `tests/**` override in `pyproject.toml`)
 
 ## Linting & Formatting
 

@@ -87,8 +87,8 @@ class TypeSafeIntegration(Integration):
 
     @staticmethod
     def setup_once() -> None:
-        TypeSafeClient.system_one = _wrap_system_one(TypeSafeClient.system_one)  # type: ignore[method-assign]
-        AsyncTypeSafeClient.system_one = _wrap_system_one_async(  # type: ignore[method-assign]
+        TypeSafeClient.system_one = _wrap_system_one(TypeSafeClient.system_one)  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
+        AsyncTypeSafeClient.system_one = _wrap_system_one_async(  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
             AsyncTypeSafeClient.system_one
         )
 
@@ -154,7 +154,7 @@ def _transform_questions(
             if "instructions" in question:
                 noul["instructions"] = question["instructions"]
 
-            transformed_questions[name] = noul
+            transformed_questions[name] = noul  # ty: ignore[invalid-assignment]
             continue
 
         if question_type == "choice":
@@ -168,7 +168,7 @@ def _transform_questions(
             if "instructions" in question:
                 choice["instructions"] = question["instructions"]
 
-            transformed_questions[name] = choice
+            transformed_questions[name] = choice  # ty: ignore[invalid-assignment]
             continue
 
         if question_type == "score":
@@ -180,7 +180,7 @@ def _transform_questions(
             if "instructions" in question:
                 score["instructions"] = question["instructions"]
 
-            transformed_questions[name] = score
+            transformed_questions[name] = score  # ty: ignore[invalid-assignment]
             continue
 
     return transformed_questions

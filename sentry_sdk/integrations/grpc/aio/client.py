@@ -36,11 +36,11 @@ class ClientInterceptor:
             key,
             value,
         ) in sentry_sdk.get_current_scope().iter_trace_propagation_headers():
-            client_call_details.metadata.add(key, value)
+            client_call_details.metadata.add(key, value)  # ty: ignore[missing-union-attribute]
         return client_call_details
 
 
-class SentryUnaryUnaryClientInterceptor(ClientInterceptor, UnaryUnaryClientInterceptor):  # type: ignore
+class SentryUnaryUnaryClientInterceptor(ClientInterceptor, UnaryUnaryClientInterceptor):
     async def intercept_unary_unary(
         self,
         continuation: "Callable[[ClientCallDetails, Message], UnaryUnaryCall]",
@@ -76,7 +76,7 @@ class SentryUnaryUnaryClientInterceptor(ClientInterceptor, UnaryUnaryClientInter
 
 class SentryUnaryStreamClientInterceptor(
     ClientInterceptor,
-    UnaryStreamClientInterceptor,  # type: ignore
+    UnaryStreamClientInterceptor,
 ):
     async def intercept_unary_stream(
         self,
@@ -90,7 +90,7 @@ class SentryUnaryStreamClientInterceptor(
             client_call_details = self._update_client_call_details_metadata_from_scope(
                 client_call_details
             )
-            return await continuation(client_call_details, request)
+            return await continuation(client_call_details, request)  # ty: ignore[invalid-await]
 
         with sentry_sdk.start_span(
             name="unary stream call to %s" % method.decode(),
@@ -104,5 +104,5 @@ class SentryUnaryStreamClientInterceptor(
                 client_call_details
             )
 
-            response = await continuation(client_call_details, request)
+            response = await continuation(client_call_details, request)  # ty: ignore[invalid-await]
             return response

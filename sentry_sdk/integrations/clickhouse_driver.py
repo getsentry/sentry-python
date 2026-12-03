@@ -14,13 +14,13 @@ if TYPE_CHECKING:
 else:
     # Fake ParamSpec
     class ParamSpec:
-        def __init__(self, _):
+        def __init__(self, _: "Any") -> None:
             self.args = None
             self.kwargs = None
 
     # Callable[anything] will return None
     class _Callable:
-        def __getitem__(self, _):
+        def __getitem__(self, _: "Any") -> None:
             return None
 
     # Make instances
@@ -88,17 +88,17 @@ def _wrap_start(f: "Callable[P, T]") -> "Callable[P, T]":
                 },
             )
 
-        connection._query = query
-        connection._breadcrumb_data = {
+        connection._query = query  # ty: ignore[missing-attribute]
+        connection._breadcrumb_data = {  # ty: ignore[missing-attribute]
             SPANDATA.DB_SYSTEM: "clickhouse",
-            SPANDATA.DB_NAME: connection.database,
+            SPANDATA.DB_NAME: connection.database,  # ty: ignore[missing-attribute]
             SPANDATA.DB_DRIVER_NAME: "clickhouse-driver",
-            SPANDATA.SERVER_ADDRESS: connection.host,
-            SPANDATA.SERVER_PORT: connection.port,
-            SPANDATA.DB_USER: connection.user,
+            SPANDATA.SERVER_ADDRESS: connection.host,  # ty: ignore[missing-attribute]
+            SPANDATA.SERVER_PORT: connection.port,  # ty: ignore[missing-attribute]
+            SPANDATA.DB_USER: connection.user,  # ty: ignore[missing-attribute]
         }
 
-        connection._sentry_span = span
+        connection._sentry_span = span  # ty: ignore[missing-attribute]
 
         if span is not None:
             _set_db_data(span, connection)
@@ -116,9 +116,11 @@ def _wrap_end(f: "Callable[P, T]") -> "Callable[P, T]":
         res = f(*args, **kwargs)
         instance: "Client" = args[0]
 
-        query = getattr(instance.connection, "_query", None)
+        query = getattr(instance.connection, "_query", None)  # ty: ignore[missing-attribute]
         breadcrumb_data: "Optional[dict[str, Any]]" = getattr(
-            instance.connection, "_breadcrumb_data", None
+            instance.connection,  # ty: ignore[missing-attribute]
+            "_breadcrumb_data",
+            None,
         )
 
         if query is not None and breadcrumb_data is not None:
@@ -132,7 +134,7 @@ def _wrap_end(f: "Callable[P, T]") -> "Callable[P, T]":
                 data=breadcrumb_data,
             )
 
-        span = getattr(instance.connection, "_sentry_span", None)
+        span = getattr(instance.connection, "_sentry_span", None)  # ty: ignore[missing-attribute]
 
         if span is None:
             return res
@@ -147,9 +149,16 @@ def _wrap_end(f: "Callable[P, T]") -> "Callable[P, T]":
 def _wrap_send_data() -> None:
     original_send_data = Client.send_data
 
-    def _inner_send_data(  # type: ignore[no-untyped-def] # clickhouse-driver does not type send_data
-        self, sample_block, data, types_check=False, columnar=False, *args, **kwargs
-    ):
+    # clickhouse-driver does not type send_data
+    def _inner_send_data(
+        self: "Any",
+        sample_block: "Any",
+        data: "Any",
+        types_check: "Any" = False,
+        columnar: "Any" = False,
+        *args: "Any",
+        **kwargs: "Any",
+    ) -> "Any":
         span: "Optional[Span]" = getattr(self.connection, "_sentry_span", None)
 
         _set_db_data(span, self.connection)

@@ -46,9 +46,12 @@ class AwsLambdaIntegration(Integration):
 
         old_handle_event_request = lambda_bootstrap.handle_event_request
 
-        def sentry_handle_event_request(  # type: ignore
-            lambda_runtime_client, request_handler, *args, **kwargs
-        ):
+        def sentry_handle_event_request(
+            lambda_runtime_client: "Any",
+            request_handler: "Any",
+            *args: "Any",
+            **kwargs: "Any",
+        ) -> "Any":
             request_handler = _wrap_handler(request_handler)
             return old_handle_event_request(
                 lambda_runtime_client, request_handler, *args, **kwargs

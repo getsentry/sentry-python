@@ -50,7 +50,7 @@ if TYPE_CHECKING:
             status: str,
             response_headers: "WsgiResponseHeaders",
             exc_info: "Optional[WsgiExcInfo]" = None,
-        ) -> "WsgiResponseIter":  # type: ignore
+        ) -> "WsgiResponseIter":
             pass
 
 

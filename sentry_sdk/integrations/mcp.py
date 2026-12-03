@@ -70,7 +70,7 @@ def _capture_exception(exc: "Any") -> None:
     sentry_sdk.capture_event(event, hint=hint)
 
 
-@contextmanager
+@contextmanager  # ty: ignore[deprecated]
 def _active_http_scopes(
     ctx: "Any",
 ) -> "Iterator[None]":
@@ -451,7 +451,7 @@ def _patch_lowlevel_server() -> None:
         original_init(self, *args, **kwargs)
         self.middleware.append(_sentry_middleware)
 
-    Server.__init__ = patched_init  # type: ignore[method-assign]
+    Server.__init__ = patched_init  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
 
 
 def _patch_handle_request() -> None:
@@ -470,4 +470,4 @@ def _patch_handle_request() -> None:
         scope["state"]["sentry_sdk.current_scope"] = sentry_sdk.get_current_scope()
         await original_handle_request(self, scope, receive, send)
 
-    StreamableHTTPServerTransport.handle_request = patched_handle_request  # type: ignore[method-assign]
+    StreamableHTTPServerTransport.handle_request = patched_handle_request  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]

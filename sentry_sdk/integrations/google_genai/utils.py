@@ -258,7 +258,7 @@ def extract_contents_messages(contents: "ContentListUnion") -> "List[Dict[str, A
         content_parts = []
         tool_messages = []
 
-        for part in contents.parts:
+        for part in contents.parts:  # ty: ignore[not-iterable]
             part_result = _extract_part_content(part)
             if part_result is None:
                 continue
@@ -567,7 +567,7 @@ def _format_tools_for_span(
             and tool.function_declarations is not None
         ):
             # Tool object with function declarations
-            for func_decl in tool.function_declarations:
+            for func_decl in tool.function_declarations:  # ty: ignore[not-iterable]
                 formatted_tools.append(
                     {
                         "name": getattr(func_decl, "name", None),

@@ -1314,7 +1314,7 @@ def make_options_transport_cls():
 
         def __init__(self, options):
             super().__init__(options)
-            type(self).options = options
+            type(self).options = options  # ty: ignore[invalid-attribute-access]
 
         def capture_envelope(self, _):
             pass

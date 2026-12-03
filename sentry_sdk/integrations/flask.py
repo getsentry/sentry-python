@@ -31,7 +31,7 @@ except ImportError:
     flask_login = None
 
 try:
-    from flask import Flask, Request  # type: ignore
+    from flask import Flask, Request
     from flask import request as flask_request
     from flask.signals import (
         before_render_template,

@@ -68,7 +68,7 @@ def _install_httpx2_client() -> None:
                 name="%s %s"
                 % (
                     request.method,
-                    parsed_url.url if parsed_url else SENSITIVE_DATA_SUBSTITUTE,
+                    parsed_url.url if parsed_url else SENSITIVE_DATA_SUBSTITUTE,  # ty: ignore[redundant-condition]
                 ),
                 attributes={
                     "sentry.op": OP.HTTP_CLIENT,
@@ -102,7 +102,7 @@ def _install_httpx2_client() -> None:
             "reason": rv.reason_phrase,
         }
 
-        if parsed_url and url_attributes:
+        if parsed_url and url_attributes:  # ty: ignore[redundant-condition]
             breadcrumb_data.update(
                 {
                     "url": url_attributes.get("url.full", ""),
@@ -115,7 +115,7 @@ def _install_httpx2_client() -> None:
 
         return rv
 
-    Client.send = send  # type: ignore
+    Client.send = send
 
 
 def _install_httpx2_async_client() -> None:
@@ -139,7 +139,7 @@ def _install_httpx2_async_client() -> None:
                 name="%s %s"
                 % (
                     request.method,
-                    parsed_url.url if parsed_url else SENSITIVE_DATA_SUBSTITUTE,
+                    parsed_url.url if parsed_url else SENSITIVE_DATA_SUBSTITUTE,  # ty: ignore[redundant-condition]
                 ),
                 attributes={
                     "sentry.op": OP.HTTP_CLIENT,
@@ -174,7 +174,7 @@ def _install_httpx2_async_client() -> None:
             SPANDATA.HTTP_STATUS_CODE: rv.status_code,
             "reason": rv.reason_phrase,
         }
-        if parsed_url and url_attributes:
+        if parsed_url and url_attributes:  # ty: ignore[redundant-condition]
             breadcrumb_data.update(
                 {
                     "url": url_attributes.get("url.full", ""),
@@ -187,4 +187,4 @@ def _install_httpx2_async_client() -> None:
 
         return rv
 
-    AsyncClient.send = send  # type: ignore
+    AsyncClient.send = send

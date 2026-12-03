@@ -64,7 +64,7 @@ def test_abs_path(sentry_init):
     except Exception:
         exceptions = exceptions_from_error_tuple(sys.exc_info())
 
-    (exception,) = exceptions
+    (exception,) = exceptions  # ty: ignore[possibly-unresolved-reference]
     frame1, frame2 = frames = exception["stacktrace"]["frames"]
 
     for frame in frames:

@@ -199,7 +199,7 @@ def setup_integrations(
     """
     integrations = dict(
         (integration.identifier, integration) for integration in integrations or ()
-    )
+    )  # ty: ignore[invalid-assignment]
 
     logger.debug("Setting up integrations (with default = %s)", with_defaults)
 
@@ -218,10 +218,10 @@ def setup_integrations(
         ):
             if integration_cls.identifier not in integrations:
                 instance = integration_cls()
-                integrations[instance.identifier] = instance
+                integrations[instance.identifier] = instance  # ty: ignore[invalid-assignment]
                 used_as_default_integration.add(instance.identifier)
 
-    for identifier, integration in integrations.items():
+    for identifier, integration in integrations.items():  # ty: ignore[missing-attribute]
         with _installer_lock:
             if identifier not in _processed_integrations:
                 if type(integration) in disabled_integrations:
@@ -247,14 +247,14 @@ def setup_integrations(
 
     integrations = {
         identifier: integration
-        for identifier, integration in integrations.items()
+        for identifier, integration in integrations.items()  # ty: ignore[missing-attribute]
         if identifier in _installed_integrations
-    }
+    }  # ty: ignore[invalid-assignment]
 
     for identifier in integrations:
         logger.debug("Enabling integration %s", identifier)
 
-    return integrations
+    return integrations  # ty: ignore[invalid-explicit-return]
 
 
 def _check_minimum_version(
@@ -304,7 +304,7 @@ class Integration(ABC):
     install = None
     """Legacy method, do not implement."""
 
-    identifier: "str" = None  # type: ignore[assignment]
+    identifier: "str" = None  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
     """String unique ID of integration type"""
 
     @staticmethod

@@ -110,7 +110,7 @@ def _patch_run_hooks(hooks: "RunHooks[TContext]") -> None:
             await sentry_hooks.on_tool_end(context, agent, tool, result)
         await original_on_tool_end(context, agent, tool, result)
 
-    hooks._sentry_is_patched = True  # type: ignore[attr-defined]
+    hooks._sentry_is_patched = True  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
     hooks.on_tool_start = on_tool_start  # type: ignore[method-assign]
     hooks.on_tool_end = on_tool_end  # type: ignore[method-assign]
 

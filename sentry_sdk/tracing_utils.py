@@ -57,7 +57,7 @@ SENTRY_TRACE_REGEX = re.compile(
 )
 
 
-class EnvironHeaders(Mapping):  # type: ignore
+class EnvironHeaders(Mapping):
     def __init__(
         self,
         environ: "Mapping[str, str]",
@@ -108,7 +108,7 @@ def record_sql_queries(
     record_cursor_repr: bool = False,
     span_origin: str = "manual",
     span_op_override_value: "Optional[str]" = None,
-) -> "Generator[sentry_sdk.traces.Span, None, None]":
+) -> "Generator[sentry_sdk.traces.Span, None, None]":  # ty: ignore[possibly-missing-submodule]
     # TODO: Bring back capturing of params by default
     client = sentry_sdk.get_client()
     if client.options["data_collection"]["database_query_data"]:
@@ -227,7 +227,7 @@ def _should_be_included(
 
 
 def add_source(
-    span: "sentry_sdk.traces.Span",
+    span: "sentry_sdk.traces.Span",  # ty: ignore[possibly-missing-submodule]
     project_root: "Optional[str]",
     in_app_include: "Optional[list[str]]",
     in_app_exclude: "Optional[list[str]]",
@@ -302,7 +302,7 @@ def add_source(
 
 
 def add_query_source(
-    span: "sentry_sdk.traces.Span",
+    span: "sentry_sdk.traces.Span",  # ty: ignore[possibly-missing-submodule]
 ) -> None:
     """
     Adds OTel compatible source code information to a database query span
@@ -335,7 +335,7 @@ def add_query_source(
     )
 
 
-def add_http_request_source(span: "sentry_sdk.traces.Span") -> None:
+def add_http_request_source(span: "sentry_sdk.traces.Span") -> None:  # ty: ignore[possibly-missing-submodule]
     """
     Adds OTel compatible source code information to a span for an outgoing HTTP request
     """
@@ -920,7 +920,7 @@ def create_span_decorator(
                 return result
 
         try:
-            async_wrapper.__signature__ = inspect.signature(f)  # type: ignore[attr-defined]
+            async_wrapper.__signature__ = inspect.signature(f)  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
         except Exception:
             pass
 
@@ -934,7 +934,7 @@ def create_span_decorator(
                 return f(*args, **kwargs)
 
         try:
-            sync_wrapper.__signature__ = inspect.signature(f)  # type: ignore[attr-defined]
+            sync_wrapper.__signature__ = inspect.signature(f)  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
         except Exception:
             pass
 

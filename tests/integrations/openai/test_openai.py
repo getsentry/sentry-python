@@ -93,7 +93,7 @@ except ImportError:
 
     class AsyncMock(mock.MagicMock):  # type: ignore[no-redef]
         async def __call__(self, *args, **kwargs):
-            return super(AsyncMock, self).__call__(*args, **kwargs)
+            return super(AsyncMock, self).__call__(*args, **kwargs)  # ty: ignore[invalid-super-argument]
 
 
 OPENAI_VERSION = package_version("openai")
@@ -735,7 +735,7 @@ async def test_nonstreaming_chat_completion_async(
 
 def tiktoken_encoding_if_installed():
     try:
-        import tiktoken  # type: ignore # noqa: F401
+        import tiktoken  # noqa: F401
 
         return "cl100k_base"
     except ImportError:
@@ -857,7 +857,7 @@ def test_streaming_chat_completion_no_sensitive_data(
     assert SPANDATA.GEN_AI_RESPONSE_TEXT not in span["attributes"]
 
     try:
-        import tiktoken  # type: ignore # noqa: F401
+        import tiktoken  # noqa: F401
 
         assert span["attributes"]["gen_ai.usage.output_tokens"] == 2
         assert span["attributes"]["gen_ai.usage.input_tokens"] == 7
@@ -1387,7 +1387,7 @@ def test_streaming_chat_completion(
     assert "hello world" in span["attributes"][SPANDATA.GEN_AI_RESPONSE_TEXT]
 
     try:
-        import tiktoken  # type: ignore # noqa: F401
+        import tiktoken  # noqa: F401
 
         assert (
             span["attributes"]["gen_ai.usage.output_tokens"] == expected_output_tokens
@@ -1522,7 +1522,7 @@ async def test_streaming_chat_completion_async_no_sensitive_data(
     assert SPANDATA.GEN_AI_RESPONSE_TEXT not in span["attributes"]
 
     try:
-        import tiktoken  # type: ignore # noqa: F401
+        import tiktoken  # noqa: F401
 
         assert span["attributes"]["gen_ai.usage.output_tokens"] == 2
         assert span["attributes"]["gen_ai.usage.input_tokens"] == 7
@@ -1746,7 +1746,7 @@ async def test_streaming_chat_completion_async(
     assert "hello world" in span["attributes"][SPANDATA.GEN_AI_RESPONSE_TEXT]
 
     try:
-        import tiktoken  # type: ignore # noqa: F401
+        import tiktoken  # noqa: F401
 
         assert (
             span["attributes"]["gen_ai.usage.output_tokens"] == expected_output_tokens
@@ -2439,7 +2439,7 @@ async def test_span_origin_streaming_chat_async(
     response_stream = await client.chat.completions.create(
         model="some-model", messages=[{"role": "system", "content": "hello"}]
     )
-    async for _ in response_stream:
+    async for _ in response_stream:  # ty: ignore[not-iterable]
         pass
 
     # "".join(map(lambda x: x.choices[0].delta.content, response_stream))

@@ -62,9 +62,9 @@ def _maybe_start_agent_span(
                 delattr(context_wrapper, "_sentry_agent_span")
 
     # Store the agent on the context wrapper so we can access it later
-    context_wrapper._sentry_current_agent = agent  # type: ignore[attr-defined]
+    context_wrapper._sentry_current_agent = agent  # type: ignore[attr-defined]  # ty: ignore[invalid-assignment]
     span = invoke_agent_span(context_wrapper, agent, span_kwargs)
-    context_wrapper._sentry_agent_span = span  # type: ignore[attr-defined]
+    context_wrapper._sentry_agent_span = span  # type: ignore[attr-defined]  # ty: ignore[invalid-assignment]
     agent._sentry_agent_span = span
 
     if not is_streaming:

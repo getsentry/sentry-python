@@ -131,7 +131,7 @@ def _inject_message_attributes(
         messages.append(message)
 
     total_size = sum(
-        _get_message_size(message[body_key], message.get("MessageAttributes", {}))
+        _get_message_size(message[body_key], message.get("MessageAttributes", {}))  # ty: ignore[invalid-argument-type]
         for message in messages
     )
     if total_size > _MAX_MESSAGE_SIZE:

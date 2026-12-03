@@ -31,7 +31,7 @@ except ImportError:
 
     class AsyncMock(mock.MagicMock):  # type: ignore[no-redef]
         async def __call__(self, *args, **kwargs):
-            return super(AsyncMock, self).__call__(*args, **kwargs)
+            return super(AsyncMock, self).__call__(*args, **kwargs)  # ty: ignore[invalid-super-argument]
 
 
 from mcp.server.lowlevel import Server
@@ -40,7 +40,7 @@ MCP_PACKAGE_VERSION = package_version("mcp")
 
 try:
     from mcp.server.lowlevel.server import (  # type: ignore[attr-defined]
-        request_ctx,
+        request_ctx,  # ty: ignore[missing-module-member]
     )
 except ImportError:
     request_ctx = None

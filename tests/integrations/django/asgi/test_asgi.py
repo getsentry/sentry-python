@@ -676,7 +676,7 @@ async def test_asgi_mixin_iscoroutinefunction_before_3_12():
     async def get_response(): ...
 
     instance = sentry_asgi_mixin(get_response)
-    assert asyncio.iscoroutinefunction(instance)
+    assert asyncio.iscoroutinefunction(instance)  # ty: ignore[deprecated]
 
 
 @pytest.mark.skipif(
@@ -691,7 +691,7 @@ def test_asgi_mixin_iscoroutinefunction_when_not_async_before_3_12():
     def get_response(): ...
 
     instance = sentry_asgi_mixin(get_response)
-    assert not asyncio.iscoroutinefunction(instance)
+    assert not asyncio.iscoroutinefunction(instance)  # ty: ignore[deprecated]
 
 
 @pytest.mark.asyncio

@@ -124,4 +124,4 @@ def _transform_tool_definitions(
             tool_definitions.append(tool_definition)
             continue
 
-    return tool_definitions
+    return tool_definitions  # ty: ignore[invalid-explicit-return]

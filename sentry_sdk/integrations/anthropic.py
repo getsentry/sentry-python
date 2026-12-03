@@ -240,10 +240,10 @@ class AnthropicIntegration(Integration):
         Both paths may run. For example, the context manager exit can follow iterator exhaustion.
         """
         Messages.create = _wrap_message_create(Messages.create)  # type: ignore[method-assign]
-        Stream.close = _wrap_close(Stream.close)  # type: ignore[method-assign]
+        Stream.close = _wrap_close(Stream.close)  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
 
         AsyncMessages.create = _wrap_message_create_async(AsyncMessages.create)  # type: ignore[method-assign]
-        AsyncStream.close = _wrap_async_close(AsyncStream.close)  # type: ignore[method-assign]
+        AsyncStream.close = _wrap_async_close(AsyncStream.close)  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
 
         """
         client.messages.stream() patches are analogous to the patches for client.messages.create(stream=True) described above.
@@ -256,7 +256,7 @@ class AnthropicIntegration(Integration):
         # Before https://github.com/anthropics/anthropic-sdk-python/commit/b1a1c0354a9aca450a7d512fdbdeb59c0ead688a
         # MessageStream inherits from Stream, so patching Stream is sufficient on these versions.
         if not issubclass(MessageStream, Stream):
-            MessageStream.close = _wrap_close(MessageStream.close)  # type: ignore[method-assign]
+            MessageStream.close = _wrap_close(MessageStream.close)  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
 
         AsyncMessages.stream = _wrap_async_message_stream(AsyncMessages.stream)  # type: ignore[method-assign]
         AsyncMessageStreamManager.__aenter__ = (  # type: ignore[method-assign]
@@ -268,7 +268,7 @@ class AnthropicIntegration(Integration):
         # Before https://github.com/anthropics/anthropic-sdk-python/commit/b1a1c0354a9aca450a7d512fdbdeb59c0ead688a
         # AsyncMessageStream inherits from AsyncStream, so patching Stream is sufficient on these versions.
         if not issubclass(AsyncMessageStream, AsyncStream):
-            AsyncMessageStream.close = _wrap_async_close(AsyncMessageStream.close)  # type: ignore[method-assign]
+            AsyncMessageStream.close = _wrap_async_close(AsyncMessageStream.close)  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
 
         try:
             from functools import cached_property  # noqa: PLC0415
@@ -279,7 +279,7 @@ class AnthropicIntegration(Integration):
         # This is good for us, since we do a global patch instead of patching _iterator on every instance.
         # We also should apply a global patch to keep the cached "_iterator" lazy.
         if isinstance(Stream.__dict__.get("_iterator"), cached_property):
-            _original_stream_iterator = Stream._iterator.func  # type: ignore[attr-defined]
+            _original_stream_iterator = Stream._iterator.func  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
 
             def _sentry_patched_stream_iterator(self: "Stream[Any]") -> "Any":
                 iterator = _original_stream_iterator(self)
@@ -291,10 +291,10 @@ class AnthropicIntegration(Integration):
 
             patched = cached_property(_sentry_patched_stream_iterator)
             patched.__set_name__(Stream, "_iterator")
-            Stream._iterator = patched  # type: ignore[assignment,method-assign]
+            Stream._iterator = patched  # type: ignore[assignment,method-assign]  # ty: ignore[invalid-assignment]
 
         if isinstance(AsyncStream.__dict__.get("_iterator"), cached_property):
-            _original_async_stream_iterator = AsyncStream._iterator.func  # type: ignore[attr-defined]
+            _original_async_stream_iterator = AsyncStream._iterator.func  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
 
             def _sentry_patched_async_stream_iterator(
                 self: "AsyncStream[Any]",
@@ -308,7 +308,7 @@ class AnthropicIntegration(Integration):
 
             patched = cached_property(_sentry_patched_async_stream_iterator)
             patched.__set_name__(AsyncStream, "_iterator")
-            AsyncStream._iterator = patched  # type: ignore[assignment,method-assign]
+            AsyncStream._iterator = patched  # type: ignore[assignment,method-assign]  # ty: ignore[invalid-assignment]
 
 
 def _capture_exception(exc: "Any") -> None:
@@ -576,7 +576,7 @@ def _set_common_input_data(
 
                     # Transform content blocks (images, documents, etc.)
                     transformed_content.append(
-                        _transform_anthropic_content_block(item)
+                        _transform_anthropic_content_block(item)  # ty: ignore[invalid-argument-type]
                         if isinstance(item, dict)
                         else item
                     )
@@ -993,11 +993,11 @@ def _initialize_data_accumulation_state(
     Initialize fields for accumulating output on the Stream instance.
     """
     if not hasattr(stream, "_model"):
-        stream._model = None  # type: ignore[union-attr]
-        stream._usage = _RecordedUsage()  # type: ignore[union-attr]
-        stream._content_blocks = []  # type: ignore[union-attr]
-        stream._response_id = None  # type: ignore[union-attr]
-        stream._finish_reason = None  # type: ignore[union-attr]
+        stream._model = None  # type: ignore[union-attr]  # ty: ignore[invalid-assignment]
+        stream._usage = _RecordedUsage()  # type: ignore[union-attr]  # ty: ignore[invalid-assignment]
+        stream._content_blocks = []  # type: ignore[union-attr]  # ty: ignore[invalid-assignment]
+        stream._response_id = None  # type: ignore[union-attr]  # ty: ignore[invalid-assignment]
+        stream._finish_reason = None  # type: ignore[union-attr]  # ty: ignore[invalid-assignment]
 
 
 def _accumulate_event_data(

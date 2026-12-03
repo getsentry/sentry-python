@@ -221,11 +221,11 @@ def ai_client_context(
 
     request_model_name: "Optional[str]" = None
     if isinstance(agent.model, Model) and hasattr(agent.model, "model"):
-        request_model_name = agent.model.model
+        request_model_name = agent.model.model  # ty: ignore[invalid-assignment]
     elif isinstance(agent.model, str):
         request_model_name = agent.model
     elif hasattr(agent, "_sentry_request_model"):
-        request_model_name = agent._sentry_request_model
+        request_model_name = agent._sentry_request_model  # ty: ignore[invalid-assignment]
 
     if request_model_name:
         context.span.set_attribute(SPANDATA.GEN_AI_REQUEST_MODEL, request_model_name)

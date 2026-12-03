@@ -225,7 +225,7 @@ def _capture_exception(ty: type, value: BaseException, tb: "Any") -> None:
         return
 
     event, hint = event_from_exception(
-        (ty, value, tb),
+        (ty, value, tb),  # ty: ignore[invalid-argument-type]
         mechanism={"type": "tornado", "handled": False},
     )
 

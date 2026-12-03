@@ -41,10 +41,10 @@ def _get_model_name(
         return None
 
     if hasattr(model_obj, "model_name"):
-        return model_obj.model_name
+        return model_obj.model_name  # ty: ignore[invalid-explicit-return]
     elif hasattr(model_obj, "name"):
         try:
-            return model_obj.name()
+            return model_obj.name()  # ty: ignore[not-callable]
         except Exception:
             return str(model_obj)
     elif isinstance(model_obj, str):

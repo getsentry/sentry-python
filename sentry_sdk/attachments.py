@@ -51,13 +51,13 @@ class Attachment:
         payload: "Union[None, PayloadRef, bytes]" = None
         if self.bytes is not None:
             if callable(self.bytes):
-                payload = self.bytes()
+                payload = self.bytes()  # ty: ignore[invalid-assignment]
             else:
                 payload = self.bytes
         else:
             payload = PayloadRef(path=self.path)
         return Item(
-            payload=payload,
+            payload=payload,  # ty: ignore[invalid-argument-type]
             type="attachment",
             content_type=self.content_type,
             filename=self.filename,

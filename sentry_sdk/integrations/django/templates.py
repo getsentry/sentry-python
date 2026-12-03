@@ -31,7 +31,7 @@ def get_template_frame_from_exception(
     if isinstance(exc_value, TemplateSyntaxError) and hasattr(exc_value, "source"):
         source = exc_value.source
         if isinstance(source, (tuple, list)) and isinstance(source[0], Origin):
-            return _get_template_frame_from_source(source)  # type: ignore
+            return _get_template_frame_from_source(source)
 
     return None
 
@@ -51,7 +51,7 @@ def patch_templates() -> None:
 
     real_rendered_content = SimpleTemplateResponse.rendered_content
 
-    @property  # type: ignore
+    @property
     @ensure_integration_enabled(DjangoIntegration, real_rendered_content.fget)
     def rendered_content(self: "SimpleTemplateResponse") -> str:
         if sentry_sdk.get_current_span() is None:
@@ -145,7 +145,7 @@ def _linebreak_iter(template_source: str) -> "Iterator[int]":
 def _get_template_frame_from_source(
     source: "Tuple[Origin, Tuple[int, int]]",
 ) -> "Optional[Dict[str, Any]]":
-    if not source:
+    if not source:  # ty: ignore[redundant-condition]
         return None
 
     origin, (start, end) = source

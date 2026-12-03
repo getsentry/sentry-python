@@ -35,13 +35,13 @@ if TYPE_CHECKING:
 
 
 try:
-    import celery.app.trace as trace  # type: ignore
+    import celery.app.trace as trace
     from billiard.pool import Worker  # type: ignore
     from celery import Celery
     from celery import __version__ as CELERY_VERSION
-    from celery.app.task import Task  # type: ignore
+    from celery.app.task import Task
     from celery.app.trace import task_has_custom
-    from celery.exceptions import (  # type: ignore
+    from celery.exceptions import (
         Ignore,
         Reject,
         Retry,

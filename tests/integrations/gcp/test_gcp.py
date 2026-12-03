@@ -126,7 +126,7 @@ def run_cloud_function():
                 **subprocess_kwargs,
             )
 
-            stream = os.popen("python {}/main.py".format(tmpdir))
+            stream = os.popen("python {}/main.py".format(tmpdir))  # ty: ignore[deprecated]
             stream_data = stream.read()
 
             stream.close()

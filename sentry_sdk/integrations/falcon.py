@@ -22,10 +22,10 @@ if TYPE_CHECKING:
 # and `falcon.API` to `falcon.App`
 
 try:
-    import falcon  # type: ignore
+    import falcon
     from falcon import App, app_helpers
     from falcon import __version__ as FALCON_VERSION
-    from falcon.request import _UNSET as _FALCON_UNSET  # type: ignore
+    from falcon.request import _UNSET as _FALCON_UNSET
 except ImportError:
     raise DidNotEnable("Falcon not installed or incompatible")
 

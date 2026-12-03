@@ -53,7 +53,7 @@ class SysExitIntegration(Integration):
                         _capture_exception(e)
                 raise e
 
-        sys.exit = sentry_patched_exit
+        sys.exit = sentry_patched_exit  # ty: ignore[invalid-assignment]
 
 
 def _capture_exception(exc: "SystemExit") -> None:

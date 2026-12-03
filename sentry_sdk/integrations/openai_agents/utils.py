@@ -85,7 +85,7 @@ def _set_input_data(
     non_system_messages = [
         message
         for message in messages
-        if not _is_system_instruction(message)  # type: ignore[arg-type]
+        if not _is_system_instruction(message)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
     ]
     for message in non_system_messages:
         if "role" in message:

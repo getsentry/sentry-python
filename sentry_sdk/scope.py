@@ -434,7 +434,7 @@ class Scope:
         current_scope = _current_scope.get()
 
         try:
-            client = current_scope.client  # type: ignore[union-attr]
+            client = current_scope.client  # type: ignore[union-attr]  # ty: ignore[missing-union-attribute]
         except AttributeError:
             client = None
 
@@ -443,7 +443,7 @@ class Scope:
 
         isolation_scope = _isolation_scope.get()
         try:
-            client = isolation_scope.client  # type: ignore[union-attr]
+            client = isolation_scope.client  # type: ignore[union-attr]  # ty: ignore[missing-union-attribute]
         except AttributeError:
             client = None
 
@@ -1420,7 +1420,7 @@ class Scope:
         if isinstance(telemetry, dict):
             attributes = telemetry["attributes"]
         else:
-            attributes = telemetry._attributes
+            attributes = telemetry._attributes  # ty: ignore[missing-union-attribute]
 
         for attribute, value in self._attributes.items():
             if attribute not in attributes:
@@ -1432,7 +1432,7 @@ class Scope:
         if isinstance(telemetry, dict):
             attributes = telemetry["attributes"]
         else:
-            attributes = telemetry._attributes
+            attributes = telemetry._attributes  # ty: ignore[missing-union-attribute]
 
         client_options = sentry_sdk.get_client().options
         if not client_options["data_collection"]["user_info"] or self._user is None:
@@ -1500,9 +1500,9 @@ class Scope:
 
             event_processors = chain(
                 global_event_processors,
-                _global_scope and _global_scope._event_processors or [],
-                isolation_scope and isolation_scope._event_processors or [],
-                current_scope and current_scope._event_processors or [],
+                _global_scope and _global_scope._event_processors or [],  # ty: ignore[invalid-argument-type]
+                isolation_scope and isolation_scope._event_processors or [],  # ty: ignore[invalid-argument-type]
+                current_scope and current_scope._event_processors or [],  # ty: ignore[invalid-argument-type]
             )
 
             for event_processor in event_processors:
@@ -1566,11 +1566,11 @@ class Scope:
             self._apply_breadcrumbs_to_event(event, hint, options)
             self._apply_flags_to_event(event, hint, options)
 
-        event = self.run_error_processors(event, hint)
+        event = self.run_error_processors(event, hint)  # ty: ignore[invalid-assignment]
         if event is None:
             return None
 
-        event = self.run_event_processors(event, hint)
+        event = self.run_event_processors(event, hint)  # ty: ignore[invalid-assignment]
         if event is None:
             return None
 

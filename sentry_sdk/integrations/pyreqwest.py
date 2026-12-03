@@ -122,7 +122,7 @@ def _sentry_pyreqwest_span(
         return
 
     with sentry_sdk.start_span(
-        name=f"{request.method} {parsed_url.url if parsed_url else SENSITIVE_DATA_SUBSTITUTE}",
+        name=f"{request.method} {parsed_url.url if parsed_url else SENSITIVE_DATA_SUBSTITUTE}",  # ty: ignore[redundant-condition]
         attributes={
             "sentry.op": OP.HTTP_CLIENT,
             "sentry.origin": PyreqwestIntegration.origin,

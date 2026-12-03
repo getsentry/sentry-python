@@ -83,7 +83,7 @@ def _get_query(asgi_scope: "Any") -> "Optional[str]":
     qs = asgi_scope.get("query_string")
     if not qs:
         return None
-    return urllib.parse.unquote(qs.decode("latin-1"))
+    return urllib.parse.unquote(qs.decode("latin-1"))  # ty: ignore[possibly-missing-submodule]
 
 
 def _get_ip(asgi_scope: "Any") -> "Optional[str]":

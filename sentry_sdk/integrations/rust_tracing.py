@@ -57,8 +57,8 @@ class EventTypeMapping(Enum):
     Event = auto()
 
 
-def tracing_level_to_sentry_level(level: str) -> "sentry_sdk._types.LogLevelStr":
-    level = RustTracingLevel(level)
+def tracing_level_to_sentry_level(level: str) -> "sentry_sdk._types.LogLevelStr":  # ty: ignore[possibly-missing-submodule]
+    level = RustTracingLevel(level)  # ty: ignore[invalid-assignment]
     if level in (RustTracingLevel.Trace, RustTracingLevel.Debug):
         return "debug"
     elif level == RustTracingLevel.Info:
@@ -97,17 +97,17 @@ def process_event(event: "Dict[str, Any]") -> None:
 
     logger = metadata.get("target")
     level = tracing_level_to_sentry_level(metadata.get("level"))
-    message: "sentry_sdk._types.Any" = event.get("message")
+    message: "sentry_sdk._types.Any" = event.get("message")  # ty: ignore[possibly-missing-submodule]
     contexts = extract_contexts(event)
 
-    sentry_event: "sentry_sdk._types.Event" = {
+    sentry_event: "sentry_sdk._types.Event" = {  # ty: ignore[possibly-missing-submodule]
         "logger": logger,
         "level": level,
         "message": message,
         "contexts": contexts,
     }
 
-    sentry_sdk.capture_event(sentry_event)
+    sentry_sdk.capture_event(sentry_event)  # ty: ignore[invalid-argument-type]
 
 
 def process_exception(event: "Dict[str, Any]") -> None:

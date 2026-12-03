@@ -100,7 +100,7 @@ def _wrap_execute(f: "Callable[..., Awaitable[T]]") -> "Callable[..., Awaitable[
 SubCursor = TypeVar("SubCursor", bound=BaseCursor)
 
 
-@contextlib.contextmanager
+@contextlib.contextmanager  # ty: ignore[deprecated]
 def _record(
     cursor: "SubCursor | None",
     query: str,

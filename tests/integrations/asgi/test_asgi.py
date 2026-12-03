@@ -1041,7 +1041,7 @@ async def test_user_ip_address_on_all_spans(
 
     async def wrapped_app(scope, receive, send):
         scope["client"] = ("127.0.0.1", 0)
-        await app(scope, receive, send)
+        await app(scope, receive, send)  # ty: ignore[too-many-positional-arguments]
 
     async with TestClient(wrapped_app) as client:
         items = capture_items("span")
@@ -1100,7 +1100,7 @@ async def test_is_localhost_attribute(
             if host_header is not None:
                 scope["headers"].append((b"host", host_header))
 
-        await app(scope, receive, send)
+        await app(scope, receive, send)  # ty: ignore[too-many-positional-arguments]
 
     async with TestClient(wrapped_app) as client:
         items = capture_items("span")

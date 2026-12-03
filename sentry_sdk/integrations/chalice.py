@@ -18,10 +18,10 @@ from sentry_sdk.utils import (
 )
 
 try:
-    import chalice  # type: ignore
+    import chalice
     from chalice import ChaliceViewError
     from chalice import __version__ as CHALICE_VERSION
-    from chalice.app import (  # type: ignore
+    from chalice.app import (
         EventSourceHandler as ChaliceEventSourceHandler,
     )
     from chalice.app import RestAPIEventHandler
@@ -36,7 +36,7 @@ if TYPE_CHECKING:
     F = TypeVar("F", bound=Callable[..., Any])
 
 
-class EventSourceHandler(ChaliceEventSourceHandler):  # type: ignore
+class EventSourceHandler(ChaliceEventSourceHandler):
     def __call__(self, event: "Any", context: "Any") -> "Any":
         client = sentry_sdk.get_client()
 

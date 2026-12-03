@@ -78,10 +78,10 @@ def _looks_like_asgi3(app: "Any") -> bool:
     if inspect.isclass(app):
         return hasattr(app, "__await__")
     elif inspect.isfunction(app):
-        return iscoroutinefunction(app)
+        return iscoroutinefunction(app)  # ty: ignore[deprecated]
     else:
         call = getattr(app, "__call__", None)
-        return iscoroutinefunction(call)
+        return iscoroutinefunction(call)  # ty: ignore[deprecated]
 
 
 class SentryAsgiMiddleware:
@@ -134,7 +134,7 @@ class SentryAsgiMiddleware:
         if asgi_version == 3:
             self.__call__ = self._run_asgi3
         elif asgi_version == 2:
-            self.__call__ = self._run_asgi2  # type: ignore
+            self.__call__ = self._run_asgi2
 
     def _capture_lifespan_exception(self, exc: Exception) -> None:
         """Capture exceptions raise in application lifespan handlers.

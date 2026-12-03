@@ -186,7 +186,7 @@ def _get_wrapped_endheaders(
                             self.putheader(header_name, header_value)
             return original_endheaders(self, *args, **kwargs)
         finally:
-            self._sentrysdk_real_url = None  # type: ignore[attr-defined]
+            self._sentrysdk_real_url = None  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
 
     return endheaders
 
@@ -200,14 +200,14 @@ def _get_wrapped_putrequest(
         self: "HTTPConnection", method: str, url: str, *args: "Any", **kwargs: "Any"
     ) -> "Any":
         # existing `sentry-trace` and SigV4-signed propagation headers are skipped.
-        self._sentrysdk_headers_to_skip = set()  # type: ignore[attr-defined]
+        self._sentrysdk_headers_to_skip = set()  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
 
         try:
             rv = original_putrequest(self, method, url, *args, **kwargs)
         except BaseException:
             # do not leave partial request state on a reusable connection when
             # the underlying request setup fails.
-            self._sentrysdk_headers_to_skip = None  # type: ignore[attr-defined]
+            self._sentrysdk_headers_to_skip = None  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
             raise
 
         return rv
@@ -224,24 +224,24 @@ def _patch_aws_connection() -> None:
     recorded existing `sentry-trace` and signed field names.
     """
     if AWSHTTPConnection is not None:
-        AWSHTTPConnection.putheader = _get_wrapped_putheader(  # type: ignore[method-assign]
+        AWSHTTPConnection.putheader = _get_wrapped_putheader(  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
             AWSHTTPConnection.putheader
         )
-        AWSHTTPConnection.endheaders = _get_wrapped_endheaders(  # type: ignore[method-assign]
+        AWSHTTPConnection.endheaders = _get_wrapped_endheaders(  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
             AWSHTTPConnection.endheaders
         )
-        AWSHTTPConnection.putrequest = _get_wrapped_putrequest(  # type: ignore[method-assign]
+        AWSHTTPConnection.putrequest = _get_wrapped_putrequest(  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
             AWSHTTPConnection.putrequest
         )
 
     if AWSHTTPSConnection is not None:
-        AWSHTTPSConnection.putheader = _get_wrapped_putheader(  # type: ignore[method-assign]
+        AWSHTTPSConnection.putheader = _get_wrapped_putheader(  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
             AWSHTTPSConnection.putheader
         )
-        AWSHTTPSConnection.endheaders = _get_wrapped_endheaders(  # type: ignore[method-assign]
+        AWSHTTPSConnection.endheaders = _get_wrapped_endheaders(  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
             AWSHTTPSConnection.endheaders
         )
-        AWSHTTPSConnection.putrequest = _get_wrapped_putrequest(  # type: ignore[method-assign]
+        AWSHTTPSConnection.putrequest = _get_wrapped_putrequest(  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
             AWSHTTPSConnection.putrequest
         )
 
@@ -306,7 +306,7 @@ def _install_httplib() -> None:
                 name="%s %s"
                 % (
                     method,
-                    parsed_url.url if parsed_url else SENSITIVE_DATA_SUBSTITUTE,
+                    parsed_url.url if parsed_url else SENSITIVE_DATA_SUBSTITUTE,  # ty: ignore[redundant-condition]
                 ),
                 attributes={
                     "sentry.origin": "auto.http.stdlib.httplib",
@@ -355,10 +355,10 @@ def _install_httplib() -> None:
                 )
                 self.putheader(key, value)
         elif should_propagate_trace(client, real_url):
-            self._sentrysdk_real_url = real_url  # type: ignore[attr-defined]
+            self._sentrysdk_real_url = real_url  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
 
-        self._sentrysdk_span = span  # type: ignore[attr-defined]
-        self._sentrysdk_breadcrumb = breadcrumb  # type: ignore[attr-defined]
+        self._sentrysdk_span = span  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
+        self._sentrysdk_breadcrumb = breadcrumb  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
 
         return rv
 
@@ -398,7 +398,7 @@ def _install_httplib() -> None:
         # read, don't finish the span just yet, but save it for ending it later.
         has_body = rv.chunked or (rv.length is not None and rv.length > 0)
         if has_body:
-            rv._sentrysdk_span = span  # type: ignore[attr-defined]
+            rv._sentrysdk_span = span  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
         else:
             _complete_span(span)
 
@@ -418,7 +418,7 @@ def _install_httplib() -> None:
             # so we can't just end the span when read() is done. Instead,
             # try to figure out whether the response body has been fully read.
             if span and (self.fp is None or self.closed):
-                self._sentrysdk_span = None  # type: ignore[attr-defined]
+                self._sentrysdk_span = None  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
                 _complete_span(span)
 
     def close(self: "HTTPResponse") -> None:
@@ -430,14 +430,14 @@ def _install_httplib() -> None:
         finally:
             span = getattr(self, "_sentrysdk_span", None)
             if span is not None:
-                self._sentrysdk_span = None  # type: ignore[attr-defined]
+                self._sentrysdk_span = None  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
                 _complete_span(span)
 
     _patch_aws_connection()
     HTTPConnection.putrequest = putrequest  # type: ignore[method-assign]
     HTTPConnection.getresponse = getresponse  # type: ignore[method-assign]
     HTTPResponse.read = read  # type: ignore[method-assign]
-    HTTPResponse.close = close  # type: ignore[assignment,method-assign]
+    HTTPResponse.close = close  # type: ignore[assignment,method-assign]  # ty: ignore[invalid-assignment]
 
 
 def _init_argument(
@@ -484,10 +484,10 @@ def _install_subprocess() -> None:
         self: "subprocess.Popen[Any]", *a: "Any", **kw: "Any"
     ) -> None:
         # Convert from tuple to list to be able to set values.
-        a = list(a)
+        a = list(a)  # ty: ignore[invalid-assignment]
 
-        args = _init_argument(a, kw, "args", 0) or []
-        cwd = _init_argument(a, kw, "cwd", 9)
+        args = _init_argument(a, kw, "args", 0) or []  # ty: ignore[invalid-argument-type]
+        cwd = _init_argument(a, kw, "cwd", 9)  # ty: ignore[invalid-argument-type]
 
         # if args is not a list or tuple (and e.g. some iterator instead),
         # let's not use it at all. There are too many things that can go wrong
@@ -529,7 +529,7 @@ def _install_subprocess() -> None:
             ):
                 if env is None:
                     env = _init_argument(
-                        a,
+                        a,  # ty: ignore[invalid-argument-type]
                         kw,
                         "env",
                         10,
@@ -543,7 +543,7 @@ def _install_subprocess() -> None:
 
             return rv
 
-    subprocess.Popen.__init__ = sentry_patched_popen_init  # type: ignore
+    subprocess.Popen.__init__ = sentry_patched_popen_init
 
     old_popen_wait = subprocess.Popen.wait
 
@@ -563,7 +563,7 @@ def _install_subprocess() -> None:
             span.set_attribute(SPANDATA.PROCESS_PID, self.pid)
             return old_popen_wait(self, *a, **kw)
 
-    subprocess.Popen.wait = sentry_patched_popen_wait  # type: ignore
+    subprocess.Popen.wait = sentry_patched_popen_wait
 
     old_popen_communicate = subprocess.Popen.communicate
 
@@ -583,7 +583,7 @@ def _install_subprocess() -> None:
             span.set_attribute(SPANDATA.PROCESS_PID, self.pid)
             return old_popen_communicate(self, *a, **kw)
 
-    subprocess.Popen.communicate = sentry_patched_popen_communicate  # type: ignore
+    subprocess.Popen.communicate = sentry_patched_popen_communicate
 
 
 def get_subprocess_traceparent_headers() -> "EnvironHeaders":

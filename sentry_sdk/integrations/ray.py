@@ -56,7 +56,7 @@ def _insert_sentry_tracing_in_signature(func: "Callable[..., Any]") -> None:
     else:
         params.append(sentry_tracing_param)
 
-    func.__signature__ = signature.replace(parameters=params)  # type: ignore[attr-defined]
+    func.__signature__ = signature.replace(parameters=params)  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
 
 
 def _patch_ray_remote() -> None:

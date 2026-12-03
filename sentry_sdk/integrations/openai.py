@@ -128,8 +128,8 @@ class OpenAIIntegration(Integration):
         version = parse_version(OPENAI_VERSION)
         _check_minimum_version(OpenAIIntegration, version)
 
-        Completions.create = _wrap_chat_completion_create(Completions.create)  # type: ignore[assignment,method-assign]
-        AsyncCompletions.create = _wrap_async_chat_completion_create(  # type: ignore[assignment,method-assign]
+        Completions.create = _wrap_chat_completion_create(Completions.create)  # type: ignore[assignment,method-assign]  # ty: ignore[invalid-assignment]
+        AsyncCompletions.create = _wrap_async_chat_completion_create(  # type: ignore[assignment,method-assign]  # ty: ignore[invalid-assignment]
             AsyncCompletions.create
         )
 
@@ -138,7 +138,7 @@ class OpenAIIntegration(Integration):
 
         if RESPONSES_API_ENABLED:
             Responses.create = _wrap_responses_create(Responses.create)  # type: ignore[method-assign]
-            AsyncResponses.create = _wrap_async_responses_create(AsyncResponses.create)  # type: ignore[assignment,method-assign]
+            AsyncResponses.create = _wrap_async_responses_create(AsyncResponses.create)  # type: ignore[assignment,method-assign]  # ty: ignore[invalid-assignment]
 
     def count_tokens(self: "OpenAIIntegration", s: str) -> int:
         if self.tiktoken_encoding is None:
@@ -626,7 +626,7 @@ def _set_common_output_data(
         if client.options["data_collection"]["gen_ai"]["outputs"]:
             response_text = [
                 choice.message.model_dump()
-                for choice in response.choices
+                for choice in response.choices  # ty: ignore[not-iterable]
                 if choice.message is not None
             ]
             if len(response_text) > 0:
@@ -656,14 +656,14 @@ def _set_common_output_data(
         if client.options["data_collection"]["gen_ai"]["outputs"]:
             for output in response.output:
                 if output.type == "function_call":
-                    output_messages["tool"].append(output.dict())
+                    output_messages["tool"].append(output.dict())  # ty: ignore[deprecated]
                 elif output.type == "message":
                     for output_message in output.content:
                         try:
-                            output_messages["response"].append(output_message.text)  # type: ignore[union-attr]
+                            output_messages["response"].append(output_message.text)  # type: ignore[union-attr]  # ty: ignore[missing-union-attribute]
                         except AttributeError:
                             # Unknown output message type, just return the json
-                            output_messages["response"].append(output_message.dict())
+                            output_messages["response"].append(output_message.dict())  # ty: ignore[deprecated]
 
             if len(output_messages["tool"]) > 0:
                 set_data_normalized(

@@ -442,7 +442,7 @@ def tween_factory(handler, registry):
             mroute = request.matched_route
             if mroute and mroute.name in ("index",):
                 return Response("bad request", status_code=400)
-        return response
+        return response  # ty: ignore[possibly-unresolved-reference]
 
     return tween
 

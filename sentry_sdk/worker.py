@@ -244,7 +244,7 @@ class AsyncWorker(Worker):
 
     def flush(  # type: ignore[override]
         self, timeout: float, callback: "Optional[Any]" = None
-    ) -> "Optional[asyncio.Task[None]]":
+    ) -> "Optional[asyncio.Task[None]]":  # ty: ignore[incompatible-method-override]
         if self.is_alive and timeout > 0.0 and self._loop and self._loop.is_running():
             with mark_sentry_task_internal():
                 return self._loop.create_task(self._wait_flush(timeout, callback))

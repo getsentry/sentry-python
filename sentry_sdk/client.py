@@ -791,7 +791,7 @@ class _Client(BaseClient):
         # Construct envelope item without sending it to report lost bytes
         item = None
         with capture_internal_exceptions():
-            item = batcher_cls._to_envelope_item([telemetry])  # type: ignore[list-item]
+            item = batcher_cls._to_envelope_item([telemetry])  # type: ignore[list-item]  # ty: ignore[invalid-argument-type]
 
         self.transport.record_lost_event(reason, data_category=data_category, item=item)
 
@@ -824,13 +824,13 @@ class _Client(BaseClient):
 
         elif ty == "span":
             before_send = get_before_send_span(self.options)
-            serialized = telemetry._to_json()  # type: ignore[union-attr]
+            serialized = telemetry._to_json()  # type: ignore[union-attr]  # ty: ignore[missing-union-attribute]
 
         if before_send is not None:
             exception_raised_in_before_send_func = False
             with capture_internal_exceptions():
                 try:
-                    serialized = before_send(serialized, {})  # type: ignore[arg-type]
+                    serialized = before_send(serialized, {})  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type, possibly-unresolved-reference]
                 except Exception:
                     exception_raised_in_before_send_func = True
                     raise
@@ -840,7 +840,7 @@ class _Client(BaseClient):
                     self._record_lost_telemetry("callback_error", ty, telemetry)  # type: ignore[arg-type]
                     return
                 if serialized is None:
-                    self._record_lost_telemetry("before_send", ty, telemetry)  # type: ignore[arg-type]
+                    self._record_lost_telemetry("before_send", ty, telemetry)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
                     return
 
             elif ty == "span" and isinstance(telemetry, Span):
@@ -853,7 +853,7 @@ class _Client(BaseClient):
                 # be altered though (e.g. to sanitize). Only allow changes to
                 # name and attributes.
                 if isinstance(serialized, dict) and "name" in serialized:
-                    telemetry.name = serialized["name"]  # type: ignore[typeddict-item]
+                    telemetry.name = serialized["name"]  # type: ignore[typeddict-item]  # ty: ignore[invalid-assignment]
                     telemetry._attributes = {}
                     for k, v in (serialized.get("attributes") or {}).items():
                         telemetry.set_attribute(k, v)
@@ -987,7 +987,7 @@ class _Client(BaseClient):
                 return
             await self.flush_async(timeout=timeout, callback=callback)
             self._close_components()
-            kill_task = self.transport.kill()  # type: ignore
+            kill_task = self.transport.kill()
             if kill_task is not None:
                 await kill_task
             self.transport = None
@@ -1037,7 +1037,7 @@ class _Client(BaseClient):
             if timeout is None:
                 timeout = self.options["shutdown_timeout"]
             self._flush_components()
-            flush_task = self.transport.flush(timeout=timeout, callback=callback)  # type: ignore
+            flush_task = self.transport.flush(timeout=timeout, callback=callback)
             if flush_task is not None:
                 await flush_task
 

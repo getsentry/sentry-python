@@ -1597,7 +1597,7 @@ class ClientConstructor:
         environment: "Optional[str]" = None,
         server_name: "Optional[str]" = None,
         shutdown_timeout: float = 2,
-        integrations: "Sequence[sentry_sdk.integrations.Integration]" = [],
+        integrations: "Sequence[sentry_sdk.integrations.Integration]" = [],  # ty: ignore[possibly-missing-submodule]
         ignore_spans: "Optional[IgnoreSpansConfig]" = None,
         in_app_include: "List[str]" = [],
         in_app_exclude: "List[str]" = [],
@@ -1625,7 +1625,7 @@ class ClientConstructor:
         profile_lifecycle: 'Literal["manual", "trace"]' = "manual",
         profile_session_sample_rate: "Optional[float]" = None,
         auto_enabling_integrations: bool = True,
-        disabled_integrations: "Optional[Sequence[Union[sentry_sdk.integrations.Integration, type[sentry_sdk.integrations.Integration]]]]" = None,
+        disabled_integrations: "Optional[Sequence[Union[sentry_sdk.integrations.Integration, type[sentry_sdk.integrations.Integration]]]]" = None,  # ty: ignore[possibly-missing-submodule]
         auto_session_tracking: bool = True,
         send_client_reports: bool = True,
         _experiments: "Experiments" = {},

@@ -646,7 +646,7 @@ def test_apply_async_no_args(init_celery):
     except TypeError:
         pytest.fail("Calling `apply_async` without arguments raised a TypeError")
 
-    assert result.get() == "success"
+    assert result.get() == "success"  # ty: ignore[possibly-unresolved-reference]
 
 
 @pytest.mark.parametrize("routing_key", ("celery", "custom"))

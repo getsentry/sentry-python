@@ -23,7 +23,7 @@ def _get_receiver_name(receiver: "Callable[..., Any]") -> str:
         receiver, "func"
     ):  # certain functions (like partials) don't have a name
         if hasattr(receiver, "func") and hasattr(receiver.func, "__name__"):
-            name = "partial(<function " + receiver.func.__name__ + ">)"
+            name = "partial(<function " + receiver.func.__name__ + ">)"  # ty: ignore[unsupported-operator]
 
     if (
         name == ""
@@ -31,9 +31,9 @@ def _get_receiver_name(receiver: "Callable[..., Any]") -> str:
         return str(receiver)
 
     if hasattr(receiver, "__module__"):  # prepend with module, if there is one
-        name = receiver.__module__ + "." + name
+        name = receiver.__module__ + "." + name  # ty: ignore[unsupported-operator]
 
-    return name
+    return name  # ty: ignore[invalid-explicit-return]
 
 
 def patch_signals() -> None:

@@ -14,7 +14,7 @@ def test_is_enabled(sentry_init, capture_events, uninstall_integration):
     uninstall_integration(UnleashIntegration.identifier)
 
     with mock_unleash_client():
-        client = UnleashClient()  # type: ignore[arg-type]
+        client = UnleashClient()  # type: ignore[arg-type]  # ty: ignore[missing-argument]
         sentry_init(integrations=[UnleashIntegration()])
         client.is_enabled("hello")
         client.is_enabled("world")
@@ -37,7 +37,7 @@ def test_is_enabled_threaded(sentry_init, capture_events, uninstall_integration)
     uninstall_integration(UnleashIntegration.identifier)
 
     with mock_unleash_client():
-        client = UnleashClient()  # type: ignore[arg-type]
+        client = UnleashClient()  # type: ignore[arg-type]  # ty: ignore[missing-argument]
         sentry_init(integrations=[UnleashIntegration()])
         events = capture_events()
 
@@ -87,7 +87,7 @@ def test_is_enabled_asyncio(sentry_init, capture_events, uninstall_integration):
     uninstall_integration(UnleashIntegration.identifier)
 
     with mock_unleash_client():
-        client = UnleashClient()  # type: ignore[arg-type]
+        client = UnleashClient()  # type: ignore[arg-type]  # ty: ignore[missing-argument]
         sentry_init(integrations=[UnleashIntegration()])
         events = capture_events()
 
@@ -134,13 +134,13 @@ def test_is_enabled_asyncio(sentry_init, capture_events, uninstall_integration):
 
 def test_wraps_original(sentry_init, uninstall_integration):
     with mock_unleash_client():
-        client = UnleashClient()  # type: ignore[arg-type]
+        client = UnleashClient()  # type: ignore[arg-type]  # ty: ignore[missing-argument]
 
         mock_is_enabled = mock.Mock(return_value=random() < 0.5)
         client.is_enabled = mock_is_enabled
 
         uninstall_integration(UnleashIntegration.identifier)
-        sentry_init(integrations=[UnleashIntegration()])  # type: ignore
+        sentry_init(integrations=[UnleashIntegration()])
 
     res = client.is_enabled("test-flag", "arg", kwarg=1)
     assert res == mock_is_enabled.return_value
@@ -152,12 +152,12 @@ def test_wraps_original(sentry_init, uninstall_integration):
 
 def test_wrapper_attributes(sentry_init, uninstall_integration):
     with mock_unleash_client():
-        client = UnleashClient()  # type: ignore[arg-type]
+        client = UnleashClient()  # type: ignore[arg-type]  # ty: ignore[missing-argument]
 
         original_is_enabled = client.is_enabled
 
         uninstall_integration(UnleashIntegration.identifier)
-        sentry_init(integrations=[UnleashIntegration()])  # type: ignore
+        sentry_init(integrations=[UnleashIntegration()])
 
         # Mock clients methods have not lost their qualified names after decoration.
         assert client.is_enabled.__name__ == "is_enabled"
@@ -177,7 +177,7 @@ def test_unleash_span_integration(
             integrations=[UnleashIntegration()],
         )
 
-        client = UnleashClient()  # type: ignore[arg-type]
+        client = UnleashClient()  # type: ignore[arg-type]  # ty: ignore[missing-argument]
 
         items = capture_items("span")
         with sentry_sdk.start_span(name="bar"):

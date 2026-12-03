@@ -779,10 +779,11 @@ def test_langgraph_message_role_mapping(
 
     # Find messages with specific content to verify role mapping
     ai_message = next(
-        (msg for msg in stored_messages if msg.get("content") == "Hi there!"), None
+        (msg for msg in stored_messages if msg.get("content") == "Hi there!"),  # ty: ignore[possibly-unresolved-reference]
+        None,
     )
     assistant_message = next(
-        (msg for msg in stored_messages if msg.get("content") == "How can I help?"),
+        (msg for msg in stored_messages if msg.get("content") == "How can I help?"),  # ty: ignore[possibly-unresolved-reference]
         None,
     )
 
@@ -795,7 +796,7 @@ def test_langgraph_message_role_mapping(
         assert assistant_message["role"] == "assistant"
 
     # Verify no "ai" roles remain
-    roles = [msg["role"] for msg in stored_messages if "role" in msg]
+    roles = [msg["role"] for msg in stored_messages if "role" in msg]  # ty: ignore[possibly-unresolved-reference]
     assert "ai" not in roles
 
 

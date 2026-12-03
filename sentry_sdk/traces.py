@@ -95,7 +95,7 @@ class _AgentFrameworkChatGenerationContext:
         self,
         name: str,
         attributes: "Optional[Attributes]" = None,
-        parent_span: "Optional[Span]" = _DEFAULT_PARENT_SPAN,  # type: ignore[assignment]
+        parent_span: "Optional[Span]" = _DEFAULT_PARENT_SPAN,  # type: ignore[assignment]  # ty: ignore[invalid-parameter-default]
         active: bool = True,
     ):
         self._span = start_span(
@@ -132,7 +132,7 @@ class _AgentFrameworkChatGenerationContext:
 def start_span(
     name: str,
     attributes: "Optional[Attributes]" = None,
-    parent_span: "Optional[Span]" = _DEFAULT_PARENT_SPAN,  # type: ignore[assignment]
+    parent_span: "Optional[Span]" = _DEFAULT_PARENT_SPAN,  # type: ignore[assignment]  # ty: ignore[invalid-parameter-default]
     active: bool = True,
     links: "Optional[list[SpanLink]]" = None,
 ) -> "Span":
@@ -603,7 +603,7 @@ class NoOpSpan(Span):
         sample_rand: "Optional[float]" = None,
         sample_rate: "Optional[float]" = None,
     ) -> None:
-        self._name = name  # type: ignore[assignment]
+        self._name = name  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
         self._attributes = {}
         if attributes is not None and "sentry.segment.name.source" in attributes:
             self.set_attribute(

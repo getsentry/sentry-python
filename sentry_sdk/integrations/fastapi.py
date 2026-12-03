@@ -30,7 +30,7 @@ except DidNotEnable:
     raise DidNotEnable("Starlette is not installed or incompatible")
 
 try:
-    import fastapi  # type: ignore
+    import fastapi
     from fastapi import __version__ as FASTAPI_VERSION
 except ImportError:
     raise DidNotEnable("FastAPI is not installed or incompatible")
@@ -162,7 +162,7 @@ def patch_get_request_handler() -> None:
         if (
             dependant
             and dependant.call is not None
-            and not iscoroutinefunction(dependant.call)
+            and not iscoroutinefunction(dependant.call)  # ty: ignore[deprecated]
         ):
             dependant.call = _wrap_sync_handler(dependant.call)
 

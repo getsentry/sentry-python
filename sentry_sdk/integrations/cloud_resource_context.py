@@ -193,12 +193,12 @@ class CloudResourceContextIntegration(Integration):
                 cls.gcp_metadata = gcp_metadata
 
             try:
-                ctx["cloud.account.id"] = gcp_metadata["project"]["projectId"]
+                ctx["cloud.account.id"] = gcp_metadata["project"]["projectId"]  # ty: ignore[not-subscriptable]
             except Exception:
                 pass
 
             try:
-                ctx["cloud.availability_zone"] = gcp_metadata["instance"]["zone"].split(
+                ctx["cloud.availability_zone"] = gcp_metadata["instance"]["zone"].split(  # ty: ignore[not-subscriptable]
                     "/"
                 )[-1]
             except Exception:
@@ -206,12 +206,12 @@ class CloudResourceContextIntegration(Integration):
 
             try:
                 # only populated in google cloud run
-                ctx["cloud.region"] = gcp_metadata["instance"]["region"].split("/")[-1]
+                ctx["cloud.region"] = gcp_metadata["instance"]["region"].split("/")[-1]  # ty: ignore[not-subscriptable]
             except Exception:
                 pass
 
             try:
-                ctx["host.id"] = gcp_metadata["instance"]["id"]
+                ctx["host.id"] = gcp_metadata["instance"]["id"]  # ty: ignore[not-subscriptable]
             except Exception:
                 pass
 

@@ -252,7 +252,7 @@ def test_functions_to_trace_signature_unchanged_sync(sentry_init):
     def _some_function_traced_stream(a, b, c):
         pass
 
-    assert inspect.getcallargs(_some_function, 1, 2, 3) == inspect.getcallargs(
+    assert inspect.getcallargs(_some_function, 1, 2, 3) == inspect.getcallargs(  # ty: ignore[deprecated]
         _some_function_traced_stream, 1, 2, 3
     )
 
@@ -270,6 +270,6 @@ async def test_functions_to_trace_signature_unchanged_async(sentry_init):
     async def _some_function_traced_stream(a, b, c):
         pass
 
-    assert inspect.getcallargs(_some_function, 1, 2, 3) == inspect.getcallargs(
+    assert inspect.getcallargs(_some_function, 1, 2, 3) == inspect.getcallargs(  # ty: ignore[deprecated]
         _some_function_traced_stream, 1, 2, 3
     )

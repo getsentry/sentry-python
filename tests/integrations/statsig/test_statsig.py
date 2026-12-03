@@ -159,7 +159,7 @@ def test_wraps_original(sentry_init, uninstall_integration):
         sentry_init(integrations=[StatsigIntegration()])  # wraps check_gate.
         user = StatsigUser(user_id="user-id")
 
-        res = statsig.check_gate(user, "test-flag", "extra-arg", kwarg=1)  # type: ignore[arg-type]
+        res = statsig.check_gate(user, "test-flag", "extra-arg", kwarg=1)  # type: ignore[arg-type]  # ty: ignore[too-many-positional-arguments, unknown-argument]
 
         assert res == flag_value
         assert mock_check_gate.call_args == (  # type: ignore[attr-defined]

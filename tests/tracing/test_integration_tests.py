@@ -91,12 +91,12 @@ def test_continue_trace(sentry_init, capture_items, parent_sampled, sample_rate)
         parent_sample_rate = "0.001"
 
     headers = {
-        "sentry-trace": f"{trace_id}-{parent_span_id}{sampled_flag}",
+        "sentry-trace": f"{trace_id}-{parent_span_id}{sampled_flag}",  # ty: ignore[possibly-unresolved-reference]
         "baggage": (
             "other-vendor-value-1=foo;bar;baz,"
             f"sentry-trace_id={trace_id},"
             "sentry-public_key=49d0f7386ad645858ae85020e393bef3,"
-            f"sentry-sample_rate={parent_sample_rate},"
+            f"sentry-sample_rate={parent_sample_rate},"  # ty: ignore[possibly-unresolved-reference]
             "sentry-user_id=Amelie,"
             "sentry-sample_rand=0.250000,"
             "other-vendor-value-2=foo;bar;"
@@ -118,10 +118,10 @@ def test_continue_trace(sentry_init, capture_items, parent_sampled, sample_rate)
         assert not baggage.mutable
 
         if parent_sampled is not None:
-            expected_sample_rate = parent_sample_rate
+            expected_sample_rate = parent_sample_rate  # ty: ignore[possibly-unresolved-reference]
         else:
             if sample_rate is None:
-                expected_sample_rate = parent_sample_rate
+                expected_sample_rate = parent_sample_rate  # ty: ignore[possibly-unresolved-reference]
             else:
                 expected_sample_rate = str(sample_rate)
 
@@ -168,10 +168,10 @@ def test_continue_trace(sentry_init, capture_items, parent_sampled, sample_rate)
         )
 
         if parent_sampled is not None:
-            expected_sample_rate = parent_sample_rate
+            expected_sample_rate = parent_sample_rate  # ty: ignore[possibly-unresolved-reference]
         else:
             if sample_rate is None:
-                expected_sample_rate = parent_sample_rate
+                expected_sample_rate = parent_sample_rate  # ty: ignore[possibly-unresolved-reference]
             else:
                 expected_sample_rate = str(sample_rate)
 

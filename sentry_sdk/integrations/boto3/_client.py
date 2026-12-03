@@ -44,7 +44,7 @@ except ImportError:
     raise DidNotEnable("botocore not installed")
 
 
-@contextmanager
+@contextmanager  # ty: ignore[deprecated]
 def _activate_client_span(
     span: "Span",
 ) -> "Iterator[Span]":
@@ -172,5 +172,5 @@ def _patch_botocore_client() -> None:
             span.end()
         return parsed
 
-    BaseClient.__init__ = sentry_patched_init  # type: ignore
+    BaseClient.__init__ = sentry_patched_init
     BaseClient._make_api_call = sentry_patched_make_api_call  # type: ignore

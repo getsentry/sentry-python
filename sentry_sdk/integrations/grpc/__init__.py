@@ -31,13 +31,13 @@ if TYPE_CHECKING:
 else:
     # Fake ParamSpec
     class ParamSpec:
-        def __init__(self, _):
+        def __init__(self, _: "Any") -> None:
             self.args = None
             self.kwargs = None
 
     # Callable[anything] will return None
     class _Callable:
-        def __getitem__(self, _):
+        def __getitem__(self, _: "Any") -> None:
             return None
 
     # Make instances
@@ -104,9 +104,9 @@ def _wrap_channel_async(
     "Wrapper for asynchronous secure and insecure channel."
 
     @wraps(func)
-    def patched_channel(  # type: ignore
+    def patched_channel(
         *args: "P.args",
-        interceptors: "Optional[Sequence[grpc.aio.ClientInterceptor]]" = None,
+        interceptors: "Optional[Sequence[grpc.aio.ClientInterceptor]]" = None,  # ty: ignore[invalid-paramspec]
         **kwargs: "P.kwargs",
     ) -> "Channel":
         sentry_interceptors = [
@@ -123,9 +123,9 @@ def _wrap_sync_server(func: "Callable[P, Server]") -> "Callable[P, Server]":
     """Wrapper for synchronous server."""
 
     @wraps(func)
-    def patched_server(  # type: ignore
+    def patched_server(
         *args: "P.args",
-        interceptors: "Optional[Sequence[grpc.ServerInterceptor]]" = None,
+        interceptors: "Optional[Sequence[grpc.ServerInterceptor]]" = None,  # ty: ignore[invalid-paramspec]
         **kwargs: "P.kwargs",
     ) -> "Server":
         interceptors = [
@@ -144,16 +144,16 @@ def _wrap_async_server(func: "Callable[P, AsyncServer]") -> "Callable[P, AsyncSe
     """Wrapper for asynchronous server."""
 
     @wraps(func)
-    def patched_aio_server(  # type: ignore
+    def patched_aio_server(
         *args: "P.args",
-        interceptors: "Optional[Sequence[grpc.ServerInterceptor]]" = None,
+        interceptors: "Optional[Sequence[grpc.ServerInterceptor]]" = None,  # ty: ignore[invalid-paramspec]
         **kwargs: "P.kwargs",
     ) -> "Server":
         server_interceptor = AsyncServerInterceptor()
         interceptors = [
             server_interceptor,
             *(interceptors or []),
-        ]
+        ]  # ty: ignore[invalid-assignment]
 
         try:
             # We prefer interceptors as a list because of compatibility with
@@ -161,7 +161,7 @@ def _wrap_async_server(func: "Callable[P, AsyncServer]") -> "Callable[P, AsyncSe
             # However, prior to grpc 1.42.0, only tuples were accepted, so we
             # have no choice there.
             if GRPC_VERSION is not None and GRPC_VERSION < (1, 42, 0):
-                interceptors = tuple(interceptors)
+                interceptors = tuple(interceptors)  # ty: ignore[invalid-argument-type]
         except Exception:
             pass
 
@@ -177,12 +177,12 @@ class GRPCIntegration(Integration):
     def setup_once() -> None:
         _check_minimum_version(GRPCIntegration, GRPC_VERSION)
 
-        grpc.insecure_channel = _wrap_channel_sync(grpc.insecure_channel)
-        grpc.secure_channel = _wrap_channel_sync(grpc.secure_channel)
-        grpc.intercept_channel = _wrap_intercept_channel(grpc.intercept_channel)
+        grpc.insecure_channel = _wrap_channel_sync(grpc.insecure_channel)  # ty: ignore[invalid-assignment]
+        grpc.secure_channel = _wrap_channel_sync(grpc.secure_channel)  # ty: ignore[invalid-assignment]
+        grpc.intercept_channel = _wrap_intercept_channel(grpc.intercept_channel)  # ty: ignore[invalid-assignment]
 
-        grpc.aio.insecure_channel = _wrap_channel_async(grpc.aio.insecure_channel)
-        grpc.aio.secure_channel = _wrap_channel_async(grpc.aio.secure_channel)
+        grpc.aio.insecure_channel = _wrap_channel_async(grpc.aio.insecure_channel)  # ty: ignore[invalid-assignment]
+        grpc.aio.secure_channel = _wrap_channel_async(grpc.aio.secure_channel)  # ty: ignore[invalid-assignment]
 
-        grpc.server = _wrap_sync_server(grpc.server)
-        grpc.aio.server = _wrap_async_server(grpc.aio.server)
+        grpc.server = _wrap_sync_server(grpc.server)  # ty: ignore[invalid-assignment]
+        grpc.aio.server = _wrap_async_server(grpc.aio.server)  # ty: ignore[invalid-assignment]

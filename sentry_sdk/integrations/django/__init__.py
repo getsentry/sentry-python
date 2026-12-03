@@ -352,7 +352,7 @@ def _patch_drf() -> None:
 
 def _patch_channels() -> None:
     try:
-        from channels.http import AsgiHandler  # type: ignore  # noqa: PLC0415
+        from channels.http import AsgiHandler  # noqa: PLC0415
     except ImportError:
         return
 
@@ -658,7 +658,7 @@ def _patch_response_for_exception() -> None:
 class DjangoRequestExtractor(RequestExtractor):
     def __init__(self, request: "Union[WSGIRequest, ASGIRequest]") -> None:
         try:
-            drf_request = request._sentry_drf_request_backref()
+            drf_request = request._sentry_drf_request_backref()  # ty: ignore[missing-union-attribute]
             if drf_request is not None:
                 request = drf_request
         except AttributeError:
@@ -666,7 +666,7 @@ class DjangoRequestExtractor(RequestExtractor):
         self.request = request
 
     def env(self) -> "Dict[str, str]":
-        return self.request.META
+        return self.request.META  # ty: ignore[missing-union-attribute]
 
     def cookies(self) -> "Dict[str, Union[str, AnnotatedValue]]":
         privacy_cookies = [
@@ -675,7 +675,7 @@ class DjangoRequestExtractor(RequestExtractor):
         ]
 
         clean_cookies: "Dict[str, Union[str, AnnotatedValue]]" = {}
-        for key, val in self.request.COOKIES.items():
+        for key, val in self.request.COOKIES.items():  # ty: ignore[missing-union-attribute]
             if key in privacy_cookies:
                 clean_cookies[key] = SENSITIVE_DATA_SUBSTITUTE
             else:
@@ -684,20 +684,20 @@ class DjangoRequestExtractor(RequestExtractor):
         return clean_cookies
 
     def raw_data(self) -> bytes:
-        return self.request.body
+        return self.request.body  # ty: ignore[missing-union-attribute]
 
     def form(self) -> "QueryDict":
-        return self.request.POST
+        return self.request.POST  # ty: ignore[missing-union-attribute]
 
     def files(self) -> "MultiValueDict":
-        return self.request.FILES
+        return self.request.FILES  # ty: ignore[missing-union-attribute]
 
     def size_of_file(self, file: "Any") -> int:
         return file.size
 
     def parsed_body(self) -> "Optional[Dict[str, Any]]":
         try:
-            return self.request.data
+            return self.request.data  # ty: ignore[missing-union-attribute]
         except Exception:
             return RequestExtractor.parsed_body(self)
 

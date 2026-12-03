@@ -25,7 +25,7 @@ from agents.items import (
 from agents.models.openai_responses import OpenAIResponsesModel
 from agents.tool import HostedMCPTool
 from openai import AsyncOpenAI, InternalServerError
-from openai.types.responses.tool_param import CodeInterpreter, ImageGeneration
+from openai.types.responses.tool_param import ImageGeneration
 
 from sentry_sdk.integrations import DidNotEnable
 
@@ -303,9 +303,7 @@ async def test_tool_definitions(
             )
         ),
         CodeInterpreterTool(
-            tool_config=cast(
-                CodeInterpreter, {"type": "code_interpreter", "container": "python"}
-            )
+            tool_config={"type": "code_interpreter", "container": "python"}
         ),
         LocalShellTool(executor=lambda req: "ok"),
     ]

@@ -26,7 +26,7 @@ try:
     from builtins import BaseExceptionGroup
 except ImportError:
     # Python 3.10 and below
-    BaseExceptionGroup = None  # type: ignore
+    BaseExceptionGroup = None
 
 try:
     from importlib import metadata as importlib_metadata
@@ -710,7 +710,7 @@ def single_exception_from_error_tuple(
         mechanism.copy() if mechanism else {"type": "generic", "handled": True}
     )
     if exception_id is not None:
-        exception_value["mechanism"]["exception_id"] = exception_id
+        exception_value["mechanism"]["exception_id"] = exception_id  # ty: ignore[invalid-assignment]
 
     if exc_value is not None:
         errno = get_errno(exc_value)
@@ -718,7 +718,7 @@ def single_exception_from_error_tuple(
         errno = None
 
     if errno is not None:
-        exception_value["mechanism"].setdefault("meta", {}).setdefault(
+        exception_value["mechanism"].setdefault("meta", {}).setdefault(  # ty: ignore[no-matching-overload]
             "errno", {}
         ).setdefault("number", errno)
 
@@ -727,7 +727,7 @@ def single_exception_from_error_tuple(
 
     is_root_exception = exception_id == 0
     if not is_root_exception and parent_id is not None:
-        exception_value["mechanism"]["parent_id"] = parent_id
+        exception_value["mechanism"]["parent_id"] = parent_id  # ty: ignore[invalid-assignment]
         exception_value["mechanism"]["type"] = "chained"
 
     if is_root_exception and "type" not in exception_value["mechanism"]:
@@ -882,7 +882,7 @@ def exceptions_from_error(
     exception_source = None
 
     should_suppress_context = (
-        hasattr(exc_value, "__suppress_context__") and exc_value.__suppress_context__  # type: ignore
+        hasattr(exc_value, "__suppress_context__") and exc_value.__suppress_context__
     )
     if should_suppress_context:
         has_explicit_causing_exception = (
@@ -892,7 +892,7 @@ def exceptions_from_error(
         )
         if has_explicit_causing_exception:
             exception_source = "__cause__"
-            causing_exception = exc_value.__cause__  # type: ignore
+            causing_exception = exc_value.__cause__
     else:
         has_implicit_causing_exception = (
             exc_value
@@ -901,7 +901,7 @@ def exceptions_from_error(
         )
         if has_implicit_causing_exception:
             exception_source = "__context__"
-            causing_exception = exc_value.__context__  # type: ignore
+            causing_exception = exc_value.__context__
 
     if causing_exception:
         (exception_id, child_exceptions) = exceptions_from_error(
@@ -1326,9 +1326,9 @@ def qualname_from_function(func: "Callable[..., Any]") -> "Optional[str]":
             func = partial_method.func
 
     if hasattr(func, "__qualname__"):
-        func_qualname = func.__qualname__
+        func_qualname = func.__qualname__  # ty: ignore[invalid-assignment]
     elif hasattr(func, "__name__"):
-        func_qualname = func.__name__
+        func_qualname = func.__name__  # ty: ignore[invalid-assignment]
 
     if func_qualname is not None:
         if hasattr(func, "__module__") and isinstance(func.__module__, str):
@@ -1454,7 +1454,7 @@ def sanitize_url(
     if split:
         return components
     else:
-        return urlunsplit(components)
+        return urlunsplit(components)  # ty: ignore[invalid-explicit-return]
 
 
 ParsedUrl = namedtuple("ParsedUrl", ["url", "query", "fragment"])
@@ -1588,7 +1588,7 @@ def _generate_installed_modules() -> "Iterator[Tuple[str, str]]":
 
         yielded = set()
         for dist in metadata.distributions():
-            name = dist.metadata.get("Name", None)  # type: ignore[attr-defined]
+            name = dist.metadata.get("Name", None)  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
             # `metadata` values may be `None`, see:
             # https://github.com/python/cpython/issues/91216
             # and
@@ -1670,18 +1670,18 @@ if TYPE_CHECKING:
 
     @overload
     def ensure_integration_enabled(
-        integration: "type[sentry_sdk.integrations.Integration]",
+        integration: "type[sentry_sdk.integrations.Integration]",  # ty: ignore[possibly-missing-submodule]
         original_function: "Callable[P, R]",
     ) -> "Callable[[Callable[P, R]], Callable[P, R]]": ...
 
     @overload
     def ensure_integration_enabled(
-        integration: "type[sentry_sdk.integrations.Integration]",
+        integration: "type[sentry_sdk.integrations.Integration]",  # ty: ignore[possibly-missing-submodule]
     ) -> "Callable[[Callable[P, None]], Callable[P, None]]": ...
 
 
 def ensure_integration_enabled(
-    integration: "type[sentry_sdk.integrations.Integration]",
+    integration: "type[sentry_sdk.integrations.Integration]",  # ty: ignore[possibly-missing-submodule]
     original_function: "Union[Callable[P, R], Callable[P, None]]" = _no_op,
 ) -> "Callable[[Callable[P, R]], Callable[P, R]]":
     """

@@ -19,8 +19,8 @@ except ImportError:
 
 
 class ClientInterceptor(
-    grpc.UnaryUnaryClientInterceptor,  # type: ignore
-    grpc.UnaryStreamClientInterceptor,  # type: ignore
+    grpc.UnaryUnaryClientInterceptor,
+    grpc.UnaryStreamClientInterceptor,
 ):
     def intercept_unary_unary(
         self: "ClientInterceptor",
@@ -28,7 +28,7 @@ class ClientInterceptor(
         client_call_details: "ClientCallDetails",
         request: "Message",
     ) -> "_UnaryOutcome":
-        method = client_call_details.method
+        method = client_call_details.method  # ty: ignore[missing-attribute]
 
         if sentry_sdk.get_current_span() is None:
             client_call_details = self._update_client_call_details_metadata_from_scope(
@@ -48,7 +48,7 @@ class ClientInterceptor(
             )
 
             response = continuation(client_call_details, request)
-            span.set_attribute(SPANDATA.RPC_RESPONSE_STATUS_CODE, response.code().name)
+            span.set_attribute(SPANDATA.RPC_RESPONSE_STATUS_CODE, response.code().name)  # ty: ignore[missing-union-attribute]
 
             return response
 
@@ -58,13 +58,13 @@ class ClientInterceptor(
         client_call_details: "ClientCallDetails",
         request: "Message",
     ) -> "Union[Iterator[Message], Call]":
-        method = client_call_details.method
+        method = client_call_details.method  # ty: ignore[missing-attribute]
 
         if sentry_sdk.get_current_span() is None:
             client_call_details = self._update_client_call_details_metadata_from_scope(
                 client_call_details
             )
-            return continuation(client_call_details, request)
+            return continuation(client_call_details, request)  # ty: ignore[invalid-explicit-return]
 
         with sentry_sdk.start_span(
             name="unary stream call to %s" % method,
@@ -78,14 +78,14 @@ class ClientInterceptor(
                 client_call_details
             )
 
-            return continuation(client_call_details, request)
+            return continuation(client_call_details, request)  # ty: ignore[invalid-explicit-return]
 
     @staticmethod
     def _update_client_call_details_metadata_from_scope(
         client_call_details: "ClientCallDetails",
     ) -> "ClientCallDetails":
         metadata = (
-            list(client_call_details.metadata) if client_call_details.metadata else []
+            list(client_call_details.metadata) if client_call_details.metadata else []  # ty: ignore[missing-attribute]
         )
         for (
             key,
@@ -93,13 +93,13 @@ class ClientInterceptor(
         ) in sentry_sdk.get_current_scope().iter_trace_propagation_headers():
             metadata.append((key, value))
 
-        client_call_details = grpc._interceptor._ClientCallDetails(
-            method=client_call_details.method,
-            timeout=client_call_details.timeout,
+        client_call_details = grpc._interceptor._ClientCallDetails(  # ty: ignore[possibly-missing-submodule]
+            method=client_call_details.method,  # ty: ignore[missing-attribute]
+            timeout=client_call_details.timeout,  # ty: ignore[missing-attribute]
             metadata=metadata,
-            credentials=client_call_details.credentials,
-            wait_for_ready=client_call_details.wait_for_ready,
-            compression=client_call_details.compression,
+            credentials=client_call_details.credentials,  # ty: ignore[missing-attribute]
+            wait_for_ready=client_call_details.wait_for_ready,  # ty: ignore[missing-attribute]
+            compression=client_call_details.compression,  # ty: ignore[missing-attribute]
         )
 
         return client_call_details

@@ -93,9 +93,9 @@ class OpenAIAgentsIntegration(Integration):
             async def new_wrapped_run_single_turn(
                 *args: "Any", **kwargs: "Any"
             ) -> "SingleStepResult":
-                return await _run_single_turn(run_loop.run_single_turn, *args, **kwargs)
+                return await _run_single_turn(run_loop.run_single_turn, *args, **kwargs)  # ty: ignore[missing-union-attribute]
 
-            agents.run.run_single_turn = new_wrapped_run_single_turn
+            agents.run.run_single_turn = new_wrapped_run_single_turn  # ty: ignore[invalid-assignment]
 
             original_run_single_turn_streamed = run_loop.run_single_turn_streamed
 
@@ -119,7 +119,7 @@ class OpenAIAgentsIntegration(Integration):
             def new_wrapped_get_model(
                 agent: "agents.Agent", run_config: "agents.RunConfig"
             ) -> "agents.Model":
-                return _get_model(turn_preparation.get_model, agent, run_config)
+                return _get_model(turn_preparation.get_model, agent, run_config)  # ty: ignore[missing-union-attribute]
 
             agents.run_internal.run_loop.get_model = new_wrapped_get_model
 

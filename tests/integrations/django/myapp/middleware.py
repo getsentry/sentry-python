@@ -10,7 +10,7 @@ if django.VERSION >= (3, 1):
 
     @sync_and_async_middleware
     def simple_middleware(get_response):
-        if iscoroutinefunction(get_response):
+        if iscoroutinefunction(get_response):  # ty: ignore[deprecated]
 
             async def middleware(request):
                 response = await get_response(request)
@@ -38,7 +38,7 @@ if django.VERSION >= (3, 1):
 
         def __init__(self, get_response):
             self.get_response = get_response
-            if iscoroutinefunction(self.get_response):
+            if iscoroutinefunction(self.get_response):  # ty: ignore[deprecated]
                 markcoroutinefunction(self)
 
         async def __call__(self, request):
@@ -60,7 +60,7 @@ if django.VERSION >= (3, 1):
 
         def __init__(self, get_response):
             self.get_response = get_response
-            if iscoroutinefunction(self.get_response):
+            if iscoroutinefunction(self.get_response):  # ty: ignore[deprecated]
                 markcoroutinefunction(self)
 
         async def __call__(self, request):

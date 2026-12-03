@@ -798,7 +798,7 @@ def test_reentrant_add_does_not_deadlock(sentry_init, capture_envelopes):
     def add_to_envelope_with_reentrant_add(envelope):
         nonlocal reentrant_add_called
         # Simulate a GC warning routing back into add() during flush
-        batcher.add({"fake": "log"})
+        batcher.add({"fake": "log"})  # ty: ignore[unknown-typed-dict-constructor-key]
         reentrant_add_called = True
         original_add_to_envelope(envelope)
 

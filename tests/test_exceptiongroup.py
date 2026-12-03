@@ -6,7 +6,7 @@ from sentry_sdk.utils import event_from_exception
 
 try:
     # Python 3.11
-    from builtins import ExceptionGroup  # type: ignore
+    from builtins import ExceptionGroup
 except ImportError:
     # Python 3.10 and below
     ExceptionGroup = None  # type: ignore[assignment, misc]
@@ -40,7 +40,7 @@ def test_exceptiongroup(sentry_init):
                     TypeError("int"),
                 ],
             )
-    except ExceptionGroup as e:
+    except ExceptionGroup as e:  # ty: ignore[invalid-exception-caught]
         exception_group = e
 
     (event, _) = event_from_exception(
@@ -152,7 +152,7 @@ def test_exceptiongroup_simple(sentry_init):
                 RuntimeError("something strange's going on"),
             ],
         )
-    except ExceptionGroup as e:
+    except ExceptionGroup as e:  # ty: ignore[invalid-exception-caught]
         exception_group = e
 
     (event, _) = event_from_exception(
@@ -408,7 +408,7 @@ def test_exceptiongroup_starlette_collapse(sentry_init):
                     ValueError(654),
                 ],
             )
-    except ExceptionGroup as exc:
+    except ExceptionGroup as exc:  # ty: ignore[invalid-exception-caught]
         exception_group = exc
         unwrapped = exc.exceptions[0]
         try:

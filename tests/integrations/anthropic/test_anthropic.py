@@ -11,7 +11,7 @@ except ImportError:
 
     class AsyncMock(mock.MagicMock):  # type: ignore[no-redef]
         async def __call__(self, *args, **kwargs):
-            return super(AsyncMock, self).__call__(*args, **kwargs)
+            return super(AsyncMock, self).__call__(*args, **kwargs)  # ty: ignore[invalid-super-argument]
 
 
 from anthropic import Anthropic, AnthropicError, AsyncAnthropic
@@ -42,7 +42,7 @@ try:
     from anthropic.types import InputJSONDelta
 except ImportError:
     try:
-        from anthropic.types import InputJsonDelta as InputJSONDelta  # type: ignore[attr-defined, no-redef]
+        from anthropic.types import InputJsonDelta as InputJSONDelta  # type: ignore[attr-defined, no-redef]  # ty: ignore[missing-module-member]
     except ImportError:
         pass
 

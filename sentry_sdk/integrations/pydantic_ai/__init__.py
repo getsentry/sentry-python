@@ -149,7 +149,7 @@ def register_hooks(hooks: "Hooks") -> None:
 
         return original_init(self, *args, **kwargs)
 
-    Agent.__init__ = patched_init  # type: ignore[method-assign]
+    Agent.__init__ = patched_init  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
 
 
 class PydanticAIIntegration(Integration):

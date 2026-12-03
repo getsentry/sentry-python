@@ -564,7 +564,7 @@ def render_span_tree():
                 for line in render_span(subspan):
                     yield "  {}".format(line)
 
-        return "\n".join(render_span(root_span))
+        return "\n".join(render_span(root_span))  # ty: ignore[possibly-unresolved-reference]
 
     return inner
 
@@ -760,16 +760,16 @@ def teardown_profiling():
 def _make_session_message(jsonrpc_msg):
     """Construct a SessionMessage compatible with both MCP v1 and v2."""
     if _IS_MCP_V2:
-        return SessionMessage(message=jsonrpc_msg)  # type: ignore
+        return SessionMessage(message=jsonrpc_msg)
     else:
-        return SessionMessage(message=JSONRPCMessage(root=jsonrpc_msg))  # type: ignore
+        return SessionMessage(message=JSONRPCMessage(root=jsonrpc_msg))
 
 
 @pytest.fixture
 def get_initialization_payload():
     def inner(request_id: str):
         return _make_session_message(
-            JSONRPCRequest(  # type: ignore
+            JSONRPCRequest(
                 jsonrpc="2.0",
                 id=request_id,
                 method="initialize",
@@ -788,7 +788,7 @@ def get_initialization_payload():
 def get_initialized_notification_payload():
     def inner():
         return _make_session_message(
-            JSONRPCNotification(  # type: ignore
+            JSONRPCNotification(
                 jsonrpc="2.0",
                 method="notifications/initialized",
             )
@@ -801,7 +801,7 @@ def get_initialized_notification_payload():
 def get_mcp_command_payload():
     def inner(method: str, params, request_id: str):
         return _make_session_message(
-            JSONRPCRequest(  # type: ignore
+            JSONRPCRequest(
                 jsonrpc="2.0",
                 id=request_id,
                 method=method,
@@ -822,8 +822,8 @@ def stdio(
         if request_id is None:
             request_id = "1"
 
-        read_stream_writer, read_stream = create_memory_object_stream(0)  # type: ignore
-        write_stream, write_stream_reader = create_memory_object_stream(0)  # type: ignore
+        read_stream_writer, read_stream = create_memory_object_stream(0)
+        write_stream, write_stream_reader = create_memory_object_stream(0)
 
         result: "dict[str, Any]" = {}
 
@@ -850,7 +850,7 @@ def stdio(
 
             tg.cancel_scope.cancel()
 
-        async with create_task_group() as tg:  # type: ignore
+        async with create_task_group() as tg:
             tg.start_soon(run_server)
             tg.start_soon(simulate_client, tg, result)
 
@@ -862,7 +862,7 @@ def stdio(
 @pytest.fixture()
 def json_rpc():
     def inner(app, method: str, params, request_id: str):
-        with TestClient(app) as client:  # type: ignore
+        with TestClient(app) as client:
             init_response = client.post(
                 "/mcp/",
                 headers={
@@ -921,7 +921,7 @@ def json_rpc():
 
 @pytest.fixture()
 def json_rpc_sse():
-    class StreamingASGITransport(ASGITransport):
+    class StreamingASGITransport(ASGITransport):  # ty: ignore[invalid-base]
         """
         Simple transport whose only purpose is to keep GET request alive in SSE connections, allowing
         tests involving SSE interactions to run in-process.
@@ -954,7 +954,7 @@ def json_rpc_sse():
             if request.content:
                 request_body = await request.aread()
 
-            body_sender, body_receiver = create_memory_object_stream[bytes](0)  # type: ignore
+            body_sender, body_receiver = create_memory_object_stream[bytes](0)
 
             async def receive() -> "dict[str, Any]":
                 if self.keep_sse_alive.is_set():
@@ -996,7 +996,7 @@ def json_rpc_sse():
                         pass
 
             stream = StreamingBodyStream(body_receiver)
-            response = HttpxResponse(status_code=200, headers=[], stream=stream)  # type: ignore
+            response = HttpxResponse(status_code=200, headers=[], stream=stream)
 
             asyncio.create_task(run_app())  # type: ignore[unused-awaitable]
             return response
@@ -1015,7 +1015,7 @@ def json_rpc_sse():
         endpoint_parsed = asyncio.Event()
 
         # https://github.com/Kludex/starlette/issues/104#issuecomment-729087925
-        async with AsyncClient(  # type: ignore
+        async with AsyncClient(
             transport=StreamingASGITransport(app=app, keep_sse_alive=keep_sse_alive),
             base_url="http://test",
         ) as client:
@@ -1023,7 +1023,7 @@ def json_rpc_sse():
             async def parse_stream():
                 async with client.stream("GET", "/sse") as stream:
                     # Read directly from stream.stream instead of aiter_bytes()
-                    async for chunk in stream.stream:
+                    async for chunk in stream.stream:  # ty: ignore[not-iterable]
                         if b"event: endpoint" in chunk:
                             sse_text = chunk.decode("utf-8")
                             url = sse_text.split("data: ")[1]
@@ -1625,7 +1625,7 @@ def wsgi_capturing_server():
 
     class CapturingServer(WSGIServer):
         def __init__(self, host="127.0.0.1", port=0, ssl_context=None):
-            WSGIServer.__init__(self, host, port, self, ssl_context=ssl_context)
+            WSGIServer.__init__(self, host, port, self, ssl_context=ssl_context)  # ty: ignore[too-many-positional-arguments, unknown-argument]
             self.code = 204
             self.headers = {}
             self.captured = []

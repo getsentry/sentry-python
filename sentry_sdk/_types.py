@@ -372,7 +372,7 @@ if TYPE_CHECKING:
             "end_timestamp": NotRequired[float],
             "attributes": NotRequired[Attributes],
             "links": NotRequired[list[SpanLink]],
-            "_segment_span": NotRequired["sentry_sdk.traces.Span"],
+            "_segment_span": NotRequired["sentry_sdk.traces.Span"],  # ty: ignore[possibly-missing-submodule]
         },
     )
 

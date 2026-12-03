@@ -113,7 +113,7 @@ def test_put_records_outcome(
     }
     # the model's minimum is 1, so the stubber only accepts it for failed records.
     if error_codes:
-        response["FailedRecordCount"] = len(error_codes)  # type: ignore
+        response["FailedRecordCount"] = len(error_codes)
     span = _stubbed_span(client_factory, capture_items, "put_records", params, response)
 
     assert span["status"] == ("ok" if expected_error_type is None else "error")

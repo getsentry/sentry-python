@@ -299,8 +299,8 @@ def _instrument_streaming_body(span: "Span", parsed: "Dict[str, Any]") -> bool:
         orig_raw_close = raw_stream.close
 
         raw_stream.close = sentry_raw_stream_close
-        body.read = sentry_streaming_body_read  # type: ignore
-        body.close = sentry_streaming_body_close  # type: ignore
+        body.read = sentry_streaming_body_read
+        body.close = sentry_streaming_body_close
     except Exception:
         finish_span()
         raise

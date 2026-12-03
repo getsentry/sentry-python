@@ -347,7 +347,7 @@ def _get_crontab(cron_job: "CronJob") -> "Optional[str]":
     ]
     if None in fields:
         return None
-    return " ".join(fields)  # type: ignore[arg-type]
+    return " ".join(fields)  # type: ignore[arg-type]  # ty: ignore[no-matching-overload]
 
 
 def _get_worker_timezone_name(worker: "Worker") -> "Optional[str]":

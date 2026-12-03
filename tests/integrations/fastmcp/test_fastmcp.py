@@ -30,7 +30,7 @@ except ImportError:
 
     class AsyncMock(mock.MagicMock):  # type: ignore[no-redef]
         async def __call__(self, *args, **kwargs):
-            return super(AsyncMock, self).__call__(*args, **kwargs)
+            return super(AsyncMock, self).__call__(*args, **kwargs)  # ty: ignore[invalid-super-argument]
 
 
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
@@ -49,7 +49,7 @@ from starlette.routing import Mount
 
 # Try to import both FastMCP implementations
 try:
-    from mcp.server.fastmcp import FastMCP as MCPFastMCP  # type: ignore[attr-defined]
+    from mcp.server.fastmcp import FastMCP as MCPFastMCP  # type: ignore[attr-defined]  # ty: ignore[missing-module-member]
 
     HAS_MCP_FASTMCP = True
 except ImportError:
@@ -66,7 +66,7 @@ except ImportError:
 
 # Try to import request_ctx for context testing
 try:
-    from mcp.server.lowlevel.server import request_ctx  # type: ignore[attr-defined]
+    from mcp.server.lowlevel.server import request_ctx  # type: ignore[attr-defined]  # ty: ignore[missing-module-member]
 except ImportError:
     request_ctx = None
 

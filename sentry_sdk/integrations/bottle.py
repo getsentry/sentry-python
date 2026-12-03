@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from collections.abc import Set
     from typing import Any, Callable, Dict, Optional
 
-    from bottle import FileUpload, FormsDict, LocalRequest  # type: ignore
+    from bottle import FileUpload, FormsDict, LocalRequest
 
     from sentry_sdk._types import Event, EventProcessor
     from sentry_sdk.integrations.wsgi import _ScopedResponse

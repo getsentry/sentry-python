@@ -38,7 +38,7 @@ def _get_span_description(
     except (UnicodeDecodeError, AttributeError):
         pass
 
-    description = "%s:%s" % (host, port)  # type: ignore
+    description = "%s:%s" % (host, port)
     return description
 
 
@@ -119,4 +119,4 @@ def _patch_getaddrinfo() -> None:
 
             return real_getaddrinfo(host, port, family, type, proto, flags)
 
-    socket.getaddrinfo = getaddrinfo
+    socket.getaddrinfo = getaddrinfo  # ty: ignore[invalid-assignment]

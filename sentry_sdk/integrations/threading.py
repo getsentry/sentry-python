@@ -90,7 +90,7 @@ class ThreadingIntegration(Integration):
                     current_scope,
                     getattr(self.run, "__func__", self.run),
                 )
-                self.run = new_run  # type: ignore
+                self.run = new_run
 
             return old_start(self, *a, **kw)
 

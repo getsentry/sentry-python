@@ -29,7 +29,7 @@ except ImportError:
     quart_auth = None
 
 try:
-    from flask.sansio.scaffold import Scaffold  # type: ignore
+    from flask.sansio.scaffold import Scaffold
     from quart import (  # type: ignore
         Quart,
         Request,
@@ -79,7 +79,7 @@ def patch_asgi_app() -> None:
             span_origin=QuartIntegration.origin,
             asgi_version=3,
         )
-        return await middleware(scope, receive, send)
+        return await middleware(scope, receive, send)  # ty: ignore[too-many-positional-arguments]
 
     Quart.__call__ = sentry_patched_asgi_app
 
@@ -97,7 +97,7 @@ def patch_scaffold_route() -> None:
         old_decorator = old_route(*args, **kwargs)
 
         def decorator(old_func: "Any") -> "Any":
-            if inspect.isfunction(old_func) and not iscoroutinefunction(old_func):
+            if inspect.isfunction(old_func) and not iscoroutinefunction(old_func):  # ty: ignore[deprecated]
 
                 @wraps(old_func)
                 @ensure_integration_enabled(QuartIntegration, old_func)

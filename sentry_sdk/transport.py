@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.request import getproxies
 
 try:
-    import brotli  # type: ignore
+    import brotli
 except ImportError:
     brotli = None
 
@@ -179,7 +179,7 @@ def _parse_rate_limits(
 
             retry_after = now + timedelta(seconds=int(retry_after_val))
             for category in categories and categories.split(";") or (None,):
-                yield category, retry_after  # type: ignore
+                yield category, retry_after
         except (LookupError, ValueError):
             continue
 
@@ -294,7 +294,8 @@ class HttpTransportCore(Transport):
         return response.headers.get(header)
 
     def _update_rate_limits(
-        self: "Self", response: "Union[urllib3.BaseHTTPResponse, httpcore.Response]"
+        self: "Self",
+        response: "Union[urllib3.BaseHTTPResponse, httpcore.Response]",  # ty: ignore[missing-union-attribute]
     ) -> None:
         # new sentries with more rate limit insights.  We honor this header
         # no matter of the status code to update our internal rate limits.
@@ -336,7 +337,7 @@ class HttpTransportCore(Transport):
 
     def _handle_response(
         self: "Self",
-        response: "Union[urllib3.BaseHTTPResponse, httpcore.Response]",
+        response: "Union[urllib3.BaseHTTPResponse, httpcore.Response]",  # ty: ignore[missing-union-attribute]
         envelope: "Optional[Envelope]",
     ) -> None:
         self._update_rate_limits(response)
@@ -594,7 +595,7 @@ class HttpTransportCore(Transport):
 
     def _make_pool(
         self: "Self",
-    ) -> "Union[PoolManager, ProxyManager, httpcore.SOCKSProxy, httpcore.HTTPProxy, httpcore.ConnectionPool, httpcore.AsyncSOCKSProxy, httpcore.AsyncHTTPProxy, httpcore.AsyncConnectionPool]":
+    ) -> "Union[PoolManager, ProxyManager, httpcore.SOCKSProxy, httpcore.HTTPProxy, httpcore.ConnectionPool, httpcore.AsyncSOCKSProxy, httpcore.AsyncHTTPProxy, httpcore.AsyncConnectionPool]":  # ty: ignore[missing-union-attribute]
         raise NotImplementedError()
 
     def _request(
@@ -603,7 +604,7 @@ class HttpTransportCore(Transport):
         endpoint_type: "EndpointType",
         body: "Any",
         headers: "Mapping[str, str]",
-    ) -> "Union[urllib3.BaseHTTPResponse, httpcore.Response]":
+    ) -> "Union[urllib3.BaseHTTPResponse, httpcore.Response]":  # ty: ignore[missing-union-attribute]
         raise NotImplementedError()
 
     def kill(self: "Self") -> None:
@@ -846,14 +847,14 @@ class AsyncHttpTransport(HttpTransportCore):
         endpoint_type: "EndpointType",
         body: "Any",
         headers: "Mapping[str, str]",
-    ) -> "httpcore.Response":
-        return await self._pool.request(  # type: ignore[misc,unused-ignore]
+    ) -> "httpcore.Response":  # ty: ignore[incompatible-method-override, missing-union-attribute]
+        return await self._pool.request(  # type: ignore[misc,unused-ignore]  # ty: ignore[missing-union-attribute]
             method,
             self._auth.get_api_url(endpoint_type),
             content=body,
-            headers=headers,  # type: ignore[arg-type,unused-ignore]
+            headers=headers,  # type: ignore[arg-type,unused-ignore]  # ty: ignore[invalid-argument-type]
             extensions=self._timeout_extensions,
-        )
+        )  # ty: ignore[invalid-await]
 
     async def _flush_client_reports(self: "Self", force: bool = False) -> None:
         client_report = self._fetch_pending_client_report(force=force, interval=60)
@@ -886,7 +887,7 @@ class AsyncHttpTransport(HttpTransportCore):
         self: "Self",
         timeout: float,
         callback: "Optional[Callable[[int, float], None]]" = None,
-    ) -> "Optional[asyncio.Task[None]]":
+    ) -> "Optional[asyncio.Task[None]]":  # ty: ignore[incompatible-method-override]
         logger.debug("Flushing HTTP transport")
 
         if timeout > 0:
@@ -903,7 +904,7 @@ class AsyncHttpTransport(HttpTransportCore):
 
     def _make_pool(
         self: "Self",
-    ) -> "Union[httpcore.AsyncSOCKSProxy, httpcore.AsyncHTTPProxy, httpcore.AsyncConnectionPool]":
+    ) -> "Union[httpcore.AsyncSOCKSProxy, httpcore.AsyncHTTPProxy, httpcore.AsyncConnectionPool]":  # ty: ignore[missing-union-attribute]
         if self.parsed_dsn is None:
             raise ValueError("Cannot create HTTP-based transport without valid DSN")
 
@@ -924,24 +925,24 @@ class AsyncHttpTransport(HttpTransportCore):
                             logger.warning(
                                 "You have defined socket_options but using a SOCKS proxy which doesn't support these. We'll ignore socket_options."
                             )
-                    return httpcore.AsyncSOCKSProxy(proxy_url=proxy, **socks_opts)
+                    return httpcore.AsyncSOCKSProxy(proxy_url=proxy, **socks_opts)  # ty: ignore[missing-union-attribute]
                 except RuntimeError:
                     logger.warning(
                         "You have configured a SOCKS proxy (%s) but support for SOCKS proxies is not installed. Disabling proxy support.",
                         proxy,
                     )
             else:
-                return httpcore.AsyncHTTPProxy(proxy_url=proxy, **opts)
+                return httpcore.AsyncHTTPProxy(proxy_url=proxy, **opts)  # ty: ignore[missing-union-attribute]
 
-        return httpcore.AsyncConnectionPool(**opts)
+        return httpcore.AsyncConnectionPool(**opts)  # ty: ignore[missing-union-attribute]
 
-    def kill(self: "Self") -> "Optional[asyncio.Task[None]]":  # type: ignore[override]
+    def kill(self: "Self") -> "Optional[asyncio.Task[None]]":  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         logger.debug("Killing HTTP transport")
         self._worker.kill()
         try:
             # Return the pool cleanup task so caller can await it if needed
             with mark_sentry_task_internal():
-                return self.loop.create_task(self._pool.aclose())  # type: ignore[union-attr,unused-ignore]
+                return self.loop.create_task(self._pool.aclose())  # type: ignore[union-attr,unused-ignore]  # ty: ignore[missing-union-attribute]
         except RuntimeError:
             logger.warning("Event loop not running, aborting kill.")
             return None
@@ -958,7 +959,7 @@ if not HTTP2_ENABLED:
 
 else:
 
-    class Http2Transport(BaseHttpTransport):  # type: ignore
+    class Http2Transport(BaseHttpTransport):
         """The HTTP2 transport based on httpcore."""
 
         TIMEOUT = 15
@@ -966,10 +967,12 @@ else:
         if TYPE_CHECKING:
             _pool: """Union[
                 httpcore.SOCKSProxy, httpcore.HTTPProxy, httpcore.ConnectionPool
-            ]"""
+            ]"""  # ty: ignore[missing-union-attribute]
 
         def _get_header_value(
-            self: "Self", response: "httpcore.Response", header: str
+            self: "Self",
+            response: "httpcore.Response",  # ty: ignore[missing-union-attribute]
+            header: str,
         ) -> "Optional[str]":
             return _get_httpcore_header_value(response, header)
 
@@ -979,12 +982,12 @@ else:
             endpoint_type: "EndpointType",
             body: "Any",
             headers: "Mapping[str, str]",
-        ) -> "httpcore.Response":
-            response = self._pool.request(
+        ) -> "httpcore.Response":  # ty: ignore[missing-union-attribute]
+            response = self._pool.request(  # ty: ignore[missing-union-attribute]
                 method,
                 self._auth.get_api_url(endpoint_type),
                 content=body,
-                headers=headers,  # type: ignore[arg-type,unused-ignore]
+                headers=headers,  # type: ignore[arg-type,unused-ignore]  # ty: ignore[invalid-argument-type]
                 extensions=self._timeout_extensions,
             )
             return response
@@ -996,7 +999,7 @@ else:
 
         def _make_pool(
             self: "Self",
-        ) -> "Union[httpcore.SOCKSProxy, httpcore.HTTPProxy, httpcore.ConnectionPool]":
+        ) -> "Union[httpcore.SOCKSProxy, httpcore.HTTPProxy, httpcore.ConnectionPool]":  # ty: ignore[missing-union-attribute]
             if self.parsed_dsn is None:
                 raise ValueError("Cannot create HTTP-based transport without valid DSN")
 
@@ -1016,16 +1019,16 @@ else:
                                 logger.warning(
                                     "You have defined socket_options but using a SOCKS proxy which doesn't support these. We'll ignore socket_options."
                                 )
-                        return httpcore.SOCKSProxy(proxy_url=proxy, **opts)
+                        return httpcore.SOCKSProxy(proxy_url=proxy, **opts)  # ty: ignore[missing-union-attribute]
                     except RuntimeError:
                         logger.warning(
                             "You have configured a SOCKS proxy (%s) but support for SOCKS proxies is not installed. Disabling proxy support.",
                             proxy,
                         )
                 else:
-                    return httpcore.HTTPProxy(proxy_url=proxy, **opts)
+                    return httpcore.HTTPProxy(proxy_url=proxy, **opts)  # ty: ignore[missing-union-attribute]
 
-            return httpcore.ConnectionPool(**opts)
+            return httpcore.ConnectionPool(**opts)  # ty: ignore[missing-union-attribute]
 
 
 class _EnvelopePrinterTransport(Transport):

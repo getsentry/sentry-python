@@ -82,16 +82,16 @@ __all__ = [
 
 def scopemethod(f: "F") -> "F":
     f.__doc__ = "%s\n\n%s" % (
-        "Alias for :py:meth:`sentry_sdk.Scope.%s`" % f.__name__,
-        inspect.getdoc(getattr(Scope, f.__name__)),
+        "Alias for :py:meth:`sentry_sdk.Scope.%s`" % f.__name__,  # ty: ignore[missing-attribute]
+        inspect.getdoc(getattr(Scope, f.__name__)),  # ty: ignore[missing-attribute]
     )
     return f
 
 
 def clientmethod(f: "F") -> "F":
     f.__doc__ = "%s\n\n%s" % (
-        "Alias for :py:meth:`sentry_sdk.Client.%s`" % f.__name__,
-        inspect.getdoc(getattr(Client, f.__name__)),
+        "Alias for :py:meth:`sentry_sdk.Client.%s`" % f.__name__,  # ty: ignore[missing-attribute]
+        inspect.getdoc(getattr(Client, f.__name__)),  # ty: ignore[missing-attribute]
     )
     return f
 

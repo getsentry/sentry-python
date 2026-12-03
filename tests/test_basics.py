@@ -1117,9 +1117,9 @@ def test_notes_safe_str(sentry_init, capture_events):
     try:
         e = ValueError("aha!")
         e.add_note("note 1")
-        e.__notes__.append(Note2())  # type: ignore
+        e.__notes__.append(Note2())
         e.add_note("note 3")
-        e.__notes__.append(2)  # type: ignore
+        e.__notes__.append(2)
         raise e
     except Exception:
         capture_exception()
@@ -1166,6 +1166,6 @@ def test_stacktrace_big_recursion(sentry_init, capture_events):
 
     # On my machine, it takes about 100-200ms to capture the exception,
     # so this limit should be generous enough.
-    assert capture_end_time - capture_start_time < 10**9 * 2, (
+    assert capture_end_time - capture_start_time < 10**9 * 2, (  # ty: ignore[possibly-unresolved-reference]
         "stacktrace capture took too long, check that frame limit is set correctly"
     )

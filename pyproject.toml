@@ -2,7 +2,7 @@
 # Project dev dependencies (PEP 735 groups).
 # `dev` is installed by default; `typing` is opt-in via `uv run --group typing`.
 # Run tox with: `uv run tox -e <env>`
-# Run mypy with: `uv run --group typing mypy sentry_sdk tests`
+# Run ty with: `uv run --group typing ty check`
 #
 
 [dependency-groups]
@@ -42,7 +42,7 @@ aws = [
 ]
 
 typing = [
-    "mypy",
+    "ty>=1.0.0",
     # =================
     # TODO: remove redundant urllib3 and certifi after proper migration from setup.py
     "urllib3>=1.26.11",
@@ -136,160 +136,84 @@ verbose = true
 nobeep = true
 
 #
-# Tool: Mypy
+# Tool: ty
 #
 
-[tool.mypy]
-allow_redefinition = true
-check_untyped_defs = true
-disallow_any_generics = true
-disallow_incomplete_defs = true
-disallow_subclassing_any = true
-disallow_untyped_decorators = true
-disallow_untyped_defs = true
-enable_error_code = ["possibly-undefined", "unused-awaitable"]
-no_implicit_optional = true
-python_version = "3.11"
-strict_equality = true
-strict_optional = true
-warn_redundant_casts = true
-warn_unused_configs = true
-warn_unused_ignores = true
+[tool.ty.environment]
+python-version = "3.11"
 
-# Relaxations for code written before mypy was introduced
-# Do not use wildcards in module paths, otherwise added modules will
-# automatically have the same set of relaxed rules as the rest
-[[tool.mypy.overrides]]
-module = "cohere.*"
-ignore_missing_imports = true
+[tool.ty.src]
+include = ["sentry_sdk", "tests"]
 
-[[tool.mypy.overrides]]
-module = "django.*"
-ignore_missing_imports = true
+[tool.ty.analysis]
+# Optional integration dependencies that are not installed in the `typing`
+# dependency group. The SDK imports them behind `try: ... except ImportError:`.
+allowed-unresolved-imports = [
+    "agents.**",
+    "aiomysql.**",
+    "apache_beam.**",
+    "arq.**",
+    "asttokens.**",
+    "blinker.**",
+    "bottle.**",
+    "celery.**",
+    "chalice.**",
+    "channels.**",
+    "clickhouse_driver.**",
+    "cohere.**",
+    "django.**",
+    "dramatiq.**",
+    "executing.**",
+    "falcon.**",
+    "fastapi.**",
+    "flask.**",
+    "gql.**",
+    "huey.**",
+    "langchain.**",
+    "langchain_classic.**",
+    "langgraph.**",
+    "litellm.**",
+    "litestar.**",
+    "PIL.**",
+    "pure_eval.**",
+    "pyramid.**",
+    "pyreqwest.**",
+    "pyspark.**",
+    "ray.**",
+    "rq.**",
+    "sanic.**",
+    "starlite.**",
+    "tornado.**",
+]
 
-[[tool.mypy.overrides]]
-module = "pyramid.*"
-ignore_missing_imports = true
+[tool.ty.terminal]
+error-on-warning = true
 
-[[tool.mypy.overrides]]
-module = "aiohttp.*"
-ignore_missing_imports = true
+[tool.ty.rules]
+possibly-unresolved-reference = "error"
 
-[[tool.mypy.overrides]]
-module = "anthropic.*"
-ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
-module = "sanic.*"
-ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
-module = "tornado.*"
-ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
-module = "rq.*"
-ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
-module = "pyspark.*"
-ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
-module = "langchain_core.*"
-ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
-module = "langchain.*"
-ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
-module = "langgraph.*"
-ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
-module = "google.genai.*"
-ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
-module = "executing.*"
-ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
-module = "asttokens.*"
-ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
-module = "pure_eval.*"
-ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
-module = "blinker.*"
-ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
-module = "sentry_sdk._queue"
-ignore_missing_imports = true
-disallow_untyped_defs = false
-
-[[tool.mypy.overrides]]
-module = "sentry_sdk._lru_cache"
-disallow_untyped_defs = false
-
-[[tool.mypy.overrides]]
-module = "celery.app.trace"
-ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
-module = "flask.signals"
-ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
-module = "huey.*"
-ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
-module = "openai.*"
-ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
-module = "openfeature.*"
-ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
-module = "huggingface_hub.*"
-ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
-module = "arq.*"
-ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
-module = "grpc.*"
-ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
-module = "agents.*"
-ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
-module = "dramatiq.*"
-ignore_missing_imports = true
-
-# Tests are only checked at the module level and where they're annotated.
-# - Bodies of untyped test functions are not checked, so type: ignore comments
-#   in them would be reported as unused.
+# Tests are checked leniently, similar to how mypy used to check them (it
+# skipped the bodies of unannotated functions).
 # - Most integration test dependencies are not installed in the typing
-#   environment.
-[[tool.mypy.overrides]]
-module = "tests.*"
-check_untyped_defs = false
-disallow_untyped_defs = false
-disallow_incomplete_defs = false
-disallow_untyped_decorators = false
-disallow_subclassing_any = false
-warn_unused_ignores = false
-disable_error_code = ["import-not-found", "import-untyped", "annotation-unchecked"]
+#   environment, and test helper packages are only importable via pytest.
+# - Tests routinely pass loosely-typed objects, mocks and partial payloads
+#   around, which ty's stricter inference flags.
+[[tool.ty.overrides]]
+include = ["tests/**"]
+
+[tool.ty.overrides.rules]
+import-not-found = "ignore"
+invalid-argument-type = "ignore"
+invalid-assignment = "ignore"
+lost-keyword-for-regular-parameter = "ignore"
+missing-attribute = "ignore"
+missing-typed-dict-key = "ignore"
+missing-union-attribute = "ignore"
+no-matching-overload = "ignore"
+not-callable = "ignore"
+not-subscriptable = "ignore"
+possibly-missing-submodule = "ignore"
+unsupported-operator = "ignore"
 
 #
 # Tool: Ruff (linting and formatting)
@@ -320,6 +244,9 @@ select = [
     "PT011",   # pytest.raises() too broad
     "PLC0415", # Import not at the top level of the file
     "RUF100",  # Unused noqa directive
+    # Require type annotations on all functions in sentry_sdk (see
+    # per-file-ignores below). Using `Any` is allowed.
+    "ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "ANN205", "ANN206",
 ]
 
 # Use ONLY the same ignores as the original flake8 config + compatibility for this codebase
@@ -334,8 +261,15 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
+"!sentry_sdk/**" = ["ANN"]
 "scripts/**" = ["T20"]
 "tests/**" = ["T20", "PLC0415"]
+# Fork of the stdlib queue module
+"sentry_sdk/_queue.py" = ["ANN"]
+
+[tool.ruff.lint.flake8-annotations]
+# Don't require `-> None` on `__init__` if at least one argument is annotated
+mypy-init-return = true
 
 [tool.ruff.format]
 # ruff format already excludes the same files as specified in extend-exclude

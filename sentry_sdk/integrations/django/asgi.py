@@ -130,7 +130,7 @@ def patch_get_response_async(cls: "Any", _before_get_response: "Any") -> None:
 
 
 def patch_channels_asgi_handler_impl(cls: "Any") -> None:
-    import channels  # type: ignore  # noqa: PLC0415
+    import channels  # noqa: PLC0415
 
     from sentry_sdk.integrations.django import DjangoIntegration  # noqa: PLC0415
 
@@ -215,21 +215,21 @@ def _asgi_middleware_mixin_factory(
             a thread is not consumed during a whole request.
             Taken from django.utils.deprecation::MiddlewareMixin._async_check
             """
-            if iscoroutinefunction(self.get_response):
-                markcoroutinefunction(self)
+            if iscoroutinefunction(self.get_response):  # ty: ignore[deprecated]
+                markcoroutinefunction(self)  # ty: ignore[invalid-argument-type]
 
         def async_route_check(self) -> bool:
             """
             Function that checks if we are in async mode,
             and if we are forwards the handling of requests to __acall__
             """
-            return iscoroutinefunction(self.get_response)
+            return iscoroutinefunction(self.get_response)  # ty: ignore[deprecated]
 
         async def __acall__(self, *args: "Any", **kwargs: "Any") -> "Any":
             f = self._acall_method
             if f is None:
                 if hasattr(self._inner, "__acall__"):
-                    self._acall_method = f = self._inner.__acall__  # type: ignore
+                    self._acall_method = f = self._inner.__acall__
                 else:
                     self._acall_method = f = self._inner
 

@@ -525,7 +525,7 @@ class GeventContinuousScheduler(ContinuousScheduler):
             # we should create a new buffer along with it
             self.reset_buffer()
 
-            self.thread = ThreadPool(1)  # type: ignore[misc]
+            self.thread = ThreadPool(1)  # type: ignore[misc]  # ty: ignore[not-callable]
             try:
                 self.thread.spawn(self.run)
             except RuntimeError:

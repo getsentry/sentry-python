@@ -24,10 +24,10 @@ if TYPE_CHECKING:
 
 
 try:
-    from celery import Celery, Task  # type: ignore
-    from celery.beat import Scheduler  # type: ignore
-    from celery.schedules import crontab, schedule  # type: ignore
-    from celery.signals import (  # type: ignore
+    from celery import Celery, Task
+    from celery.beat import Scheduler
+    from celery.schedules import crontab, schedule
+    from celery.signals import (
         task_failure,
         task_retry,
         task_success,
@@ -124,7 +124,7 @@ def _get_monitor_config(
 def _apply_crons_data_to_schedule_entry(
     scheduler: "Any",
     schedule_entry: "Any",
-    integration: "sentry_sdk.integrations.celery.CeleryIntegration",
+    integration: "sentry_sdk.integrations.celery.CeleryIntegration",  # ty: ignore[possibly-missing-submodule]
 ) -> None:
     """
     Add Sentry Crons information to the schedule_entry headers.

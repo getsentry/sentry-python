@@ -21,12 +21,12 @@ from sentry_sdk.utils import (
 )
 
 try:
-    from litestar import Litestar, Request  # type: ignore
-    from litestar.data_extractors import ConnectionDataExtractor  # type: ignore
-    from litestar.exceptions import HTTPException  # type: ignore
-    from litestar.handlers.base import BaseRouteHandler  # type: ignore
-    from litestar.middleware import DefineMiddleware  # type: ignore
-    from litestar.routes.http import HTTPRoute  # type: ignore
+    from litestar import Litestar, Request
+    from litestar.data_extractors import ConnectionDataExtractor
+    from litestar.exceptions import HTTPException
+    from litestar.handlers.base import BaseRouteHandler
+    from litestar.middleware import DefineMiddleware
+    from litestar.routes.http import HTTPRoute
 except ImportError:
     raise DidNotEnable("Litestar is not installed or incompatible")
 
@@ -36,7 +36,7 @@ if TYPE_CHECKING:
     from typing import Any, Optional, Union
 
     from litestar.middleware import MiddlewareProtocol
-    from litestar.types import (  # type: ignore
+    from litestar.types import (
         HTTPReceiveMessage,
         HTTPScope,
         Message,
@@ -48,7 +48,7 @@ if TYPE_CHECKING:
     from litestar.types import (
         Scope as LitestarScope,
     )
-    from litestar.types.asgi_types import ASGIApp  # type: ignore
+    from litestar.types.asgi_types import ASGIApp
 
     from sentry_sdk._types import Event, Hint
 

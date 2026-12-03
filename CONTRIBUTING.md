@@ -93,10 +93,10 @@ uv run ruff format tests sentry_sdk
 
 #### Typing
 
-We use `mypy` for typing our codebase. Use the following command to typecheck the source and the tests:
+We use [`ty`](https://docs.astral.sh/ty/) for typing our codebase. Use the following command to typecheck the source and the tests:
 
 ```
-uv run --group typing mypy sentry_sdk tests
+uv run --group typing ty check
 ```
 
 ##### Install Coding Style Prek Hooks

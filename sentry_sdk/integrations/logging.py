@@ -208,7 +208,7 @@ class LoggingIntegration(Integration):
                             integration._handle_event_record(record)
                             integration._handle_breadcrumb_record(record)
 
-        logging.Logger.callHandlers = sentry_patched_callhandlers  # type: ignore
+        logging.Logger.callHandlers = sentry_patched_callhandlers
 
 
 class _BaseHandler(logging.Handler):
@@ -317,8 +317,8 @@ class EventHandler(_BaseHandler):
 
         level = self._logging_to_event_level(record)
         if level in {"debug", "info", "warning", "error", "critical", "fatal"}:
-            event["level"] = level  # type: ignore[typeddict-item]
-        event["logger"] = record.name
+            event["level"] = level  # type: ignore[typeddict-item]  # ty: ignore[invalid-assignment]
+        event["logger"] = record.name  # ty: ignore[invalid-assignment]
 
         if (
             sys.version_info < (3, 11)
@@ -338,11 +338,11 @@ class EventHandler(_BaseHandler):
             "message": to_string(message),
             "formatted": record.getMessage(),
             "params": params,
-        }
+        }  # ty: ignore[invalid-assignment]
 
-        event["extra"] = self._extra_from_record(record)
+        event["extra"] = self._extra_from_record(record)  # ty: ignore[invalid-assignment]
 
-        sentry_sdk.capture_event(event, hint=hint)
+        sentry_sdk.capture_event(event, hint=hint)  # ty: ignore[invalid-argument-type]
 
 
 class BreadcrumbHandler(_BaseHandler):

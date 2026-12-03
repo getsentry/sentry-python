@@ -368,7 +368,7 @@ def _mock_responses(client, status_codes):
         # `request_created` runs before `before_send`, so use zero-based index for current
         # attempt; `min(..., len(status_codes) - 1)` clamps to last status to avoid `IndexError`.
         response_index = min(len(request_span_ids) - 1, len(status_codes) - 1)
-        return AWSResponse(request.url, status_codes[response_index], {}, Body(b""))  # type: ignore
+        return AWSResponse(request.url, status_codes[response_index], {}, Body(b""))
 
     client.meta.events.register("request-created", record_request)
     client.meta.events.register("before-send", respond)
@@ -750,7 +750,7 @@ def test_streaming_response_attributes_belong_to_client_span(
             {
                 "content-length": "5",
                 "x-amz-request-id": "request-id",
-            },  # type: ignore
+            },
             Body(b"hello"),
         )
 
@@ -798,7 +798,7 @@ def test_streaming_body_read_failure_finishes_stream_span(
         return AWSResponse(
             request.url,
             200,
-            {"content-length": "1"},  # type: ignore
+            {"content-length": "1"},
             _FailingBody(original_exception),
         )
 

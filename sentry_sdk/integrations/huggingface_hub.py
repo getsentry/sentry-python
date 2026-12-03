@@ -39,13 +39,13 @@ class HuggingfaceHubIntegration(Integration):
         _check_minimum_version(HuggingfaceHubIntegration, version)
 
         # Other tasks that can be called: https://huggingface.co/docs/huggingface_hub/guides/inference#supported-providers-and-tasks
-        huggingface_hub.inference._client.InferenceClient.text_generation = (  # type: ignore[method-assign]
+        huggingface_hub.inference._client.InferenceClient.text_generation = (  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
             _wrap_huggingface_task(
                 huggingface_hub.inference._client.InferenceClient.text_generation,
                 OP.GEN_AI_TEXT_COMPLETION,
             )
         )
-        huggingface_hub.inference._client.InferenceClient.chat_completion = (  # type: ignore[method-assign]
+        huggingface_hub.inference._client.InferenceClient.chat_completion = (  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
             _wrap_huggingface_task(
                 huggingface_hub.inference._client.InferenceClient.chat_completion,
                 OP.GEN_AI_CHAT,

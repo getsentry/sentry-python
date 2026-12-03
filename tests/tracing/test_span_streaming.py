@@ -927,19 +927,19 @@ def test_outgoing_traceparent_and_baggage_head_sdk(sentry_init, traces_sample_ra
     sentry_sdk.new_trace()
 
     with sentry_sdk.start_span(name="span") as span:
-        assert span.sampled is expected_sampled
+        assert span.sampled is expected_sampled  # ty: ignore[possibly-unresolved-reference]
 
         trace_id = span.trace_id
 
         traceparent = sentry_sdk.get_traceparent()
 
-        if expected_sampled is True:
+        if expected_sampled is True:  # ty: ignore[possibly-unresolved-reference]
             span_id = span.span_id
             assert traceparent == f"{trace_id}-{span_id}-1"
-        elif expected_sampled is False:
+        elif expected_sampled is False:  # ty: ignore[possibly-unresolved-reference]
             span_id = span.span_id
             assert traceparent == f"{trace_id}-{span_id}-0"
-        elif expected_sampled is None:
+        elif expected_sampled is None:  # ty: ignore[possibly-unresolved-reference]
             # Tracing without performance, span ID comes from the propagation
             # context on the scope
             span_id = (
@@ -953,16 +953,16 @@ def test_outgoing_traceparent_and_baggage_head_sdk(sentry_init, traces_sample_ra
         assert "sentry-trace_id" in baggage_items
         assert baggage_items["sentry-trace_id"] == trace_id
 
-        if expected_sampled is None:
+        if expected_sampled is None:  # ty: ignore[possibly-unresolved-reference]
             assert "sentry-sampled" not in baggage_items
         else:
             assert baggage_items["sentry-sample_rate"] == str(traces_sample_rate)
             assert "sentry-sample_rand" in baggage_items
 
             assert "sentry-sampled" in baggage_items
-            if expected_sampled is True:
+            if expected_sampled is True:  # ty: ignore[possibly-unresolved-reference]
                 assert baggage_items["sentry-sampled"] == "true"
-            elif expected_sampled is False:
+            elif expected_sampled is False:  # ty: ignore[possibly-unresolved-reference]
                 assert baggage_items["sentry-sampled"] == "false"
 
 
@@ -1018,7 +1018,7 @@ def test_outgoing_traceparent_and_baggage_incoming_trace(
 
     sentry_sdk.continue_trace(
         {
-            "sentry-trace": incoming_sentry_trace,
+            "sentry-trace": incoming_sentry_trace,  # ty: ignore[possibly-unresolved-reference]
             "baggage": ",".join(
                 sorted([f"{k}={v}" for k, v in incoming_baggage.items()])
             ),
@@ -1140,7 +1140,7 @@ def test_outgoing_traceparent_and_baggage_incoming_trace_deferred(
     )
 
     with sentry_sdk.start_span(name="span") as span:
-        assert span.sampled is expected_sampled
+        assert span.sampled is expected_sampled  # ty: ignore[possibly-unresolved-reference]
 
         traceparent = sentry_sdk.get_traceparent()
 
@@ -1155,11 +1155,11 @@ def test_outgoing_traceparent_and_baggage_incoming_trace_deferred(
         else:
             span_id = span.span_id
 
-        if expected_sampled is True:
+        if expected_sampled is True:  # ty: ignore[possibly-unresolved-reference]
             assert traceparent == f"{trace_id}-{span_id}-1"
-        elif expected_sampled is False:
+        elif expected_sampled is False:  # ty: ignore[possibly-unresolved-reference]
             assert traceparent == f"{trace_id}-{span_id}-0"
-        elif expected_sampled is None:
+        elif expected_sampled is None:  # ty: ignore[possibly-unresolved-reference]
             assert traceparent == f"{trace_id}-{span_id}"
 
         baggage = sentry_sdk.get_baggage()

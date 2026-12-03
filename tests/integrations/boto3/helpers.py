@@ -20,7 +20,7 @@ def client_factory(sentry_init, monkeypatch):
         traces_sample_rate=1.0,
         integrations=[Boto3Integration()],
     )
-    session = boto3.Session(  # type: ignore
+    session = boto3.Session(
         aws_access_key_id="-",
         aws_secret_access_key="-",
         region_name="eu-north-1",
@@ -34,7 +34,7 @@ def client_factory(sentry_init, monkeypatch):
                 retries={"total_max_attempts": attempt_count, "mode": "standard"}
             ),
             **client_kwargs,
-        )  # type: ignore
+        )
         clients.append(client)
         return client
 
@@ -81,7 +81,7 @@ def require_botocore_model_fields(
     operation_name = client.meta.method_to_api_mapping.get(method)
     if operation_name is None:
         pytest.skip("%s is absent from this botocore model; skipping test" % method)
-    model = client.meta.service_model.operation_model(operation_name)  # type: ignore
+    model = client.meta.service_model.operation_model(operation_name)
     for shape, fields in (
         (model.input_shape, input_fields),
         (model.output_shape, output_fields),

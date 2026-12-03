@@ -15,7 +15,7 @@ except ImportError:
 
     class AsyncMock(mock.MagicMock):  # type: ignore[no-redef]
         async def __call__(self, *args, **kwargs):
-            return super(AsyncMock, self).__call__(*args, **kwargs)
+            return super(AsyncMock, self).__call__(*args, **kwargs)  # ty: ignore[invalid-super-argument]
 
 
 try:

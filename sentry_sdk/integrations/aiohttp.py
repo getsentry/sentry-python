@@ -268,7 +268,7 @@ class AioHttpIntegration(Integration):
 
             return rv
 
-        UrlDispatcher.resolve = sentry_urldispatcher_resolve  # type: ignore[method-assign]
+        UrlDispatcher.resolve = sentry_urldispatcher_resolve  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
 
         old_client_session_init = ClientSession.__init__
 
@@ -276,7 +276,7 @@ class AioHttpIntegration(Integration):
         def init(*args: "Any", **kwargs: "Any") -> None:
             client_trace_configs = list(kwargs.get("trace_configs") or ())
             trace_config = create_trace_config()
-            client_trace_configs.append(trace_config)
+            client_trace_configs.append(trace_config)  # ty: ignore[invalid-argument-type]
 
             kwargs["trace_configs"] = client_trace_configs
             return old_client_session_init(*args, **kwargs)
@@ -304,7 +304,7 @@ def create_trace_config() -> "TraceConfig":
 
         span_name = "%s %s" % (
             method,
-            parsed_url.url if parsed_url else SENSITIVE_DATA_SUBSTITUTE,
+            parsed_url.url if parsed_url else SENSITIVE_DATA_SUBSTITUTE,  # ty: ignore[redundant-condition]
         )
 
         span: "Optional[Span]" = None

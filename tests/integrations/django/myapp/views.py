@@ -336,7 +336,7 @@ def postgres_insert_orm_atomic_exception(request, *args, **kwargs):
             1 / 0
     except ZeroDivisionError:
         pass
-    return HttpResponse("ok {}".format(user))
+    return HttpResponse("ok {}".format(user))  # ty: ignore[possibly-unresolved-reference]
 
 
 @csrf_exempt

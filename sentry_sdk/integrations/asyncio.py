@@ -41,8 +41,8 @@ def get_name(coro: "Any") -> str:
 def _wrap_coroutine(wrapped: "Coroutine[Any, Any, Any]") -> "Callable[[T], T]":
     # Only __name__ and __qualname__ are copied from function to coroutine in CPython
     return functools.partial(
-        functools.update_wrapper,
-        wrapped=wrapped,  # type: ignore
+        functools.update_wrapper,  # ty: ignore[invalid-argument-type]
+        wrapped=wrapped,
         assigned=("__name__", "__qualname__"),
         updated=(),
     )
@@ -87,7 +87,7 @@ def patch_loop_close() -> None:
         finally:
             orig_close()
 
-    loop.close = _patched_close  # type: ignore
+    loop.close = _patched_close
     loop._sentry_flush_patched = True  # type: ignore
 
 

@@ -170,7 +170,7 @@ class LangchainIntegration(Integration):
         version = parse_version(LANGCHAIN_VERSION)
         _check_minimum_version(LangchainIntegration, version)
 
-        manager._configure = _wrap_configure(manager._configure)
+        manager._configure = _wrap_configure(manager._configure)  # ty: ignore[invalid-assignment]
 
         if AgentExecutor is not None:
             AgentExecutor.invoke = _wrap_agent_executor_invoke(AgentExecutor.invoke)
@@ -1213,7 +1213,7 @@ def _wrap_agent_executor_stream(f: "Callable[..., Any]") -> "Callable[..., Any]"
                     yield event
 
                 try:
-                    output = event.get("output")
+                    output = event.get("output")  # ty: ignore[possibly-unresolved-reference]
                 except Exception:
                     output = None
 
@@ -1237,7 +1237,7 @@ def _wrap_agent_executor_stream(f: "Callable[..., Any]") -> "Callable[..., Any]"
                     yield event
 
                 try:
-                    output = event.get("output")
+                    output = event.get("output")  # ty: ignore[possibly-unresolved-reference]
                 except Exception:
                     output = None
 

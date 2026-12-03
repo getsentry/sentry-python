@@ -60,7 +60,7 @@ class ChunkedResponseHandler(BaseHTTPRequestHandler):
             time.sleep(CHUNK_DELAY)
         self.wfile.write(b"0\r\n\r\n")
 
-    def log_message(self, *args):
+    def log_message(self, *args):  # ty: ignore[incompatible-method-override]
         pass
 
 

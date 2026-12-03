@@ -1,3 +1,5 @@
+from typing import TYPE_CHECKING
+
 import sentry_sdk
 from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
 from sentry_sdk.integrations.logging import ignore_logger_for_events
@@ -7,6 +9,9 @@ from sentry_sdk.utils import (
     event_from_exception,
     parse_version,
 )
+
+if TYPE_CHECKING:
+    from typing import Any
 
 try:
     from trytond import __version__ as TRYTOND_VERSION  # type: ignore
@@ -46,5 +51,5 @@ class TrytondWSGIIntegration(Integration):
                 sentry_sdk.capture_event(event, hint=hint)
 
         @app.error_handler
-        def _(app, request, e):  # type: ignore
+        def _(app: "Any", request: "Any", e: Exception) -> None:
             error_handler(e)

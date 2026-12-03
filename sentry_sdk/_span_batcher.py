@@ -109,7 +109,7 @@ class SpanBatcher(Batcher["SpanJSON"]):
                     self._flush()
                     self._last_full_flush = time.monotonic()
 
-    def add(self, span: "SpanJSON") -> None:
+    def add(self, span: "SpanJSON") -> None:  # ty: ignore[lost-keyword-for-regular-parameter]
         # Bail out if the current thread is already executing batcher code.
         # This prevents deadlocks when code running inside the batcher (e.g.
         # _add_to_envelope during flush, or _flush_event.wait/set) triggers

@@ -63,9 +63,9 @@ def _finish_span(
     del stream._span
 
     if exc_type is not None and should_be_treated_as_error(exc_type, exc_val):
-        span.status = SpanStatus.ERROR
+        span.status = SpanStatus.ERROR  # ty: ignore[missing-attribute]
 
-    span.end()
+    span.end()  # ty: ignore[missing-attribute]
 
 
 def _patch_event_stream() -> None:
@@ -488,11 +488,11 @@ def _transform_messages(
                 }
                 s3_location = video["source"]["s3Location"]
                 if not isinstance(s3_location, dict) or "uri" not in s3_location:
-                    parts.append(uri_part)
+                    parts.append(uri_part)  # ty: ignore[invalid-argument-type]
                     continue
 
                 uri_part["uri"] = s3_location["uri"]
-                parts.append(uri_part)
+                parts.append(uri_part)  # ty: ignore[invalid-argument-type]
                 continue
             elif (
                 isinstance(video, dict)
@@ -514,11 +514,11 @@ def _transform_messages(
                 }
                 s3_location = audio["source"]["s3Location"]
                 if not isinstance(s3_location, dict) or "uri" not in s3_location:
-                    parts.append(uri_part)
+                    parts.append(uri_part)  # ty: ignore[invalid-argument-type]
                     continue
 
                 uri_part["uri"] = s3_location["uri"]
-                parts.append(uri_part)
+                parts.append(uri_part)  # ty: ignore[invalid-argument-type]
                 continue
             elif (
                 isinstance(audio, dict)
@@ -543,11 +543,11 @@ def _transform_messages(
                 }
                 s3_location = document["source"]["s3Location"]
                 if not isinstance(s3_location, dict) or "uri" not in s3_location:
-                    parts.append(uri_part)
+                    parts.append(uri_part)  # ty: ignore[invalid-argument-type]
                     continue
 
                 uri_part["uri"] = s3_location["uri"]
-                parts.append(uri_part)
+                parts.append(uri_part)  # ty: ignore[invalid-argument-type]
                 continue
 
             if "bytes" in document["source"]:
@@ -726,8 +726,8 @@ class _BedrockExtension(_ServiceExtension):
 
         if ctx.operation_name == "ConverseStream":
             stream = cast("ConverseStreamResponseTypeDef", response)["stream"]
-            stream._span = span  # type: ignore[attr-defined]
-            stream._request_start_time = self.request_start_time  # type: ignore[attr-defined]
+            stream._span = span  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
+            stream._request_start_time = self.request_start_time  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
             return
 
         span.end()

@@ -71,7 +71,7 @@ try:
         import python_multipart as multipart
     except ImportError:
         # python-multipart 0.0.12 and earlier
-        import multipart  # type: ignore
+        import multipart
 except ImportError:
     multipart = None  # type: ignore[assignment]
 
@@ -200,7 +200,7 @@ def _enable_span_for_middleware(
 
             return await old_call(app, scope, new_receive, new_send, **kwargs)
 
-    not_yet_patched = old_call.__name__ not in [
+    not_yet_patched = old_call.__name__ not in [  # ty: ignore[missing-attribute]
         "_create_span_call",
         "_sentry_authenticationmiddleware_call",
         "_sentry_exceptionmiddleware_call",
@@ -410,7 +410,7 @@ def patch_asgi_app(root_path_in_path: "_RootPathInPath") -> None:
             root_path_in_path=root_path_in_path,
         )
 
-        return await middleware(scope, receive, send)
+        return await middleware(scope, receive, send)  # ty: ignore[too-many-positional-arguments]
 
     Starlette.__call__ = _sentry_patched_asgi_app  # type: ignore[method-assign]
 
@@ -421,8 +421,8 @@ def _is_async_callable(obj: "Any") -> bool:
     while isinstance(obj, functools.partial):
         obj = obj.func
 
-    return iscoroutinefunction(obj) or (
-        callable(obj) and iscoroutinefunction(obj.__call__)  # type: ignore[operator]
+    return iscoroutinefunction(obj) or (  # ty: ignore[deprecated]
+        callable(obj) and iscoroutinefunction(obj.__call__)  # type: ignore[operator]  # ty: ignore[deprecated]
     )
 
 
@@ -550,12 +550,12 @@ def _wrap_sync_handler(handler: "Callable[..., Any]") -> "Callable[..., Any]":
         _update_active_thread()
         return handler(*args, **kwargs)
 
-    _sentry_sync_handler._sentry_patched = True  # type: ignore[attr-defined]
+    _sentry_sync_handler._sentry_patched = True  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
     return _sentry_sync_handler
 
 
 def patch_request_response() -> None:
-    old_request_response = starlette.routing.request_response
+    old_request_response = starlette.routing.request_response  # ty: ignore[possibly-missing-submodule]
 
     def _sentry_request_response(func: "Callable[[Any], Any]") -> "ASGIApp":
         old_func = func
@@ -632,7 +632,7 @@ def patch_request_response() -> None:
 
         return old_request_response(func)
 
-    starlette.routing.request_response = _sentry_request_response
+    starlette.routing.request_response = _sentry_request_response  # ty: ignore[possibly-missing-submodule]
 
 
 def patch_templates() -> None:
