@@ -14,9 +14,10 @@ from sentry_sdk.tracing_utils import (
 from tests.conftest import TestTransportWithOptions
 
 
-def id_function(val: object) -> str:
+def id_function(val: object) -> "Optional[str]":
     if isinstance(val, ShouldBeIncludedTestCase):
         return val.id
+    return None
 
 
 @dataclass(frozen=True)
@@ -133,11 +134,11 @@ def test_strip_sentry_baggage(header, expected):
         (Baggage(sentry_items={}, mutable=False), '<Baggage "", mutable=False>'),
         (
             Baggage(sentry_items={"foo": "bar"}),
-            '<Baggage "sentry-foo=bar,", mutable=True>',
+            '<Baggage "sentry-foo=bar", mutable=True>',
         ),
         (
             Baggage(sentry_items={"foo": "bar"}, mutable=False),
-            '<Baggage "sentry-foo=bar,", mutable=False>',
+            '<Baggage "sentry-foo=bar", mutable=False>',
         ),
         (
             Baggage(sentry_items={"foo": "bar"}, third_party_items="asdf=1234,"),
@@ -334,37 +335,6 @@ def _get_query_breadcrumb_data(
             {"data_collection": {}},
             {"db.params": [1, 2], "db.paramstyle": "format"},
             id="data_collection_default_records_params",
-        ),
-        pytest.param(
-            {"_experiments": {"record_sql_params": True}},
-            {"db.params": [1, 2], "db.paramstyle": "format"},
-            id="legacy_record_sql_params_on_records_params",
-        ),
-        pytest.param(
-            {"_experiments": {"record_sql_params": False}},
-            {},
-            id="legacy_record_sql_params_off_strips_params",
-        ),
-        pytest.param(
-            {},
-            {},
-            id="no_options_strips_params",
-        ),
-        pytest.param(
-            {
-                "_experiments": {"record_sql_params": True},
-                "data_collection": {"database_query_data": False},
-            },
-            {},
-            id="data_collection_off_takes_precedence_over_legacy_on",
-        ),
-        pytest.param(
-            {
-                "_experiments": {"record_sql_params": False},
-                "data_collection": {"database_query_data": True},
-            },
-            {"db.params": [1, 2], "db.paramstyle": "format"},
-            id="data_collection_on_takes_precedence_over_legacy_off",
         ),
     ),
 )

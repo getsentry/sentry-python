@@ -1,5 +1,455 @@
 # Changelog
 
+## 3.0.2
+
+### Bug Fixes 🐛
+
+- (google-genai) Await coroutines in early return by @alexander-alderman-webb in [#8423](https://github.com/getsentry/sentry-python/pull/8423)
+
+### Documentation 📚
+
+- (profiling) Fix stale comment referencing removed `start_profiling` by @sentry-junior in [#8401](https://github.com/getsentry/sentry-python/pull/8401)
+
+### Internal Changes 🔧
+
+- (deps) Update getsentry/craft action to v3.14.1 by @renovate in [#8398](https://github.com/getsentry/sentry-python/pull/8398)
+- (dev) Replace pre-commit with prek by @joshuarli in [#8354](https://github.com/getsentry/sentry-python/pull/8354)
+
+## 3.0.1
+
+### New Features ✨
+
+- Coding agents that set up Sentry now get a one-line note when tracing is off or the app sends no logs. The note points to `SETUP_CHECKLIST.md`, a short setup checklist that ships in the package. It only prints while the setup is in progress, for an agent, and never in CI. Turn it off with `SENTRY_AGENT_HINTS=0` or with `_experiments={"agent_setup_complete": True}` in `sentry_sdk.init()`. by @wedamija, @claude and @alexander-alderman-webb in [#8269](https://github.com/getsentry/sentry-python/pull/8269)
+
+### Bug Fixes 🐛
+
+- Avoid double span exit with agents by @alexander-alderman-webb in [#8394](https://github.com/getsentry/sentry-python/pull/8394)
+
+### Internal Changes 🔧
+
+#### Deps
+
+- Update github workflows by @renovate in [#8332](https://github.com/getsentry/sentry-python/pull/8332)
+- Lock file maintenance by @renovate in [#8345](https://github.com/getsentry/sentry-python/pull/8345)
+
+## 3.0.0
+
+New major release of the Python SDK is out now!
+
+This release brings:
+- ✨ Span streaming by default with streamlined API.
+- 🕶️ Fine-grained data collection controls replace the single `send_default_pii` option. 
+- ☁️ Many improvements to our AWS Lambda instrumentation.
+- And more!
+
+**3.0 contains breaking changes.** Looking to migrate?
+- Check out our [migration guide](https://docs.sentry.io/platforms/python/migration/2.x-to-3.x) for the most common migration patterns.
+- Check out the [full list of changes](https://github.com/getsentry/sentry-python/blob/master/MIGRATION_GUIDE.md#sentry-sdk-30-migration-guide).
+
+### Issues? Questions?
+
+Let us know:
+- [GitHub](https://github.com/getsentry/sentry-python/issues)
+- [Discord](https://discord.com/invite/Ww9hbqr)
+
+## 3.0.0rc1
+
+This is a release candidate of the next Python SDK major, to be released in November 2026.
+
+Want to give it a spin? Be our guest and [let us know](https://github.com/getsentry/sentry-python/discussions) how it went!
+
+### ✨ Notable Changes
+- Say goodbye to transactions: span streaming is now the default tracing model
+- The fine-grained `data_collection` supersedes the flat `send_default_pii`
+
+### 🗞️ Resources
+- [2.x to 3.x migration guide](https://docs.sentry.io/platforms/python/migration/2.x-to-3.x)
+- [detailed changelog](https://github.com/getsentry/sentry-python/blob/major/3.0/MIGRATION_GUIDE.md)
+
+## 3.0.0b4
+
+This is a pre-release of the next Python SDK major, to be released in November 2026.
+
+Want to give it a spin? Be our guest and [let us know](https://github.com/getsentry/sentry-python/discussions) how it went!
+
+### ✨ Notable Changes
+- Say goodbye to transactions: span streaming is now the default tracing model
+- The fine-grained `data_collection` supersedes the flat `send_default_pii`
+
+### 🗞️ Resources
+- [2.x to 3.x migration guide](https://docs.sentry.io/platforms/python/migration/2.x-to-3.x)
+- [detailed changelog](https://github.com/getsentry/sentry-python/blob/major/3.0/MIGRATION_GUIDE.md)
+
+## 3.0.0b3
+
+This is a pre-release of the next Python SDK major, to be released in November 2026.
+
+Want to give it a spin? Be our guest and [let us know](https://github.com/getsentry/sentry-python/discussions) how it went!
+
+### ✨ Notable Changes
+- Say goodbye to transactions: span streaming is now the default tracing model
+- The fine-grained `data_collection` supersedes the flat `send_default_pii`
+
+### 🗞️ Resources
+- [2.x to 3.x migration guide](https://docs.sentry.io/platforms/python/migration/2.x-to-3.x)
+- [detailed changelog](https://github.com/getsentry/sentry-python/blob/major/3.0/MIGRATION_GUIDE.md)
+
+## 3.0.0b2
+
+This is a pre-release of the next Python SDK major, to be released in November 2026.
+
+Want to give it a spin? Be our guest and [let us know](https://github.com/getsentry/sentry-python/discussions) how it went!
+
+### ✨ Notable Changes
+- Say goodbye to transactions: span streaming is now the default tracing model
+- The fine-grained `data_collection` supersedes the flat `send_default_pii`
+
+### 🗞️ Resources
+- [2.x to 3.x migration guide](https://docs.sentry.io/platforms/python/migration/2.x-to-3.x)
+- [detailed changelog](https://github.com/getsentry/sentry-python/blob/major/3.0/MIGRATION_GUIDE.md)
+
+## 3.0.0b1
+
+This is a pre-release of the next Python SDK major, to be released in November 2026.
+
+Want to give it a spin? Be our guest and [let us know](https://github.com/getsentry/sentry-python/discussions) how it went!
+
+### ✨ Notable Changes
+- Say goodbye to transactions: span streaming is now the default tracing model
+- The fine-grained `data_collection` supersedes the flat `send_default_pii`
+
+### 🗞️ Resources
+- [2.x to 3.x migration guide](https://docs.sentry.io/platforms/python/migration/2.x-to-3.x)
+- [detailed changelog](https://github.com/getsentry/sentry-python/blob/major/3.0/MIGRATION_GUIDE.md)
+
+## 2.76.0
+
+### New Features ✨
+
+- (anthropic) Set gen_ai.usage.output_tokens.reasoning attributes for non-streaming responses by @srothh in [#8329](https://github.com/getsentry/sentry-python/pull/8329)
+
+### Bug Fixes 🐛
+
+- (gql) Scope the event processor to the query by @Mohil-Ahuja in [#8307](https://github.com/getsentry/sentry-python/pull/8307)
+- (scrubber) Match hyphenated header keys against the denylist by @ratomirjovanovic and @sentrivana in [#8305](https://github.com/getsentry/sentry-python/pull/8305)
+- (tracing) Strip whitespace around '=' in incoming baggage items by @arieleven in [#8302](https://github.com/getsentry/sentry-python/pull/8302)
+- Correct function names in deprecation warnings for start/stop_pr… by @AHS0003 in [#8268](https://github.com/getsentry/sentry-python/pull/8268)
+
+### Documentation 📚
+
+- (transport) Fix stale comment referencing `get_retry_after` by @sentry-junior in [#8333](https://github.com/getsentry/sentry-python/pull/8333)
+- Add note about regression tests to AGENTS.md by @sentrivana in [#8324](https://github.com/getsentry/sentry-python/pull/8324)
+
+### Internal Changes 🔧
+
+#### Deps
+
+- Update getsentry/craft action to v3.12.2 by @sentrivana with @renovate in [#8317](https://github.com/getsentry/sentry-python/pull/8317)
+- Update github workflows by @sentrivana with @renovate and @sentry-junior in [#8270](https://github.com/getsentry/sentry-python/pull/8270)
+- Lock file maintenance by @renovate in [#8273](https://github.com/getsentry/sentry-python/pull/8273)
+- Update github workflows by @sentrivana with @renovate and @sentry-junior in [#8060](https://github.com/getsentry/sentry-python/pull/8060)
+
+#### Mypy
+
+- Enable possibly-undefined error code by @sentrivana with @sentry-junior in [#8290](https://github.com/getsentry/sentry-python/pull/8290)
+- Enable unused-awaitable error code by @sentrivana with @sentry-junior in [#8281](https://github.com/getsentry/sentry-python/pull/8281)
+
+#### Ruff
+
+- Enable PLC0415 to flag inline imports in the SDK by @sentrivana with @sentry-junior in [#8285](https://github.com/getsentry/sentry-python/pull/8285)
+- Enable RUF100 for unused noqa directives by @sentrivana with @sentry-junior in [#8282](https://github.com/getsentry/sentry-python/pull/8282)
+- Enable PT011 for overly broad pytest.raises() by @sentrivana with @sentry-junior in [#8286](https://github.com/getsentry/sentry-python/pull/8286)
+- Enable T20 to flag print() in the SDK by @sentrivana with @sentry-junior in [#8283](https://github.com/getsentry/sentry-python/pull/8283)
+
+#### Other
+
+- (django) Strictly order cache spans to avoid flakes by @alexander-alderman-webb in [#8266](https://github.com/getsentry/sentry-python/pull/8266)
+- (fastmcp) Remove unused MCP request helpers by @sentry-junior in [#8275](https://github.com/getsentry/sentry-python/pull/8275)
+- (ray) Collect all client spans to avoid flake by @alexander-alderman-webb in [#8314](https://github.com/getsentry/sentry-python/pull/8314)
+- (renovate) Disable Java version updates in setup-java by @sentrivana with @sentry-junior in [#8276](https://github.com/getsentry/sentry-python/pull/8276)
+- (warden) Remove sdk-review skill by @dingsdax with @sentry-junior in [#8337](https://github.com/getsentry/sentry-python/pull/8337)
+- 🤖 Update test matrix with new releases (11/23) by @github-actions in [#8346](https://github.com/getsentry/sentry-python/pull/8346)
+- Run test steps in parallel by @alexander-alderman-webb in [#8313](https://github.com/getsentry/sentry-python/pull/8313)
+- Split Web 1 test group so Django runs on its own by @sentrivana with @sentry-junior in [#8312](https://github.com/getsentry/sentry-python/pull/8312)
+- Add typos spell check by @sentrivana with @sentry-junior in [#8279](https://github.com/getsentry/sentry-python/pull/8279)
+- Fix tests that could not fail by @sentrivana with @sentry-junior in [#8288](https://github.com/getsentry/sentry-python/pull/8288)
+- 🤖 Update test matrix with new releases (11/16) by @sentrivana with @github-actions in [#8274](https://github.com/getsentry/sentry-python/pull/8274)
+- Add file change detection to workflows by @safina57 and @alexander-alderman-webb in [#7524](https://github.com/getsentry/sentry-python/pull/7524)
+
+## 2.75.0
+
+### New Features ✨
+
+#### Bedrock
+
+- **Support for Amazon Bedrock's Converse and ConverseStream APIs**
+
+  The Boto3 integration is enabled automatically when `boto3` is installed. To configure it explicitly:
+
+```python
+import sentry_sdk
+from sentry_sdk.integrations.boto3 import Boto3Integration
+
+sentry_sdk.init(
+    dsn="...",
+    traces_sample_rate=1.0,
+    integrations=[
+        Boto3Integration(),
+    ]
+)
+```
+
+- Set `gen_ai.response.time_to_first_chunk` by @alexander-alderman-webb in [#8255](https://github.com/getsentry/sentry-python/pull/8255)
+- Record `gen_ai.response.finish_reasons` for streamed responses by @alexander-alderman-webb in [#8252](https://github.com/getsentry/sentry-python/pull/8252)
+- Set `gen_ai.output.messages` for streamed responses by @alexander-alderman-webb in [#8251](https://github.com/getsentry/sentry-python/pull/8251)
+- Set `gen_ai.response.finish_reasons` for non-streaming responses by @alexander-alderman-webb in [#8250](https://github.com/getsentry/sentry-python/pull/8250)
+- Set `gen_ai.output.messages` for non-streaming responses by @alexander-alderman-webb in [#8249](https://github.com/getsentry/sentry-python/pull/8249)
+- Set `gen_ai.input.messages` attribute by @alexander-alderman-webb in [#8242](https://github.com/getsentry/sentry-python/pull/8242)
+- Set `gen_ai.system_instructions` attribute by @alexander-alderman-webb in [#8239](https://github.com/getsentry/sentry-python/pull/8239)
+- Set token attributes for streamed responses by @alexander-alderman-webb in [#8235](https://github.com/getsentry/sentry-python/pull/8235)
+- Set token attributes for non-streaming responses by @alexander-alderman-webb in [#8234](https://github.com/getsentry/sentry-python/pull/8234)
+- Set `gen_ai.tool.definitions` attribute by @alexander-alderman-webb in [#8233](https://github.com/getsentry/sentry-python/pull/8233)
+- Record `inferenceConfig` parameters by @alexander-alderman-webb in [#8232](https://github.com/getsentry/sentry-python/pull/8232)
+- Set `gen_ai.request.model` attribute by @alexander-alderman-webb in [#8231](https://github.com/getsentry/sentry-python/pull/8231)
+- Add extension skeleton by @alexander-alderman-webb in [#8226](https://github.com/getsentry/sentry-python/pull/8226)
+
+#### Other
+
+- (crons) Mark @monitor jobs so scheduler integrations skip them by @wedamija in [#8198](https://github.com/getsentry/sentry-python/pull/8198)
+
+### Bug Fixes 🐛
+
+- (aws-lambda) Load path-style handlers once instead of on every invocation by @pabloDeputter and @sentrivana with @sentry-junior in [#8134](https://github.com/getsentry/sentry-python/pull/8134)
+- (gql) Remove credentials and query values from the transport URL by @Mohil-Ahuja in [#8227](https://github.com/getsentry/sentry-python/pull/8227)
+- (toxgen) Preserve caches on `--only` and `--skip` by @sentrivana in [#8240](https://github.com/getsentry/sentry-python/pull/8240)
+- (utils) Look up package versions without scanning all installed packages by @Shellghostt in [#8215](https://github.com/getsentry/sentry-python/pull/8215)
+
+### Documentation 📚
+
+- (celery) Fix stale comment referencing removed `sentry_apply_entry` by @sentry-junior in [#8253](https://github.com/getsentry/sentry-python/pull/8253)
+- Point Sentry Conventions links to conventions.sentry.dev by @cleptric and @claude in [#8200](https://github.com/getsentry/sentry-python/pull/8200)
+
+### Internal Changes 🔧
+
+#### Warden
+
+- Add sdk-review skill and run built-in code-review by @dingsdax with @sentry-junior in [#8247](https://github.com/getsentry/sentry-python/pull/8247)
+- Remove find-bugs, already covered by code-review by @dcramer with @sentry-junior in [#8204](https://github.com/getsentry/sentry-python/pull/8204)
+- Enable incremental review by @Jeffreyhung with @sentry-junior in [#8199](https://github.com/getsentry/sentry-python/pull/8199)
+
+#### Other
+
+- (deps) Lock file maintenance by @renovate in [#8217](https://github.com/getsentry/sentry-python/pull/8217)
+- (profiling) Remove unused ContinuousScheduler.pause stub by @sentry-junior in [#8224](https://github.com/getsentry/sentry-python/pull/8224)
+- Fix typos by @sentrivana with @sentry-junior in [#8241](https://github.com/getsentry/sentry-python/pull/8241)
+- 🤖 Update test matrix with new releases (11/09) by @sentrivana with @github-actions in [#8218](https://github.com/getsentry/sentry-python/pull/8218)
+
+## 2.74.0
+
+### New Features ✨
+
+#### Anthropic
+
+- Record reasoning parts in streaming output by @alexander-alderman-webb in [#8193](https://github.com/getsentry/sentry-python/pull/8193)
+- Record reasoning parts in nonstreaming output by @alexander-alderman-webb in [#8192](https://github.com/getsentry/sentry-python/pull/8192)
+
+#### Other
+
+- (typesafe) Handle inline images by @alexander-alderman-webb in [#8164](https://github.com/getsentry/sentry-python/pull/8164)
+
+### Bug Fixes 🐛
+
+#### Anthropic
+
+- Preserve cached `_iterator` property by @alexander-alderman-webb in [#8163](https://github.com/getsentry/sentry-python/pull/8163)
+- Stop unpacking output arrays by @alexander-alderman-webb in [#8160](https://github.com/getsentry/sentry-python/pull/8160)
+
+#### Other
+
+- (aiohttp) Leave existing `baggage` header alone if it has existin… by @pabloDeputter in [#8116](https://github.com/getsentry/sentry-python/pull/8116)
+- (boto3) Adapt to botocore no longer signing baggage by @sentrivana in [#8113](https://github.com/getsentry/sentry-python/pull/8113)
+- (ci) Restrict pytest because of incompatibilities by @sentrivana in [#8140](https://github.com/getsentry/sentry-python/pull/8140)
+- (falcon) Handle integer HTTP statuses by @jap and @sentrivana in [#8139](https://github.com/getsentry/sentry-python/pull/8139)
+- (sampling) Respect incoming sample rate if not explicitly overridden by @sentrivana in [#8185](https://github.com/getsentry/sentry-python/pull/8185)
+- (tracing) Drop trailing comma when serializing baggage without third-party items by @alphasafal and @pabloDeputter in [#8119](https://github.com/getsentry/sentry-python/pull/8119)
+- (wsgi) Stop overwriting `server.address` by @alexander-alderman-webb in [#8171](https://github.com/getsentry/sentry-python/pull/8171)
+
+### Internal Changes 🔧
+
+#### Deps
+
+- Lock file maintenance by @renovate in [#8055](https://github.com/getsentry/sentry-python/pull/8055)
+- Bump grpcio to 1.84.1 by @geoffg-sentry with @sentry-junior in [#8136](https://github.com/getsentry/sentry-python/pull/8136)
+- Bump uv to 0.13.5 by @geoffg-sentry with @sentry-junior in [#8135](https://github.com/getsentry/sentry-python/pull/8135)
+- Bump brotli to 1.2.1 by @geoffg-sentry with @sentry-junior in [#8122](https://github.com/getsentry/sentry-python/pull/8122)
+
+#### Other
+
+- (mcp) Remove unused select_mcp_transactions fixture by @sentrivana with @sentry-junior in [#8150](https://github.com/getsentry/sentry-python/pull/8150)
+- (release) Bump craft to 3.9.0 and update config by @BYK with @sentry-junior in [#8181](https://github.com/getsentry/sentry-python/pull/8181)
+- (sessions) Remove unused TERMINAL_SESSION_STATES constant by @sentrivana with @sentry-junior in [#8151](https://github.com/getsentry/sentry-python/pull/8151)
+- (starlette) Remove unused \_serialize_request_body_data helper by @sentry-junior in [#8146](https://github.com/getsentry/sentry-python/pull/8146)
+- (toxgen) Remove unused `get_file_hash()` and `get_last_updated()` helpers by @sentry-junior in [#8173](https://github.com/getsentry/sentry-python/pull/8173)
+- (tracing) Remove unused base64_stripped regex by @sentry-junior in [#8148](https://github.com/getsentry/sentry-python/pull/8148)
+- (utils) Remove unused to_timestamp helper and epoch constant by @sentry-junior in [#8147](https://github.com/getsentry/sentry-python/pull/8147)
+- 🤖 Update test matrix with new releases (11/02) by @sentrivana with @github-actions in [#8172](https://github.com/getsentry/sentry-python/pull/8172)
+- Upgrade `sphinx` and remove `packaging` upper bound by @alexander-alderman-webb in [#8183](https://github.com/getsentry/sentry-python/pull/8183)
+- Update test matrix with new releases (27/10) by @alexander-alderman-webb in [#8126](https://github.com/getsentry/sentry-python/pull/8126)
+
+## 2.73.0
+
+### New Features ✨
+
+- (arq) Add an option to monitor arq cron jobs by @wedamija in [#8051](https://github.com/getsentry/sentry-python/pull/8051)
+- (huey) Add an option to monitor Huey periodic tasks by @wedamija in [#8052](https://github.com/getsentry/sentry-python/pull/8052)
+- (rq) Add an option to monitor rq-scheduler jobs by @wedamija in [#8053](https://github.com/getsentry/sentry-python/pull/8053)
+- (types) Export Attributes from the public types module by @sansynx in [#8019](https://github.com/getsentry/sentry-python/pull/8019)
+
+### Bug Fixes 🐛
+
+- (arq) Don't monitor cron jobs with unsupported schedules by @wedamija in [#8098](https://github.com/getsentry/sentry-python/pull/8098)
+- (attributes) Handle special float values correctly by @sentrivana in [#8067](https://github.com/getsentry/sentry-python/pull/8067)
+- (celery) Don't round down beat schedule intervals by @wedamija in [#7842](https://github.com/getsentry/sentry-python/pull/7842)
+- (cohere) Stop swallowing exceptions during stream iteration by @intertermux-code in [#8017](https://github.com/getsentry/sentry-python/pull/8017)
+- (huggingface_hub) Stop swallowing exceptions during stream iteration by @intertermux-code in [#8018](https://github.com/getsentry/sentry-python/pull/8018)
+- Exclude litellm==1.107.0 from extras by @jonny-norwine in [#8104](https://github.com/getsentry/sentry-python/pull/8104)
+
+### Internal Changes 🔧
+
+#### Deps
+
+- Update github workflows by @renovate in [#8045](https://github.com/getsentry/sentry-python/pull/8045)
+- Update github workflows by @renovate in [#8036](https://github.com/getsentry/sentry-python/pull/8036)
+- Update github workflows by @renovate in [#7276](https://github.com/getsentry/sentry-python/pull/7276)
+
+#### Other
+
+- (litellm) Require filelock>=4.0.3 on Python 3.10/3.11 by @sentry-junior in [#8026](https://github.com/getsentry/sentry-python/pull/8026)
+- (monitor) Stop background health checks in tests that drive the monitor by @sentry-junior in [#8032](https://github.com/getsentry/sentry-python/pull/8032)
+- Update `AGENTS.md` by @sentrivana in [#8077](https://github.com/getsentry/sentry-python/pull/8077)
+- 🤖 Update test matrix with new releases (10/12) by @github-actions in [#7944](https://github.com/getsentry/sentry-python/pull/7944)
+
+## 2.72.0
+
+### New Features ✨
+
+#### Asgi
+
+- Set `user_agent.original` for inbound filters by @sentrivana in [#7794](https://github.com/getsentry/sentry-python/pull/7794)
+- Add `sentry.is_localhost` for inbound filters by @sentrivana in [#7781](https://github.com/getsentry/sentry-python/pull/7781)
+
+#### Boto3
+
+- Add `ServiceExtension` class by @pabloDeputter in [#7536](https://github.com/getsentry/sentry-python/pull/7536)
+- Add response, retry, and error span attributes by @pabloDeputter in [#7499](https://github.com/getsentry/sentry-python/pull/7499)
+- Add common OTel AWS client attributes by @pabloDeputter in [#7481](https://github.com/getsentry/sentry-python/pull/7481)
+
+#### Wsgi
+
+- Add `user_agent.original` attr for inbound filters by @sentrivana in [#7793](https://github.com/getsentry/sentry-python/pull/7793)
+- Add `sentry.is_localhost` for inbound filters by @sentrivana in [#7780](https://github.com/getsentry/sentry-python/pull/7780)
+
+#### Other
+
+- (aiohttp) Add `sentry.is_localhost` for inbound filters by @sentrivana in [#7785](https://github.com/getsentry/sentry-python/pull/7785)
+- (aiohttp,sanic,tornado) Add `user_agent.original` attr for inbound filters by @sentrivana in [#7795](https://github.com/getsentry/sentry-python/pull/7795)
+- (sanic) Add `sentry.is_localhost` for inbound filters by @sentrivana in [#7783](https://github.com/getsentry/sentry-python/pull/7783)
+- (tornado) Add `sentry.is_localhost` for inbound filters by @sentrivana in [#7787](https://github.com/getsentry/sentry-python/pull/7787)
+- (types) Export DataCollectionUserOptions from sentry_sdk.types by @sentrivana in [#7957](https://github.com/getsentry/sentry-python/pull/7957)
+- Better IPv6 localhost detection by @sentrivana in [#7786](https://github.com/getsentry/sentry-python/pull/7786)
+
+### Bug Fixes 🐛
+
+#### Boto3
+
+- Trace the complete botocore client-call lifecycle by @pabloDeputter in [#7538](https://github.com/getsentry/sentry-python/pull/7538)
+- Finish `StreamingBody` span correctly by @pabloDeputter in [#7540](https://github.com/getsentry/sentry-python/pull/7540)
+
+#### Other
+
+- (crons) Return `None` from `capture_checkin` when nothing is sent by @HardMax71 in [#7868](https://github.com/getsentry/sentry-python/pull/7868)
+- (scrubber) Scrub request bodies that are JSON arrays by @Om-singhaI in [#7561](https://github.com/getsentry/sentry-python/pull/7561)
+- Fix span, metrics, log client reports by @sentrivana in [#7933](https://github.com/getsentry/sentry-python/pull/7933)
+
+### Internal Changes 🔧
+
+#### Deps
+
+- Lock file maintenance by @renovate in [#7848](https://github.com/getsentry/sentry-python/pull/7848)
+- Lock file maintenance by @renovate in [#7484](https://github.com/getsentry/sentry-python/pull/7484)
+
+#### Openai Agents
+
+- Bump version for type checking to 0.23.1 by @alexander-alderman-webb in [#7935](https://github.com/getsentry/sentry-python/pull/7935)
+- Use `model_dump()` instead of deprecated `dict()` by @intertermux-code in [#7862](https://github.com/getsentry/sentry-python/pull/7862)
+
+#### Starlette
+
+- Drop direct `anyio` dependency by @alexander-alderman-webb in [#7724](https://github.com/getsentry/sentry-python/pull/7724)
+- Expect parametrized route in `starlette>=1.7` by @alexander-alderman-webb in [#7789](https://github.com/getsentry/sentry-python/pull/7789)
+
+#### Other
+
+- (boto3) Split integration into internal modules by @pabloDeputter in [#7537](https://github.com/getsentry/sentry-python/pull/7537)
+- (huggingface_hub) Use `httpx2-pytest` for `huggingface_hub>=2` by @alexander-alderman-webb in [#7790](https://github.com/getsentry/sentry-python/pull/7790)
+- (mypy) Bump version to 2.4.0 by @alexander-alderman-webb in [#7937](https://github.com/getsentry/sentry-python/pull/7937)
+- (openai) Stop directly calling `_calculate_*_token_usage()` by @alexander-alderman-webb in [#7875](https://github.com/getsentry/sentry-python/pull/7875)
+- (strawberry-graphql) Bump version for type checking to 0.332.0 by @alexander-alderman-webb in [#7936](https://github.com/getsentry/sentry-python/pull/7936)
+- Deprecate `ai.monitoring.record_token_usage()` by @alexander-alderman-webb in [#7918](https://github.com/getsentry/sentry-python/pull/7918)
+- Deprecate `send_default_pii` by @sentrivana in [#7694](https://github.com/getsentry/sentry-python/pull/7694)
+- Move FastAPI active thread tracking into Starlette by @faizansaiyed123 in [#7825](https://github.com/getsentry/sentry-python/pull/7825)
+- Upgrade ubuntu 20.04/22.04 runners to 24.04 by @joshuarli in [#7843](https://github.com/getsentry/sentry-python/pull/7843)
+- 🤖 Update test matrix with new releases (10/05) by @github-actions in [#7849](https://github.com/getsentry/sentry-python/pull/7849)
+- 🤖 Update test matrix with new releases (09/28) by @github-actions in [#7715](https://github.com/getsentry/sentry-python/pull/7715)
+- Deprecate transaction profiling by @sentrivana in [#7751](https://github.com/getsentry/sentry-python/pull/7751)
+
+## 2.71.0
+
+### New Features ✨
+
+- **New integration:** TypeSafe (#4733) by @alexander-alderman-webb
+
+  Add the TypeSafe integration to your `sentry_sdk.init` call:
+
+```python
+import sentry_sdk
+from sentry_sdk.integrations.typesafe import TypeSafeIntegration
+
+sentry_sdk.init(
+    dsn="...",
+    traces_sample_rate=1.0,
+    integrations=[
+        TypeSafeIntegration(),
+    ]
+)
+```
+
+#### Typesafe
+
+- Record `gen_ai.output.messages` by @alexander-alderman-webb in [#7720](https://github.com/getsentry/sentry-python/pull/7720)
+- Set token usage attributes by @alexander-alderman-webb in [#7719](https://github.com/getsentry/sentry-python/pull/7719)
+- Record `gen_ai.input.messages` by @alexander-alderman-webb in [#7718](https://github.com/getsentry/sentry-python/pull/7718)
+- Record `gen_ai.response.model` by @alexander-alderman-webb in [#7717](https://github.com/getsentry/sentry-python/pull/7717)
+- Add integration with `system_one()` patches by @alexander-alderman-webb in [#7716](https://github.com/getsentry/sentry-python/pull/7716)
+
+### Bug Fixes 🐛
+
+- Keep event if processor raises by @sentrivana in [#7701](https://github.com/getsentry/sentry-python/pull/7701)
+- Isolate user callbacks, emit client reports by @sentrivana in [#7692](https://github.com/getsentry/sentry-python/pull/7692)
+
+### Documentation 📚
+
+- Promote `data_collection` in changelog by @sentrivana in [#7565](https://github.com/getsentry/sentry-python/pull/7565)
+
+### Internal Changes 🔧
+
+- (aws-lambda) Add `.gitignore` to lambda handlers by @pabloDeputter in [#7638](https://github.com/getsentry/sentry-python/pull/7638)
+- (litellm) Set `LITELLM_LOCAL_MODEL_COST_MAP=true` by @alexander-alderman-webb in [#7630](https://github.com/getsentry/sentry-python/pull/7630)
+- (otlp) Adjust to `OTLPSpanExporter._headers` removal by @alexander-alderman-webb in [#7722](https://github.com/getsentry/sentry-python/pull/7722)
+- Use top-level flush API in tests by @sentrivana in [#7725](https://github.com/getsentry/sentry-python/pull/7725)
+- Unsample on sampler exception by @sentrivana in [#7723](https://github.com/getsentry/sentry-python/pull/7723)
+- Use `sentry_init` fixture by @sentrivana in [#7577](https://github.com/getsentry/sentry-python/pull/7577)
+
 ## 2.70.0
 
 ### New Features ✨
@@ -26,7 +476,7 @@ sentry_sdk.init(
   Offers much more flexibility than `send_default_pii`, allowing you to specify what
   data should be collected. If `data_collection` is defined, it takes precedence over
   `send_default_pii`.
-  
+
   See https://docs.sentry.io/platforms/python/configuration/options/#data_collection
   for the available configuration options.
 
@@ -631,7 +1081,7 @@ Self-hosted Sentry users should opt out with `stream_gen_ai_spans=False`, since 
 ### New Features ✨
 
 - Add integration for `aiomysql` by @tonal in [#4703](https://github.com/getsentry/sentry-python/pull/4703)
-  
+
   We're adding support for the `aiomysql` package. To enable the integration, add it to your `integrations` list:
 
   ```python
@@ -654,7 +1104,7 @@ Self-hosted Sentry users should opt out with `stream_gen_ai_spans=False`, since 
   import sentry_sdk
 
   sentry_sdk.init(...)
-  
+
   with sentry_sdk.start_transaction(name="testing_sentry"):
       httpx2.get("https://sentry.io/")
   ```
@@ -710,7 +1160,7 @@ Self-hosted Sentry users should opt out with `stream_gen_ai_spans=False`, since 
 
   Following a previous significant increase of the string truncation limit, we've now completely removed the limit by default.
   In case you have large strings in your events, you should now be able to see them.
-  
+
   In rare cases, if you have really long strings (or a lot of them), you might see envelopes being dropped because of their size.
   If that happens, you can set the `max_value_length` `init` option to the previous value of `100_000`:
 
@@ -1183,17 +1633,17 @@ We've put additional data that might contain sensitive information, like GraphQL
 
   ```python
   import sentry_sdk
-  
+
   sentry_sdk.init(...)
-  
+
   sentry_sdk.set_attribute("my.attribute", "my value")
-  
+
   # This metric will have "my.attribute" set
   sentry_sdk.metrics.count("counter", 1)
-  
+
   # Remove the attribute
   sentry_sdk.remove_attribute("my.attribute")
-  
+
   # This log will not have "my.attribute" set
   sentry_sdk.logger.info("An info log")
   ```
