@@ -2067,4 +2067,4 @@ DEFAULT_OPTIONS = _get_default_options()
 del _get_default_options
 
 
-VERSION = "3.1.0b2"
+VERSION = "3.1.0b3"
