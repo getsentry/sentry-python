@@ -130,7 +130,6 @@ def _get_options(*args: "Optional[str]", **kwargs: "Any") -> "Dict[str, Any]":
 
     rv["data_collection"] = _resolve_data_collection(rv)
 
-    window_sampling = rv["_experiments"].get("metrics_target_per_second")
     default_rate = rv["_experiments"].get("metrics_default_target_per_second")
     if default_rate is not None:
         if (
@@ -154,6 +153,7 @@ def _get_options(*args: "Optional[str]", **kwargs: "Any") -> "Dict[str, Any]":
                 )
             default_rate = clamped
 
+    window_sampling = rv["_experiments"].get("metrics_target_per_second")
     valid_rates: "Dict[str, float]" = {}
     if isinstance(window_sampling, dict):
         for name, rate in window_sampling.items():
@@ -183,15 +183,11 @@ def _get_options(*args: "Optional[str]", **kwargs: "Any") -> "Dict[str, Any]":
                 )
             valid_rates[name] = clamped
 
-    if (
-        window_sampling is not None
-        or rv["_experiments"].get("metrics_default_target_per_second") is not None
-    ):
-        rv["_experiments"] = {
-            **rv["_experiments"],
-            "metrics_target_per_second": valid_rates,
-            "metrics_default_target_per_second": default_rate,
-        }
+    rv["_experiments"] = {
+        **rv["_experiments"],
+        "metrics_target_per_second": valid_rates,
+        "metrics_default_target_per_second": default_rate,
+    }
 
     if rv["socket_options"] and not isinstance(rv["socket_options"], list):
         logger.warning(
