@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.1.0b3
+
+### New Features ✨
+
+- Add `metrics_default_target_per_second` for window sampling by @alexander-alderman-webb in [#8442](https://github.com/getsentry/sentry-python/pull/8442)
+
 ## 3.1.0b2
 
 ### New Features ✨
