@@ -116,9 +116,6 @@ def test_shadowed_modules_when_importing_integrations(
 
     # `setup_once()` can also raise when initializing the SDK with a shadowed module.
     if mod is not None:
-        # For each non-standard import, create an empty shadow module to
-        # emulate an empty "agents.py" or analogous local module that
-        # shadows the package.
         for dependency in integration_dependencies:
             sys.modules[dependency] = types.ModuleType(dependency)
 
