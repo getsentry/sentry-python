@@ -35,6 +35,9 @@ for target_role, source_roles in GEN_AI_MESSAGE_ROLE_REVERSE_MAPPING.items():
 
 _REQUEST_HASH_LENGTH = 16
 _SYSTEM_INSTRUCTION_ROLES = ("system", "developer")
+# OpenAI Responses API input items that the model produced, besides `assistant` messages
+# and the `*_call` items.
+_MODEL_OUTPUT_ITEM_TYPES = ("reasoning", "mcp_list_tools")
 
 
 def parse_data_uri(url: str) -> "Tuple[str, str]":
@@ -527,15 +530,89 @@ def get_leading_system_messages(messages: "object") -> "list[object]":
     return leading
 
 
+def _without_cache_control(value: "object") -> "object":
+    # Apps move the `cache_control` breakpoint to the newest message on each call, so it must
+    # not change the hash of the older messages. SDK objects that the app appends, such as
+    # response messages, are hashed in the JSON form the provider client sends.
+    model_dump = getattr(value, "model_dump", None)
+    if callable(model_dump):
+        value = model_dump(mode="json", exclude_unset=True)
+    if isinstance(value, dict):
+        return {
+            key: _without_cache_control(item)
+            for key, item in value.items()
+            if key != "cache_control"
+        }
+    if isinstance(value, (list, tuple)):
+        return [_without_cache_control(item) for item in value]
+    return value
+
+
+def _is_model_output(message: "object") -> bool:
+    if not isinstance(message, dict):
+        return False
+    item_type = message.get("type")
+    return (
+        message.get("role") == "assistant"
+        or item_type in _MODEL_OUTPUT_ITEM_TYPES
+        or (isinstance(item_type, str) and item_type.endswith("_call"))
+    )
+
+
+def _set_message_hash_attributes(span: "Span", messages: "object") -> None:
+    if not isinstance(messages, (list, tuple)):
+        return
+
+    items = [_without_cache_control(message) for message in messages]
+    del items[: len(get_leading_system_messages(items))]
+    if not items:
+        return
+
+    # The prefix ends before the model's latest turn: skip the messages after it, then the
+    # turn itself. It equals the full message list of the call that produced that turn.
+    prefix_end = len(items)
+    while prefix_end > 0 and not _is_model_output(items[prefix_end - 1]):
+        prefix_end -= 1
+    while prefix_end > 0 and _is_model_output(items[prefix_end - 1]):
+        prefix_end -= 1
+
+    # One pass for both hashes: compact JSON of a list is `[` + items joined by `,` + `]`.
+    digest = hashlib.sha256(b"[")
+    prefix_hash: "Optional[str]" = None
+    try:
+        for index, item in enumerate(items):
+            if index > 0:
+                if index == prefix_end:
+                    prefix_digest = digest.copy()
+                    prefix_digest.update(b"]")
+                    prefix_hash = prefix_digest.hexdigest()[:_REQUEST_HASH_LENGTH]
+                digest.update(b",")
+            serialized = json.dumps(item, separators=(",", ":"), ensure_ascii=False)
+            digest.update(serialized.encode("utf-8"))
+    except (TypeError, ValueError):
+        return
+    digest.update(b"]")
+
+    span.set_attribute(
+        SPANDATA.GEN_AI_INPUT_MESSAGES_HASH,
+        digest.hexdigest()[:_REQUEST_HASH_LENGTH],
+    )
+    if prefix_hash is not None:
+        span.set_attribute(SPANDATA.GEN_AI_INPUT_MESSAGES_PREFIX_HASH, prefix_hash)
+
+
 def set_request_hash_attributes(
-    span: "Span", tools: "object", system_instructions: "object"
+    span: "Span",
+    tools: "object",
+    system_instructions: "object",
+    messages: "object",
 ) -> None:
     """
-    Set the gen_ai.tool.definitions.hash and gen_ai.system_instructions.hash attributes.
+    Set the gen_ai request hash attributes: tool definitions, system instructions, and input messages.
 
-    Pass the request values as the caller passed them. The hashes let a reader tell a changed
-    prompt prefix apart from an expired provider cache, so they are set even when inputs are
-    not recorded.
+    Pass the request values as the caller passed them, and `None` for messages that continue a
+    conversation stored by the provider. The hashes let a reader tell a changed prompt prefix
+    apart from an expired provider cache, so they are set even when inputs are not recorded.
     """
     if isinstance(span, NoOpSpan):
         return
@@ -554,3 +631,5 @@ def set_request_hash_attributes(
                 span.set_attribute(
                     SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH, system_hash
                 )
+
+        _set_message_hash_attributes(span, messages)

@@ -879,6 +879,18 @@ class SPANDATA:
     Example: [{"type": "text", "text": "You are a helpful assistant."},{"type": "text", "text": "Be concise and clear."}]
     """
 
+    GEN_AI_INPUT_MESSAGES_HASH = "gen_ai.input.messages.hash"
+    """
+    A short hash of the input messages in the request, without leading system messages and `cache_control`.
+    Example: "e90e3dfa5a89f8b8"
+    """
+
+    GEN_AI_INPUT_MESSAGES_PREFIX_HASH = "gen_ai.input.messages.prefix_hash"
+    """
+    A short hash of the input messages before the model's latest turn. It equals gen_ai.input.messages.hash of the previous call when the app only appended to the history.
+    Example: "e90e3dfa5a89f8b8"
+    """
+
     GEN_AI_SYSTEM_INSTRUCTIONS_HASH = "gen_ai.system_instructions.hash"
     """
     A short hash of the system instructions in the request, to tell whether they changed between calls.

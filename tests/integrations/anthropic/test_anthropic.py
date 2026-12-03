@@ -5801,3 +5801,65 @@ def test_request_hash_attributes(sentry_init, capture_items, record_inputs):
     assert second[SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH] == "6007219e748f1109"
     assert SPANDATA.GEN_AI_TOOL_DEFINITIONS_HASH not in third
     assert SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH not in third
+
+
+@pytest.mark.parametrize("record_inputs", [True, False])
+def test_input_messages_hash_attributes(sentry_init, capture_items, record_inputs):
+    sentry_init(
+        integrations=[AnthropicIntegration()],
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+        data_collection={"gen_ai": {"inputs": record_inputs}},
+    )
+
+    client = Anthropic(api_key="z")
+    client.messages._post = mock.Mock(return_value=EXAMPLE_MESSAGE)
+    items = capture_items("span")
+
+    def user_message(text: str, cache_breakpoint: bool) -> "dict[str, object]":
+        block: "dict[str, object]" = {"type": "text", "text": text}
+        if cache_breakpoint:
+            block["cache_control"] = {"type": "ephemeral"}
+        return {"role": "user", "content": [block]}
+
+    reply = {"role": "assistant", "content": "Rainy, 57°F."}
+
+    # The app moves the cache breakpoint to the newest message on each call.
+    client.messages.create(
+        max_tokens=1024,
+        model="model",
+        messages=[user_message("Weather in Paris?", True)],
+    )
+    client.messages.create(
+        max_tokens=1024,
+        model="model",
+        messages=[
+            user_message("Weather in Paris?", False),
+            reply,
+            user_message("And tomorrow?", True),
+        ],
+    )
+    # The app summarized the history, so the cached messages no longer match.
+    client.messages.create(
+        max_tokens=1024,
+        model="model",
+        messages=[
+            user_message("Summary: the user asked about the weather in Paris.", False),
+            reply,
+            user_message("And the day after?", True),
+        ],
+    )
+
+    sentry_sdk.flush()
+    first, second, third = (item.payload["attributes"] for item in items)
+
+    assert first[SPANDATA.GEN_AI_INPUT_MESSAGES_HASH] == "f51a115a85e563e7"
+    assert SPANDATA.GEN_AI_INPUT_MESSAGES_PREFIX_HASH not in first
+    assert (
+        second[SPANDATA.GEN_AI_INPUT_MESSAGES_PREFIX_HASH]
+        == (first[SPANDATA.GEN_AI_INPUT_MESSAGES_HASH])
+    )
+    assert (
+        third[SPANDATA.GEN_AI_INPUT_MESSAGES_PREFIX_HASH]
+        != (second[SPANDATA.GEN_AI_INPUT_MESSAGES_HASH])
+    )

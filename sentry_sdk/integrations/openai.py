@@ -400,6 +400,10 @@ def _set_responses_api_input_data(
         instructions
         if isinstance(instructions, str) and instructions
         else get_leading_system_messages(kwargs.get("input")),
+        # With a stored conversation, the input holds only the new items.
+        None
+        if kwargs.get("previous_response_id") or kwargs.get("conversation")
+        else kwargs.get("input"),
     )
 
     if not sentry_sdk.get_client().options["data_collection"]["gen_ai"]["inputs"]:
@@ -517,6 +521,7 @@ def _set_completions_api_input_data(
         span,
         kwargs.get("tools"),
         get_leading_system_messages(kwargs.get("messages")),
+        kwargs.get("messages"),
     )
 
     if not sentry_sdk.get_client().options["data_collection"]["gen_ai"]["inputs"]:

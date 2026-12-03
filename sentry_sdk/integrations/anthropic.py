@@ -546,7 +546,7 @@ def _set_common_input_data(
     if top_p is not None and _is_given(top_p):
         span.set_attribute(SPANDATA.GEN_AI_REQUEST_TOP_P, top_p)
 
-    set_request_hash_attributes(span, tools, system)
+    set_request_hash_attributes(span, tools, system, messages)
 
     if sentry_sdk.get_client().options["data_collection"]["gen_ai"]["inputs"]:
         if tools is not None and _is_given(tools) and len(tools) > 0:  # type: ignore

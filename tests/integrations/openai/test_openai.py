@@ -4569,6 +4569,10 @@ def test_chat_completion_request_hash_attributes(
     assert first[SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH] == "6a5ece0dad192db8"
     assert SPANDATA.GEN_AI_TOOL_DEFINITIONS_HASH not in second
     assert SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH not in second
+    # The leading system message is left out of the messages hash.
+    assert first[SPANDATA.GEN_AI_INPUT_MESSAGES_HASH] == "74d3486ce5088be1"
+    assert second[SPANDATA.GEN_AI_INPUT_MESSAGES_HASH] == "e920b204bce6401c"
+    assert SPANDATA.GEN_AI_INPUT_MESSAGES_PREFIX_HASH not in second
 
 
 @pytest.mark.skipif(SKIP_RESPONSES_TESTS, reason="Responses API not available")
@@ -4598,11 +4602,40 @@ def test_responses_request_hash_attributes(sentry_init, capture_items, record_in
             {"role": "user", "content": "hello"},
         ],
     )
+    # The model's latest turn is the reasoning and function call items.
+    client.responses.create(
+        model="gpt-4o",
+        input=[
+            {"role": "developer", "content": "You are a helpful assistant."},
+            {"role": "user", "content": "hello"},
+            {"type": "reasoning", "id": "rs_1", "summary": []},
+            {
+                "type": "function_call",
+                "call_id": "call_1",
+                "name": "get_weather",
+                "arguments": "{}",
+            },
+            {"type": "function_call_output", "call_id": "call_1", "output": "rainy"},
+        ],
+    )
+    # With a stored conversation, the input holds only the new items.
+    client.responses.create(
+        model="gpt-4o",
+        previous_response_id="resp_1",
+        input=[{"role": "user", "content": "And tomorrow?"}],
+    )
 
     sentry_sdk.flush()
-    first, second = (item.payload["attributes"] for item in items)
+    first, second, third, fourth = (item.payload["attributes"] for item in items)
 
     assert first[SPANDATA.GEN_AI_TOOL_DEFINITIONS_HASH] == "4805d7a22e6f7471"
     assert first[SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH] == "776e84186ddaa3b9"
     assert SPANDATA.GEN_AI_TOOL_DEFINITIONS_HASH not in second
     assert second[SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH] == "c8deddee8fe0b279"
+    assert SPANDATA.GEN_AI_INPUT_MESSAGES_HASH not in first
+    assert (
+        third[SPANDATA.GEN_AI_INPUT_MESSAGES_PREFIX_HASH]
+        == (second[SPANDATA.GEN_AI_INPUT_MESSAGES_HASH])
+    )
+    assert SPANDATA.GEN_AI_INPUT_MESSAGES_HASH not in fourth
+    assert SPANDATA.GEN_AI_INPUT_MESSAGES_PREFIX_HASH not in fourth
