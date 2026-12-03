@@ -309,9 +309,7 @@ class LiteLLMIntegration(Integration):
     sentry_sdk.init(
         dsn="your-dsn",
         integrations=[
-            sentry_sdk.integrations.LiteLLMIntegration(
-                include_prompts=True  # Set to False to exclude message content
-            )
+            sentry_sdk.integrations.LiteLLMIntegration()
         ]
     )
 
@@ -321,10 +319,6 @@ class LiteLLMIntegration(Integration):
         messages=[{"role": "user", "content": "Hello!"}]
     )
     ```
-
-    Configuration:
-    - include_prompts (bool): Whether to include prompts and responses in spans.
-      Defaults to True. Set to False to exclude potentially sensitive data.
     """
 
     identifier = "litellm"
