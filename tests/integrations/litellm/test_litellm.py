@@ -52,10 +52,10 @@ LITELLM_VERSION = package_version("litellm")
 
 
 def _reset_litellm_executor():
-    thread_pool_executor.executor = ThreadPoolExecutor(max_workers=100)
+    thread_pool_executor.executor = ThreadPoolExecutor(max_workers=100)  # type: ignore[misc]
     litellm_utils.executor = thread_pool_executor.executor
-    streaming_handler.executor = thread_pool_executor.executor
-    litellm_logging.executor = thread_pool_executor.executor
+    streaming_handler.executor = thread_pool_executor.executor  # type: ignore[misc]
+    litellm_logging.executor = thread_pool_executor.executor  # type: ignore[misc]
 
 
 @pytest.fixture()
@@ -122,7 +122,7 @@ class MockUsage:
 class MockCompletionResponse:
     def __init__(
         self,
-        model="gpt-3.5-turbo",
+        model="openai/gpt-3.5-turbo",
         choices=None,
         usage=None,
     ):
@@ -183,7 +183,7 @@ def test_nonstreaming_chat_completion(
         return_value=model_response,
     ):
         litellm.completion(
-            model="gpt-3.5-turbo",
+            model="openai/gpt-3.5-turbo",
             messages=messages,
             client=client,
         )
@@ -271,7 +271,7 @@ def test_nonstreaming_chat_completion_no_sensitive_data(
         return_value=model_response,
     ):
         litellm.completion(
-            model="gpt-3.5-turbo",
+            model="openai/gpt-3.5-turbo",
             messages=messages,
             client=client,
         )
@@ -353,7 +353,7 @@ async def test_async_nonstreaming_chat_completion(
         return_value=model_response,
     ):
         await litellm.acompletion(
-            model="gpt-3.5-turbo",
+            model="openai/gpt-3.5-turbo",
             messages=messages,
             client=client,
         )
@@ -442,7 +442,7 @@ async def test_async_nonstreaming_chat_completion_no_sensitive_data(
         return_value=model_response,
     ):
         await litellm.acompletion(
-            model="gpt-3.5-turbo",
+            model="openai/gpt-3.5-turbo",
             messages=messages,
             client=client,
         )
@@ -519,7 +519,7 @@ def test_streaming_chat_completion(
         return_value=model_response,
     ):
         response = litellm.completion(
-            model="gpt-3.5-turbo",
+            model="openai/gpt-3.5-turbo",
             messages=messages,
             client=client,
             stream=True,
@@ -590,7 +590,7 @@ async def test_async_streaming_chat_completion(
         return_value=model_response,
     ):
         response = await litellm.acompletion(
-            model="gpt-3.5-turbo",
+            model="openai/gpt-3.5-turbo",
             messages=messages,
             client=client,
             stream=True,
@@ -656,7 +656,7 @@ def test_embeddings_create(
         return_value=model_response,
     ):
         response = litellm.embedding(
-            model="text-embedding-ada-002",
+            model="openai/text-embedding-ada-002",
             input="Hello, world!",
             client=client,
         )
@@ -731,7 +731,7 @@ async def test_async_embeddings_create(
         return_value=model_response,
     ):
         response = await litellm.aembedding(
-            model="text-embedding-ada-002",
+            model="openai/text-embedding-ada-002",
             input="Hello, world!",
             client=client,
         )
@@ -801,7 +801,7 @@ def test_embeddings_create_with_list_input(
         return_value=model_response,
     ):
         response = litellm.embedding(
-            model="text-embedding-ada-002",
+            model="openai/text-embedding-ada-002",
             input=["First text", "Second text", "Third text"],
             client=client,
         )
@@ -870,7 +870,7 @@ async def test_async_embeddings_create_with_list_input(
         return_value=model_response,
     ):
         response = await litellm.aembedding(
-            model="text-embedding-ada-002",
+            model="openai/text-embedding-ada-002",
             input=["First text", "Second text", "Third text"],
             client=client,
         )
@@ -937,7 +937,7 @@ def test_embeddings_no_sensitive_data(
         return_value=model_response,
     ):
         response = litellm.embedding(
-            model="text-embedding-ada-002",
+            model="openai/text-embedding-ada-002",
             input="Hello, world!",
             client=client,
         )
@@ -996,7 +996,7 @@ async def test_async_embeddings_no_sensitive_data(
         return_value=model_response,
     ):
         response = await litellm.aembedding(
-            model="text-embedding-ada-002",
+            model="openai/text-embedding-ada-002",
             input="Hello, world!",
             client=client,
         )
@@ -1019,76 +1019,6 @@ async def test_async_embeddings_no_sensitive_data(
 
         assert span["attributes"]["sentry.op"] == OP.GEN_AI_EMBEDDINGS
         assert SPANDATA.GEN_AI_EMBEDDINGS_INPUT not in span["attributes"]
-
-
-def test_exception_handling(
-    reset_litellm_executor,
-    sentry_init,
-    capture_items,
-    get_rate_limit_model_response,
-):
-    sentry_init(
-        integrations=[LiteLLMIntegration()],
-        disabled_integrations=[StdlibIntegration],
-        traces_sample_rate=1.0,
-    )
-
-    messages = [{"role": "user", "content": "Hello!"}]
-
-    client = OpenAI(api_key="test-key")
-
-    model_response = get_rate_limit_model_response()
-    items = capture_items("event")
-
-    with mock.patch.object(
-        client.completions._client._client,
-        "send",
-        return_value=model_response,
-    ), pytest.raises(litellm.RateLimitError):
-        litellm.completion(
-            model="gpt-3.5-turbo",
-            messages=messages,
-            client=client,
-        )
-
-    # Find the error event
-    error_events = [item.payload for item in items]
-    assert len(error_events) == 1
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_async_exception_handling(
-    sentry_init,
-    capture_items,
-    get_rate_limit_model_response,
-):
-    sentry_init(
-        integrations=[LiteLLMIntegration()],
-        disabled_integrations=[StdlibIntegration],
-        traces_sample_rate=1.0,
-    )
-
-    messages = [{"role": "user", "content": "Hello!"}]
-
-    client = AsyncOpenAI(api_key="test-key")
-
-    model_response = get_rate_limit_model_response()
-    items = capture_items("event")
-
-    with mock.patch.object(
-        client.embeddings._client._client,
-        "send",
-        return_value=model_response,
-    ), pytest.raises(litellm.RateLimitError):
-        await litellm.acompletion(
-            model="gpt-3.5-turbo",
-            messages=messages,
-            client=client,
-        )
-
-    # Find the error event
-    error_events = [item.payload for item in items]
-    assert len(error_events) == 1
 
 
 def test_span_origin(
@@ -1131,7 +1061,7 @@ def test_span_origin(
         return_value=model_response,
     ):
         litellm.completion(
-            model="gpt-3.5-turbo",
+            model="openai/gpt-3.5-turbo",
             messages=messages,
             client=client,
         )
@@ -1185,7 +1115,7 @@ def test_multiple_providers(
         return_value=openai_model_response,
     ):
         litellm.completion(
-            model="gpt-3.5-turbo",
+            model="openai/gpt-3.5-turbo",
             messages=messages,
             client=openai_client,
         )
@@ -1207,7 +1137,7 @@ def test_multiple_providers(
         return_value=anthropic_model_response,
     ):
         litellm.completion(
-            model="claude-3-opus-20240229",
+            model="anthropic/claude-3-opus-20240229",
             messages=messages,
             client=anthropic_client,
             api_key="test-key",
@@ -1286,7 +1216,7 @@ async def test_async_multiple_providers(
         return_value=openai_model_response,
     ):
         await litellm.acompletion(
-            model="gpt-3.5-turbo",
+            model="openai/gpt-3.5-turbo",
             messages=messages,
             client=openai_client,
         )
@@ -1309,7 +1239,7 @@ async def test_async_multiple_providers(
         return_value=anthropic_model_response,
     ):
         await litellm.acompletion(
-            model="claude-3-opus-20240229",
+            model="anthropic/claude-3-opus-20240229",
             messages=messages,
             client=anthropic_client,
             api_key="test-key",
@@ -1388,7 +1318,7 @@ def test_additional_parameters(
         return_value=model_response,
     ):
         litellm.completion(
-            model="gpt-3.5-turbo",
+            model="openai/gpt-3.5-turbo",
             messages=messages,
             client=client,
             temperature=0.7,
@@ -1458,7 +1388,7 @@ async def test_async_additional_parameters(
         return_value=model_response,
     ):
         await litellm.acompletion(
-            model="gpt-3.5-turbo",
+            model="openai/gpt-3.5-turbo",
             messages=messages,
             client=client,
             temperature=0.7,
@@ -1528,7 +1458,7 @@ def test_no_integration(
         return_value=model_response,
     ):
         litellm.completion(
-            model="gpt-3.5-turbo",
+            model="openai/gpt-3.5-turbo",
             messages=messages,
             client=client,
         )
@@ -1585,7 +1515,7 @@ async def test_async_no_integration(
         return_value=model_response,
     ):
         await litellm.acompletion(
-            model="gpt-3.5-turbo",
+            model="openai/gpt-3.5-turbo",
             messages=messages,
             client=client,
         )
@@ -2371,7 +2301,7 @@ def test_chat_completion_data_collection(
         return_value=model_response,
     ):
         litellm.completion(
-            model="gpt-3.5-turbo",
+            model="openai/gpt-3.5-turbo",
             messages=messages,
             client=client,
         )

@@ -204,7 +204,7 @@ TEST_SUITE_CONFIG = {
         "integration_name": "httpx",
         "deps": {
             # Old pytest-asyncio versions are not compatible with pytest>=9.2.0
-            "*": ["anyio>=3,<5", "pytest-asyncio", "pytest<9.2.0"],
+            "*": ["anyio>=3,<5", "pytest-asyncio", "pytest<9.2.0", "pytest-httpx"],
             "<0.24": ["anyio<4"],
             # pytest-cov>=7 requires pytest>=7, so installing the latest pytest-cov
             # would override the pytest<7 pin these versions resolve to
@@ -467,7 +467,7 @@ TEST_SUITE_CONFIG = {
             # introduced unguarded access to "addr" from the CLIENT LIST command.
             # The default "addr" value was removed in https://github.com/cunla/fakeredis-py/commit/0441288fb22c8c191fc716b561e0001cf512abe5.
             # from fakeredis.
-            ">=1.1.14": ["fakeredis<2.36.0"],
+            ">=1.1.14": ["fakeredis!=2.36.0,!=2.36.1"],
             ">=2.0": ["rq-scheduler"],
             "<0.9": ["fakeredis<1.0", "redis<3.2.2"],
             ">=0.9,<0.14": ["fakeredis>=1.0,<1.7.4"],
