@@ -34,9 +34,6 @@ except ImportError:
     raise DidNotEnable("APScheduler is not installed, or is not version 3.x")
 
 
-# Ids APScheduler generates for jobs added without an explicit `id`
-# (uuid4().hex). With the default in-memory job store, they change on every
-# restart.
 _GENERATED_JOB_ID = re.compile(r"[0-9a-f]{32}")
 
 
@@ -264,11 +261,6 @@ def _patch_executor() -> None:
         *args: "Any",
         **kwargs: "Any",
     ) -> None:
-        # `run_job` returns one event per submitted run time: executed, error,
-        # or missed (the misfire grace time ran out before the run started).
-        # Earlier run times of a backlog are often missed, which is fine as
-        # long as the last one ran. If it was missed while waiting for a free
-        # worker, `in_progress` was already sent, so close with an error.
         with capture_internal_exceptions():
             if events:
                 failed = events[-1].code != EVENT_JOB_EXECUTED or any(

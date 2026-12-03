@@ -22,6 +22,11 @@ from sentry_sdk.integrations.apscheduler import APSchedulerIntegration
 
 DONE = EVENT_JOB_EXECUTED | EVENT_JOB_ERROR | EVENT_JOB_MISSED
 
+# Tests run jobs right away with `next_run_time`. A schedule whose next slot is
+# far off keeps a real slot from falling due during the test and running the
+# job again.
+MONTHLY = {"minute": 0, "hour": 3, "day": 1, "timezone": "UTC"}
+
 
 def ok_job():
     pass
@@ -31,8 +36,8 @@ def failing_job():
     raise ValueError("oops")
 
 
-def _run_once(items, trigger, func=ok_job, executor="threadpool", **job_kwargs):
-    """Run a job once through a real scheduler and return the check-ins."""
+def _run_once(trigger, func=ok_job, executor="threadpool", **job_kwargs):
+    """Run a job once through a real scheduler."""
     finished = threading.Event()
 
     scheduler = BackgroundScheduler(timezone="UTC")
@@ -52,8 +57,6 @@ def _run_once(items, trigger, func=ok_job, executor="threadpool", **job_kwargs):
     finally:
         scheduler.shutdown(wait=True)
 
-    return [item.payload for item in items]
-
 
 @pytest.mark.parametrize("executor", ["debug", "threadpool"])
 @pytest.mark.parametrize(
@@ -63,12 +66,12 @@ def test_check_ins(sentry_init, capture_items, executor, func, status):
     sentry_init(integrations=[APSchedulerIntegration()])
     items = capture_items("check_in")
 
-    check_ins = _run_once(
-        items,
-        CronTrigger(minute="*/5", timezone="UTC"),
+    _run_once(
+        CronTrigger(**MONTHLY),
         func=func,
         executor=executor,
     )
+    check_ins = [item.payload for item in items]
 
     assert len(check_ins) == 2
     in_progress, closing = check_ins
@@ -76,7 +79,7 @@ def test_check_ins(sentry_init, capture_items, executor, func, status):
     assert in_progress["monitor_slug"] == "my-job"
     assert in_progress["status"] == "in_progress"
     assert in_progress["monitor_config"] == {
-        "schedule": {"type": "crontab", "value": "*/5 * * * *"},
+        "schedule": {"type": "crontab", "value": "0 3 1 * *"},
         "timezone": "UTC",
     }
 
@@ -164,7 +167,8 @@ def test_monitor_config(sentry_init, capture_items, trigger, schedule):
     sentry_init(integrations=[APSchedulerIntegration()])
     items = capture_items("check_in")
 
-    check_ins = _run_once(items, trigger)
+    _run_once(trigger)
+    check_ins = [item.payload for item in items]
 
     assert check_ins[0]["monitor_config"]["schedule"] == schedule
 
@@ -173,9 +177,8 @@ def test_monitor_config_timezone(sentry_init, capture_items):
     sentry_init(integrations=[APSchedulerIntegration()])
     items = capture_items("check_in")
 
-    check_ins = _run_once(
-        items, CronTrigger(minute=0, hour=3, timezone="Europe/Vienna")
-    )
+    _run_once(CronTrigger(minute=0, hour=3, timezone="Europe/Vienna"))
+    check_ins = [item.payload for item in items]
 
     assert check_ins[0]["monitor_config"]["timezone"] == "Europe/Vienna"
 
@@ -204,7 +207,9 @@ def test_unsupported_trigger(sentry_init, capture_items, trigger):
     sentry_init(integrations=[APSchedulerIntegration()])
     items = capture_items("check_in")
 
-    assert _run_once(items, trigger) == []
+    _run_once(trigger)
+
+    assert items == []
 
 
 def test_missed_run(sentry_init, capture_items):
@@ -212,15 +217,14 @@ def test_missed_run(sentry_init, capture_items):
     items = capture_items("check_in")
 
     # Nothing is sent, so Sentry reports the run as missed.
-    check_ins = _run_once(
-        items,
+    _run_once(
         IntervalTrigger(hours=1, timezone="UTC"),
         next_run_time=datetime.now(timezone.utc).replace(tzinfo=None)
         - timedelta(minutes=1),
         misfire_grace_time=1,
     )
 
-    assert check_ins == []
+    assert items == []
 
 
 def test_missed_while_waiting_for_worker(sentry_init, capture_items):
@@ -240,7 +244,7 @@ def test_missed_while_waiting_for_worker(sentry_init, capture_items):
     scheduler.add_listener(lambda event: missed.set(), EVENT_JOB_MISSED)
     scheduler.add_job(
         blocking_job,
-        CronTrigger(minute="*/5", timezone="UTC"),
+        CronTrigger(**MONTHLY),
         id="blocker",
         next_run_time=datetime.now(timezone.utc).replace(tzinfo=None),
         misfire_grace_time=None,
@@ -252,7 +256,7 @@ def test_missed_while_waiting_for_worker(sentry_init, capture_items):
         # time, after `in_progress` was sent.
         scheduler.add_job(
             ok_job,
-            CronTrigger(minute="*/5", timezone="UTC"),
+            CronTrigger(**MONTHLY),
             id="my-job",
             next_run_time=datetime.now(timezone.utc).replace(tzinfo=None),
             misfire_grace_time=1,
@@ -282,14 +286,14 @@ def test_backlog(sentry_init, capture_items, misfire_grace_time):
     items = capture_items("check_in")
 
     # Three run times are due, and without coalescing they're submitted together.
-    check_ins = _run_once(
-        items,
+    _run_once(
         IntervalTrigger(minutes=1, timezone="UTC"),
         next_run_time=datetime.now(timezone.utc).replace(tzinfo=None)
         - timedelta(minutes=2, seconds=30),
         coalesce=False,
         misfire_grace_time=misfire_grace_time,
     )
+    check_ins = [item.payload for item in items]
 
     assert [c["status"] for c in check_ins] == ["in_progress", "ok"]
     assert check_ins[0]["check_in_id"] == check_ins[1]["check_in_id"]
@@ -314,7 +318,7 @@ def test_max_instances(sentry_init, capture_items):
     scheduler.add_listener(lambda event: finished.set(), EVENT_JOB_EXECUTED)
     scheduler.add_job(
         blocking_job,
-        CronTrigger(minute="*/5", timezone="UTC"),
+        CronTrigger(**MONTHLY),
         id="my-job",
         next_run_time=datetime.now(timezone.utc).replace(tzinfo=None),
         misfire_grace_time=None,
@@ -344,7 +348,9 @@ def test_exclude_cron_jobs(sentry_init, capture_items):
     sentry_init(integrations=[APSchedulerIntegration(exclude_cron_jobs=["my-.*"])])
     items = capture_items("check_in")
 
-    assert _run_once(items, CronTrigger(minute="*/5", timezone="UTC")) == []
+    _run_once(CronTrigger(**MONTHLY))
+
+    assert items == []
 
 
 def test_monitor_decorated_job(sentry_init, capture_items):
@@ -355,9 +361,8 @@ def test_monitor_decorated_job(sentry_init, capture_items):
     def decorated_job():
         pass
 
-    check_ins = _run_once(
-        items, CronTrigger(minute="*/5", timezone="UTC"), func=decorated_job
-    )
+    _run_once(CronTrigger(**MONTHLY), func=decorated_job)
+    check_ins = [item.payload for item in items]
 
     # Only the decorator's check-ins.
     assert {c["monitor_slug"] for c in check_ins} == {"decorated"}
@@ -367,7 +372,8 @@ def test_generated_job_id_uses_job_name(sentry_init, capture_items):
     sentry_init(integrations=[APSchedulerIntegration()])
     items = capture_items("check_in")
 
-    check_ins = _run_once(items, CronTrigger(minute="*/5", timezone="UTC"), id=None)
+    _run_once(CronTrigger(**MONTHLY), id=None)
+    check_ins = [item.payload for item in items]
 
     assert [c["monitor_slug"] for c in check_ins] == ["ok_job", "ok_job"]
 
@@ -376,13 +382,15 @@ def test_generated_job_id_excluded_by_name(sentry_init, capture_items):
     sentry_init(integrations=[APSchedulerIntegration(exclude_cron_jobs=["ok_.*"])])
     items = capture_items("check_in")
 
-    check_ins = _run_once(items, CronTrigger(minute="*/5", timezone="UTC"), id=None)
+    _run_once(CronTrigger(**MONTHLY), id=None)
 
-    assert check_ins == []
+    assert items == []
 
 
 def test_without_integration(sentry_init, capture_items):
     sentry_init()
     items = capture_items("check_in")
 
-    assert _run_once(items, CronTrigger(minute="*/5", timezone="UTC")) == []
+    _run_once(CronTrigger(**MONTHLY))
+
+    assert items == []
