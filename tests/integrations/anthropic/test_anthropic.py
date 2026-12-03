@@ -5739,3 +5739,127 @@ def test_stream_messages_reasoning_tokens(
     assert span["attributes"][SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS] == 50
     assert span["attributes"][SPANDATA.GEN_AI_USAGE_TOTAL_TOKENS] == 150
     assert span["attributes"][SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS_REASONING] == 15
+
+
+@pytest.mark.skipif(
+    ANTHROPIC_VERSION < (0, 27),
+    reason="Versions <0.27.0 do not accept tools in messages.create.",
+)
+@pytest.mark.parametrize("record_inputs", [True, False])
+def test_request_hash_attributes(sentry_init, capture_items, record_inputs):
+    sentry_init(
+        integrations=[AnthropicIntegration()],
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+        data_collection={"gen_ai": {"inputs": record_inputs}},
+    )
+
+    client = Anthropic(api_key="z")
+    client.messages._post = mock.Mock(return_value=EXAMPLE_MESSAGE)
+    items = capture_items("span")
+
+    tool = {
+        "name": "get_weather",
+        "description": "Get the weather for a location",
+        "input_schema": {
+            "type": "object",
+            "properties": {"location": {"type": "string"}},
+            "required": ["location"],
+        },
+    }
+    messages = [{"role": "user", "content": "Hello, Claude"}]
+
+    client.messages.create(
+        max_tokens=1024,
+        messages=messages,
+        model="model",
+        system="You are a helpful assistant.",
+        tools=[tool],
+    )
+    client.messages.create(
+        max_tokens=1024,
+        messages=messages,
+        model="model",
+        system=[
+            {
+                "type": "text",
+                "text": "You are a helpful assistant.",
+                "cache_control": {"type": "ephemeral"},
+            }
+        ],
+        tools=[{**tool, "cache_control": {"type": "ephemeral"}}],
+    )
+    client.messages.create(max_tokens=1024, messages=messages, model="model")
+
+    sentry_sdk.flush()
+    first, second, third = (item.payload["attributes"] for item in items)
+
+    # The hashes cover the JSON as sent, so a `cache_control` breakpoint changes them.
+    assert first[SPANDATA.GEN_AI_TOOL_DEFINITIONS_HASH] == "d02cb9adda84be28"
+    assert first[SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH] == "776e84186ddaa3b9"
+    assert second[SPANDATA.GEN_AI_TOOL_DEFINITIONS_HASH] == "20a37e77f12e237c"
+    assert second[SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH] == "6007219e748f1109"
+    assert SPANDATA.GEN_AI_TOOL_DEFINITIONS_HASH not in third
+    assert SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH not in third
+
+
+@pytest.mark.parametrize("record_inputs", [True, False])
+def test_input_messages_hash_attributes(sentry_init, capture_items, record_inputs):
+    sentry_init(
+        integrations=[AnthropicIntegration()],
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+        data_collection={"gen_ai": {"inputs": record_inputs}},
+    )
+
+    client = Anthropic(api_key="z")
+    client.messages._post = mock.Mock(return_value=EXAMPLE_MESSAGE)
+    items = capture_items("span")
+
+    def user_message(text: str, cache_breakpoint: bool) -> "dict[str, object]":
+        block: "dict[str, object]" = {"type": "text", "text": text}
+        if cache_breakpoint:
+            block["cache_control"] = {"type": "ephemeral"}
+        return {"role": "user", "content": [block]}
+
+    reply = {"role": "assistant", "content": "Rainy, 57°F."}
+
+    # The app moves the cache breakpoint to the newest message on each call.
+    client.messages.create(
+        max_tokens=1024,
+        model="model",
+        messages=[user_message("Weather in Paris?", True)],
+    )
+    client.messages.create(
+        max_tokens=1024,
+        model="model",
+        messages=[
+            user_message("Weather in Paris?", False),
+            reply,
+            user_message("And tomorrow?", True),
+        ],
+    )
+    # The app summarized the history, so the cached messages no longer match.
+    client.messages.create(
+        max_tokens=1024,
+        model="model",
+        messages=[
+            user_message("Summary: the user asked about the weather in Paris.", False),
+            reply,
+            user_message("And the day after?", True),
+        ],
+    )
+
+    sentry_sdk.flush()
+    first, second, third = (item.payload["attributes"] for item in items)
+
+    assert first[SPANDATA.GEN_AI_INPUT_MESSAGES_HASH] == "f51a115a85e563e7"
+    assert SPANDATA.GEN_AI_INPUT_MESSAGES_PREFIX_HASH not in first
+    assert (
+        second[SPANDATA.GEN_AI_INPUT_MESSAGES_PREFIX_HASH]
+        == (first[SPANDATA.GEN_AI_INPUT_MESSAGES_HASH])
+    )
+    assert (
+        third[SPANDATA.GEN_AI_INPUT_MESSAGES_PREFIX_HASH]
+        != (second[SPANDATA.GEN_AI_INPUT_MESSAGES_HASH])
+    )

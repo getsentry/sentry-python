@@ -1,3 +1,4 @@
+import hashlib
 import inspect
 import json
 from typing import TYPE_CHECKING
@@ -8,7 +9,9 @@ if TYPE_CHECKING:
     from sentry_sdk.traces import Span
 
 import sentry_sdk
-from sentry_sdk.utils import logger
+from sentry_sdk.consts import SPANDATA
+from sentry_sdk.traces import NoOpSpan
+from sentry_sdk.utils import capture_internal_exceptions, logger
 
 
 class GEN_AI_ALLOWED_MESSAGE_ROLES:
@@ -29,6 +32,12 @@ GEN_AI_MESSAGE_ROLE_MAPPING = {}
 for target_role, source_roles in GEN_AI_MESSAGE_ROLE_REVERSE_MAPPING.items():
     for source_role in source_roles:
         GEN_AI_MESSAGE_ROLE_MAPPING[source_role] = target_role
+
+_REQUEST_HASH_LENGTH = 16
+_SYSTEM_INSTRUCTION_ROLES = ("system", "developer")
+# OpenAI Responses API input items that the model produced, besides `assistant` messages
+# and the `*_call` items.
+_MODEL_OUTPUT_ITEM_TYPES = ("reasoning", "mcp_list_tools")
 
 
 def parse_data_uri(url: str) -> "Tuple[str, str]":
@@ -492,3 +501,135 @@ def set_conversation_id(conversation_id: str) -> None:
     """
     scope = sentry_sdk.get_current_scope()
     scope.set_conversation_id(conversation_id)
+
+
+def _hash_request_value(value: "object") -> "Optional[str]":
+    # The JSON of the value as the provider client sends it: keys in insertion order, `cache_control` kept.
+    try:
+        serialized = json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+    except (TypeError, ValueError):
+        return None
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()[:_REQUEST_HASH_LENGTH]
+
+
+def get_leading_system_messages(messages: "object") -> "list[object]":
+    """
+    Return the messages with a system or developer role at the start of a message list.
+    """
+    if not isinstance(messages, (list, tuple)):
+        return []
+
+    leading: "list[object]" = []
+    for message in messages:
+        if (
+            not isinstance(message, dict)
+            or message.get("role") not in _SYSTEM_INSTRUCTION_ROLES
+        ):
+            break
+        leading.append(message)
+    return leading
+
+
+def _without_cache_control(value: "object") -> "object":
+    # Apps move the `cache_control` breakpoint to the newest message on each call, so it must
+    # not change the hash of the older messages. SDK objects that the app appends, such as
+    # response messages, are hashed in the JSON form the provider client sends.
+    model_dump = getattr(value, "model_dump", None)
+    if callable(model_dump):
+        value = model_dump(mode="json", exclude_unset=True)
+    if isinstance(value, dict):
+        return {
+            key: _without_cache_control(item)
+            for key, item in value.items()
+            if key != "cache_control"
+        }
+    if isinstance(value, (list, tuple)):
+        return [_without_cache_control(item) for item in value]
+    return value
+
+
+def _is_model_output(message: "object") -> bool:
+    if not isinstance(message, dict):
+        return False
+    item_type = message.get("type")
+    return (
+        message.get("role") == "assistant"
+        or item_type in _MODEL_OUTPUT_ITEM_TYPES
+        or (isinstance(item_type, str) and item_type.endswith("_call"))
+    )
+
+
+def _set_message_hash_attributes(span: "Span", messages: "object") -> None:
+    if not isinstance(messages, (list, tuple)):
+        return
+
+    items = [_without_cache_control(message) for message in messages]
+    del items[: len(get_leading_system_messages(items))]
+    if not items:
+        return
+
+    # The prefix ends before the model's latest turn: skip the messages after it, then the
+    # turn itself. It equals the full message list of the call that produced that turn.
+    prefix_end = len(items)
+    while prefix_end > 0 and not _is_model_output(items[prefix_end - 1]):
+        prefix_end -= 1
+    while prefix_end > 0 and _is_model_output(items[prefix_end - 1]):
+        prefix_end -= 1
+
+    # One pass for both hashes: compact JSON of a list is `[` + items joined by `,` + `]`.
+    digest = hashlib.sha256(b"[")
+    prefix_hash: "Optional[str]" = None
+    try:
+        for index, item in enumerate(items):
+            if index > 0:
+                if index == prefix_end:
+                    prefix_digest = digest.copy()
+                    prefix_digest.update(b"]")
+                    prefix_hash = prefix_digest.hexdigest()[:_REQUEST_HASH_LENGTH]
+                digest.update(b",")
+            serialized = json.dumps(item, separators=(",", ":"), ensure_ascii=False)
+            digest.update(serialized.encode("utf-8"))
+    except (TypeError, ValueError):
+        return
+    digest.update(b"]")
+
+    span.set_attribute(
+        SPANDATA.GEN_AI_INPUT_MESSAGES_HASH,
+        digest.hexdigest()[:_REQUEST_HASH_LENGTH],
+    )
+    if prefix_hash is not None:
+        span.set_attribute(SPANDATA.GEN_AI_INPUT_MESSAGES_PREFIX_HASH, prefix_hash)
+
+
+def set_request_hash_attributes(
+    span: "Span",
+    tools: "object",
+    system_instructions: "object",
+    messages: "object",
+) -> None:
+    """
+    Set the gen_ai request hash attributes: tool definitions, system instructions, and input messages.
+
+    Pass the request values as the caller passed them, and `None` for messages that continue a
+    conversation stored by the provider. The hashes let a reader tell a changed prompt prefix
+    apart from an expired provider cache, so they are set even when inputs are not recorded.
+    """
+    if isinstance(span, NoOpSpan):
+        return
+
+    with capture_internal_exceptions():
+        if isinstance(tools, (list, tuple)) and len(tools) > 0:
+            tools_hash = _hash_request_value(tools)
+            if tools_hash is not None:
+                span.set_attribute(SPANDATA.GEN_AI_TOOL_DEFINITIONS_HASH, tools_hash)
+
+        if isinstance(system_instructions, (str, list, tuple)) and (
+            len(system_instructions) > 0
+        ):
+            system_hash = _hash_request_value(system_instructions)
+            if system_hash is not None:
+                span.set_attribute(
+                    SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH, system_hash
+                )
+
+        _set_message_hash_attributes(span, messages)

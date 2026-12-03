@@ -35,8 +35,10 @@ from sentry_sdk.ai._openai_responses_api import (
     _transform_tool_definitions as _transform_tool_definitions_responses,
 )
 from sentry_sdk.ai.utils import (
+    get_leading_system_messages,
     normalize_message_roles,
     set_data_normalized,
+    set_request_hash_attributes,
 )
 from sentry_sdk.consts import SPANDATA
 from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
@@ -391,6 +393,24 @@ def _set_responses_api_input_data(
             reasoning["effort"],
         )
 
+    instructions = kwargs.get("instructions")
+    system_messages = get_leading_system_messages(kwargs.get("input"))
+    system_instructions: "object" = system_messages
+    if isinstance(instructions, str) and instructions:
+        # The model gets both: `instructions`, then the leading system messages of `input`.
+        system_instructions = (
+            [instructions, *system_messages] if system_messages else instructions
+        )
+    set_request_hash_attributes(
+        span,
+        kwargs.get("tools"),
+        system_instructions,
+        # With a stored conversation, the input holds only the new items.
+        None
+        if kwargs.get("previous_response_id") or kwargs.get("conversation")
+        else kwargs.get("input"),
+    )
+
     if not sentry_sdk.get_client().options["data_collection"]["gen_ai"]["inputs"]:
         return
 
@@ -501,6 +521,13 @@ def _set_completions_api_input_data(
     reasoning_level = kwargs.get("reasoning_effort")
     if reasoning_level is not None and _is_given(reasoning_level):
         span.set_attribute(SPANDATA.GEN_AI_REQUEST_REASONING_LEVEL, reasoning_level)
+
+    set_request_hash_attributes(
+        span,
+        kwargs.get("tools"),
+        get_leading_system_messages(kwargs.get("messages")),
+        kwargs.get("messages"),
+    )
 
     if not sentry_sdk.get_client().options["data_collection"]["gen_ai"]["inputs"]:
         return
