@@ -444,8 +444,6 @@ class _Client(BaseClient):
             default_rate = self.options["_experiments"].get(
                 "metrics_default_target_per_second"
             )
-            if not isinstance(rates, dict):
-                rates = {}
             if rates or default_rate is not None:
                 self.metrics_batcher = LockFreeMetricsBatcher(
                     capture_func=_capture_envelope,
