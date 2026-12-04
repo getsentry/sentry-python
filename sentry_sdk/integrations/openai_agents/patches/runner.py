@@ -4,6 +4,7 @@ from functools import wraps
 import sentry_sdk
 from sentry_sdk.consts import SPANDATA
 from sentry_sdk.integrations import DidNotEnable
+from sentry_sdk.tracing_utils import gen_ai_agent_run_source
 from sentry_sdk.utils import (
     capture_internal_exceptions,
     reraise,
@@ -154,7 +155,8 @@ def _create_run_wrapper(
                 args = (agent, *args[1:])
 
             try:
-                run_result = await original_func(*args, **kwargs)
+                with gen_ai_agent_run_source():
+                    run_result = await original_func(*args, **kwargs)
             except AgentsException as exc:
                 exc_info = sys.exc_info()
                 with capture_internal_exceptions():
@@ -238,8 +240,10 @@ def _create_run_streamed_wrapper(
             kwargs["hooks"] = sentry_hooks
 
         try:
-            # Call original function to get RunResultStreaming
-            run_result = original_func(*args, **kwargs)
+            # Call original function to get RunResultStreaming. It starts the
+            # run in a task, which keeps the call site recorded here.
+            with gen_ai_agent_run_source():
+                run_result = original_func(*args, **kwargs)
         except Exception as exc:
             _capture_exception(exc)
             raise

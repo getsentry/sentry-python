@@ -57,6 +57,33 @@ def test_start_span(sentry_init, capture_items):
     assert segment["status"] == "ok"
 
 
+def test_start_span_gen_ai_call_site(sentry_init, capture_items):
+    sentry_init(
+        traces_sample_rate=1.0,
+    )
+
+    items = capture_items("span")
+
+    attributes = {"sentry.op": "gen_ai.chat"}
+    with sentry_sdk.start_span(name="segment"):
+        # Keep the call on one line: Python 3.7 reports the last line of a multi-line call.
+        call_line = sys._getframe().f_lineno + 1
+        with sentry_sdk.start_span(name="chat some-model", attributes=attributes):
+            pass
+
+    sentry_sdk.flush()
+    gen_ai_span, segment = [item.payload for item in items]
+
+    assert gen_ai_span["attributes"]["code.function"] == (
+        "test_start_span_gen_ai_call_site"
+    )
+    assert gen_ai_span["attributes"]["code.line.number"] == call_line
+    assert gen_ai_span["attributes"]["code.file.path"].endswith(
+        "test_span_streaming.py"
+    )
+    assert "code.function" not in segment["attributes"]
+
+
 def test_start_span_no_context_manager(sentry_init, capture_items):
     sentry_init(
         traces_sample_rate=1.0,

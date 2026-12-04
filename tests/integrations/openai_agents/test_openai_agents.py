@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import os
+import sys
 from unittest import mock
 from unittest.mock import MagicMock, patch
 
@@ -3332,3 +3333,99 @@ async def test_conversation_id_on_tool_span(
     assert tool_span is not None
     # Tool span should have the conversation_id passed to Runner.run()
     assert tool_span["attributes"]["gen_ai.conversation.id"] == "conv_tool_test_456"
+
+
+@pytest.mark.asyncio
+async def test_call_site(
+    sentry_init,
+    capture_items,
+    test_agent,
+    simple_test_tool,
+    get_model_response,
+    nonstreaming_responses_model_response,
+    async_iterator,
+    server_side_event_chunks,
+    streaming_responses_tool_call_model_responses,
+):
+    client = AsyncOpenAI(api_key="test-key")
+    model = OpenAIResponsesModel(model="gpt-4", openai_client=client)
+    agent = test_agent.clone(tools=[simple_test_tool], model=model)
+
+    usage = ResponseUsage(
+        input_tokens=10,
+        input_tokens_details=InputTokensDetails(cached_tokens=0, cache_write_tokens=0),
+        output_tokens=5,
+        output_tokens_details=OutputTokensDetails(reasoning_tokens=0),
+        total_tokens=15,
+    )
+    response = get_model_response(
+        nonstreaming_responses_model_response(
+            message_contents=("Hello, how can I help you?",), usage=usage
+        ),
+        serialize_pydantic=True,
+    )
+    streamed_responses = streaming_responses_tool_call_model_responses(
+        tool_name="simple_test_tool",
+        arguments='{"message": "hello"}',
+        response_model="gpt-4",
+        response_text="Task completed using the tool",
+        response_ids=iter(["resp_tool_123", "resp_final_123"]),
+        usages=iter([usage, usage]),
+    )
+    request_headers = {"X-Stainless-Raw-Response": "stream"}
+    tool_response = get_model_response(
+        async_iterator(server_side_event_chunks(next(streamed_responses))),
+        request_headers=request_headers,
+    )
+    final_response = get_model_response(
+        async_iterator(server_side_event_chunks(next(streamed_responses))),
+        request_headers=request_headers,
+    )
+
+    with patch.object(
+        agent.model._client._client,
+        "send",
+        side_effect=[response, tool_response, final_response],
+    ):
+        sentry_init(
+            integrations=[OpenAIAgentsIntegration()],
+            disabled_integrations=[StdlibIntegration],
+            traces_sample_rate=1.0,
+        )
+        items = capture_items("span")
+
+        # Streamed runs execute in a task that the Agents SDK spawns, so the
+        # call site is where the user started the run.
+        run_line = sys._getframe().f_lineno + 1
+        await agents.Runner.run(agent, "Hello", run_config=test_run_config)
+        stream_line = sys._getframe().f_lineno + 1
+        result = agents.Runner.run_streamed(agent, "Hi", run_config=test_run_config)
+        async for _ in result.stream_events():
+            pass
+
+    sentry_sdk.flush()
+    spans = [
+        item.payload
+        for item in items
+        if item.payload["attributes"]["sentry.op"]
+        in (OP.GEN_AI_INVOKE_AGENT, OP.GEN_AI_CHAT)
+    ]
+
+    assert sorted(
+        (span["attributes"]["sentry.op"], span["attributes"][SPANDATA.CODE_LINE_NUMBER])
+        for span in spans
+    ) == sorted(
+        [
+            (OP.GEN_AI_CHAT, run_line),
+            (OP.GEN_AI_CHAT, stream_line),
+            (OP.GEN_AI_CHAT, stream_line),
+            (OP.GEN_AI_INVOKE_AGENT, run_line),
+            (OP.GEN_AI_INVOKE_AGENT, stream_line),
+        ]
+    )
+    for span in spans:
+        assert span["attributes"][SPANDATA.CODE_FUNCTION] == "test_call_site"
+        assert (
+            span["attributes"][SPANDATA.CODE_FILE_PATH]
+            == "tests/integrations/openai_agents/test_openai_agents.py"
+        )

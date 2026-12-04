@@ -1,4 +1,5 @@
 import json
+import sys
 
 import pytest
 
@@ -86,6 +87,8 @@ from sentry_sdk.consts import OP, SPANDATA
 from sentry_sdk.integrations.openai import OpenAIIntegration
 from sentry_sdk.integrations.stdlib import StdlibIntegration
 from sentry_sdk.utils import safe_serialize
+
+from .llm_wrapper import create_chat_completion
 
 try:
     from unittest.mock import AsyncMock
@@ -2447,6 +2450,140 @@ async def test_span_origin_streaming_chat_async(
     sentry_sdk.flush()
     spans = [item.payload for item in items if item.type == "span"]
     assert spans[0]["attributes"]["sentry.origin"] == "auto.ai.openai"
+
+
+def _streamed_chat_completion_chunks() -> "list[ChatCompletionChunk]":
+    return [
+        ChatCompletionChunk(
+            id="1",
+            choices=[
+                DeltaChoice(
+                    index=0, delta=ChoiceDelta(content="hello"), finish_reason="stop"
+                )
+            ],
+            created=100000,
+            model="model-id",
+            object="chat.completion.chunk",
+        ),
+    ]
+
+
+def _consume_stream(stream: "Stream[ChatCompletionChunk]") -> None:
+    for _ in stream:
+        pass
+
+
+def test_call_site_streaming_chat(sentry_init, capture_items):
+    sentry_init(
+        integrations=[OpenAIIntegration()],
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+    )
+
+    client = OpenAI(api_key="z")
+    returned_stream = Stream(cast_to=None, response=None, client=client)
+    returned_stream._iterator = _streamed_chat_completion_chunks()
+    client.chat.completions._post = mock.Mock(return_value=returned_stream)
+    items = capture_items("span")
+
+    call_line = sys._getframe().f_lineno + 1
+    response_stream = client.chat.completions.create(
+        model="some-model", messages=[{"role": "user", "content": "hello"}]
+    )
+    # The span ends here, in another function, but the call site is above.
+    _consume_stream(response_stream)
+
+    sentry_sdk.flush()
+    (span,) = [item.payload for item in items]
+    assert span["attributes"]["sentry.op"] == "gen_ai.chat"
+    assert span["attributes"][SPANDATA.CODE_FUNCTION] == "test_call_site_streaming_chat"
+    assert (
+        span["attributes"][SPANDATA.CODE_NAMESPACE]
+        == "tests.integrations.openai.test_openai"
+    )
+    assert (
+        span["attributes"][SPANDATA.CODE_FILE_PATH]
+        == "tests/integrations/openai/test_openai.py"
+    )
+    assert span["attributes"][SPANDATA.CODE_LINE_NUMBER] == call_line
+
+
+@pytest.mark.asyncio
+async def test_call_site_streaming_chat_async(
+    sentry_init, capture_items, async_iterator
+):
+    sentry_init(
+        integrations=[OpenAIIntegration()],
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+    )
+
+    client = AsyncOpenAI(api_key="z")
+    returned_stream = AsyncStream(cast_to=None, response=None, client=client)
+    returned_stream._iterator = async_iterator(_streamed_chat_completion_chunks())
+    client.chat.completions._post = AsyncMock(return_value=returned_stream)
+    items = capture_items("span")
+
+    call_line = sys._getframe().f_lineno + 1
+    response_stream = await client.chat.completions.create(
+        model="some-model", messages=[{"role": "user", "content": "hello"}]
+    )
+    async for _ in response_stream:
+        pass
+
+    sentry_sdk.flush()
+    (span,) = [item.payload for item in items]
+    assert (
+        span["attributes"][SPANDATA.CODE_FUNCTION]
+        == "test_call_site_streaming_chat_async"
+    )
+    assert span["attributes"][SPANDATA.CODE_LINE_NUMBER] == call_line
+
+
+@pytest.mark.parametrize(
+    "in_app_exclude, expected_function",
+    [
+        ([], "create_chat_completion"),
+        (
+            ["tests.integrations.openai.llm_wrapper"],
+            "test_call_site_skips_excluded_wrapper",
+        ),
+    ],
+)
+def test_call_site_skips_excluded_wrapper(
+    sentry_init,
+    capture_items,
+    nonstreaming_chat_completions_model_response,
+    in_app_exclude,
+    expected_function,
+):
+    sentry_init(
+        integrations=[OpenAIIntegration()],
+        traces_sample_rate=1.0,
+        in_app_exclude=in_app_exclude,
+    )
+
+    client = OpenAI(api_key="z")
+    client.chat.completions._post = mock.Mock(
+        return_value=nonstreaming_chat_completions_model_response(
+            response_id="chat-id",
+            response_model="gpt-3.5-turbo",
+            message_content="the model response",
+            created=10000000,
+            usage=CompletionUsage(
+                prompt_tokens=20,
+                completion_tokens=10,
+                total_tokens=30,
+            ),
+        )
+    )
+    items = capture_items("span")
+
+    create_chat_completion(client, "hello")
+
+    sentry_sdk.flush()
+    (span,) = [item.payload for item in items]
+    assert span["attributes"][SPANDATA.CODE_FUNCTION] == expected_function
 
 
 def test_span_origin_embeddings(
