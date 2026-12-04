@@ -642,6 +642,37 @@ def test_metrics_window_sampling(
 
 
 @pytest.mark.parametrize("traces_sample_rate", [0.0, 1.0])
+def test_metrics_window_sampling_all_names(
+    sentry_init, traces_sample_rate, capture_items
+):
+    sentry_init(
+        traces_sample_rate=traces_sample_rate,
+        _experiments={"metrics_target_per_second": True},
+    )
+    items = capture_items("trace_metric")
+
+    for name in ("test.a", "test.b"):
+        for _ in range(50):
+            sentry_sdk.metrics.count(name, 1)
+        with sentry_sdk.start_span(name="test-span"):
+            for _ in range(50):
+                sentry_sdk.metrics.count(name, 1)
+
+    get_client().flush()
+
+    for name in ("test.a", "test.b"):
+        metrics = [item.payload for item in items if item.payload["name"] == name]
+        if traces_sample_rate:
+            assert sorted("span_id" in metric for metric in metrics) == [False, True]
+            rate = 1 / 50
+        else:
+            assert len(metrics) == 1
+            rate = 1 / 100
+        for metric in metrics:
+            assert metric["attributes"]["sentry.client_sample_rate"] == rate
+
+
+@pytest.mark.parametrize("traces_sample_rate", [0.0, 1.0])
 def test_metrics_window_sampling_new_window(
     sentry_init, traces_sample_rate, capture_items
 ):

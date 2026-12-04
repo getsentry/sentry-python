@@ -131,7 +131,7 @@ def _get_options(*args: "Optional[str]", **kwargs: "Any") -> "Dict[str, Any]":
     rv["data_collection"] = _resolve_data_collection(rv)
 
     window_sampling = rv["_experiments"].get("metrics_target_per_second")
-    if window_sampling is not None:
+    if window_sampling is not None and window_sampling is not True:
         valid_rates = {}
         if isinstance(window_sampling, dict):
             for name, rate in window_sampling.items():
@@ -159,7 +159,7 @@ def _get_options(*args: "Optional[str]", **kwargs: "Any") -> "Dict[str, Any]":
                 valid_rates[name] = clamped
         else:
             logger.warning(
-                "[Metrics] metrics_target_per_second must map metric names to metrics per second. Got %s, not sampling.",
+                "[Metrics] metrics_target_per_second must be True or map metric names to metrics per second. Got %s, not sampling.",
                 window_sampling,
             )
         rv["_experiments"] = {
