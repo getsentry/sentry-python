@@ -6,6 +6,7 @@ import re
 import sys
 import uuid
 from collections.abc import Mapping, MutableMapping
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from random import Random
 from re import Pattern
@@ -48,15 +49,23 @@ if TYPE_CHECKING:
     from sentry_sdk.utils import ParsedUrl
 
 
-# Ops of spans for a single request to an LLM. They get the call site in the
-# user's code, so the requests can be grouped by where they were made.
-_GEN_AI_REQUEST_OPS = frozenset(
+# Ops of spans that get the call site in the user's code, so LLM requests can
+# be grouped by where they were made.
+_GEN_AI_SOURCE_OPS = frozenset(
     (
         OP.GEN_AI_CHAT,
         OP.GEN_AI_EMBEDDINGS,
+        OP.GEN_AI_INVOKE_AGENT,
         OP.GEN_AI_RESPONSES,
         OP.GEN_AI_TEXT_COMPLETION,
     )
+)
+
+# The call site of the agent run in progress. Agent frameworks often send LLM
+# requests from tasks they spawn, which have no user code on the stack, but
+# tasks inherit the context they are created in.
+_gen_ai_source: "ContextVar[Optional[Dict[str, Any]]]" = ContextVar(
+    "sentry_gen_ai_source", default=None
 )
 
 SENTRY_TRACE_REGEX = re.compile(
@@ -246,6 +255,22 @@ def add_source(
     """
     Adds OTel compatible source code information to the span
     """
+    source = _get_source_attributes(project_root, in_app_include, in_app_exclude)
+    for key, value in source.items():
+        span.set_attribute(key, value)
+
+
+def _get_source_attributes(
+    project_root: "Optional[str]",
+    in_app_include: "Optional[list[str]]",
+    in_app_exclude: "Optional[list[str]]",
+) -> "Dict[str, Any]":
+    """
+    Returns OTel compatible source code information for the first in-app frame
+    on the stack.
+    """
+    source: "Dict[str, Any]" = {}
+
     # Find the correct frame
     frame: "Union[FrameType, None]" = sys._getframe()
     while frame is not None:
@@ -282,14 +307,14 @@ def add_source(
         except Exception:
             lineno = None
         if lineno is not None:
-            span.set_attribute("code.line.number", lineno)
+            source["code.line.number"] = lineno
 
         try:
             namespace = frame.f_globals.get("__name__")
         except Exception:
             namespace = None
         if namespace is not None:
-            span.set_attribute(SPANDATA.CODE_NAMESPACE, namespace)
+            source[SPANDATA.CODE_NAMESPACE] = namespace
 
         filepath = _get_frame_module_abs_path(frame)
         if filepath is not None:
@@ -301,7 +326,7 @@ def add_source(
                 in_app_path = filepath
 
             if in_app_path is not None:
-                span.set_attribute("code.file.path", in_app_path)
+                source["code.file.path"] = in_app_path
 
         try:
             code_function = frame.f_code.co_name
@@ -309,7 +334,9 @@ def add_source(
             code_function = None
 
         if code_function is not None:
-            span.set_attribute(SPANDATA.CODE_FUNCTION, frame.f_code.co_name)
+            source[SPANDATA.CODE_FUNCTION] = code_function
+
+    return source
 
 
 def add_query_source(
@@ -382,25 +409,56 @@ def add_gen_ai_source(
     span: "sentry_sdk.traces.Span", attributes: "Optional[Attributes]"
 ) -> None:
     """
-    Adds OTel compatible source code information to a span for an LLM request.
+    Adds OTel compatible source code information to a span for an LLM request
+    or an agent run. Inside an agent run, that's where the run was started.
 
     Unlike database and HTTP spans, this runs when the span starts: a streamed
     response ends the span wherever the stream is consumed, not where the
     request was made.
     """
-    if attributes is None or attributes.get("sentry.op") not in _GEN_AI_REQUEST_OPS:
+    if attributes is None or attributes.get("sentry.op") not in _GEN_AI_SOURCE_OPS:
         return
 
+    source = _gen_ai_source.get()
+    if source is None:
+        source = _get_gen_ai_source_attributes()
+
+    for key, value in source.items():
+        span.set_attribute(key, value)
+
+
+def _get_gen_ai_source_attributes() -> "Dict[str, Any]":
     client = sentry_sdk.get_client()
     if not client.is_active():
-        return
+        return {}
 
-    add_source(
-        span=span,
+    return _get_source_attributes(
         project_root=client.options["project_root"],
         in_app_include=client.options.get("in_app_include"),
         in_app_exclude=client.options.get("in_app_exclude"),
     )
+
+
+@contextlib.contextmanager
+def gen_ai_agent_run_source() -> "Iterator[None]":
+    """
+    Records the current call site as the source of the LLM requests and agent
+    runs started in this context, including in tasks it spawns.
+
+    Agent integrations use it where the user starts an agent run.
+    """
+    token = None
+    with capture_internal_exceptions():
+        source = _get_gen_ai_source_attributes()
+        if source:
+            token = _gen_ai_source.set(source)
+
+    try:
+        yield
+    finally:
+        if token is not None:
+            with capture_internal_exceptions():
+                _gen_ai_source.reset(token)
 
 
 def extract_sentrytrace_data(
