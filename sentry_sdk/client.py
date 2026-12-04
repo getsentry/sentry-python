@@ -2,7 +2,6 @@ import os
 import random
 import socket
 import uuid
-from collections.abc import Mapping
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from importlib import import_module
@@ -38,6 +37,7 @@ from sentry_sdk.utils import (
     capture_internal_exceptions,
     current_stacktrace,
     env_to_bool,
+    event_has_unhandled_exception,
     format_timestamp,
     get_before_send_log,
     get_before_send_metric,
@@ -675,13 +675,7 @@ class _Client(BaseClient):
         exceptions = (event.get("exception") or {}).get("values")
         if exceptions:
             errored = True
-            for error in exceptions:
-                if isinstance(error, AnnotatedValue):
-                    error = error.value or {}
-                mechanism = error.get("mechanism")
-                if isinstance(mechanism, Mapping) and mechanism.get("handled") is False:
-                    crashed = True
-                    break
+            crashed = event_has_unhandled_exception(event)
 
         user = event.get("user")
 
@@ -727,6 +721,10 @@ class _Client(BaseClient):
 
         event_opt = self._prepare_event(event, hint, scope)
         if event_opt is None:
+            if hint.get("_sentry_session_crashed"):
+                session = scope._session if scope else None
+                if session:
+                    session.update(status="crashed")
             return None
 
         # whenever we capture an event we also check if the session needs
