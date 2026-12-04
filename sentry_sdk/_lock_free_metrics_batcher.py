@@ -1,5 +1,6 @@
 import bisect
 import itertools
+import math
 import os
 import random
 import threading
@@ -32,18 +33,28 @@ class _Reservoir:
 
 
 class _ThreadState:
-    """The metrics collected by one thread in a given window."""
+    """
+    The metrics collected by one thread in a given window, keyed by metric name
+    and whether the metric was captured on a sampled span.
+    """
 
     __slots__ = ("reservoirs",)
 
     def __init__(self) -> None:
-        self.reservoirs: "defaultdict[str, _Reservoir]" = defaultdict(_Reservoir)
+        self.reservoirs: "defaultdict[tuple[str, bool], _Reservoir]" = defaultdict(
+            _Reservoir
+        )
 
 
 class _Window:
     """
     One time window in which multiple threads concurrently capture metrics.
     Only the thread with the given identifier should change its local state.
+
+    Limits are the expected number of metrics to keep per name in the window
+    and can be fractional. Metrics with and without a sampled span share one
+    limit: each side gets half, and a side that has fewer metrics than its
+    half gives the rest to the other side.
     """
 
     __slots__ = (
@@ -56,19 +67,68 @@ class _Window:
     )
 
     def __init__(
-        self, limits: "dict[str, int]", default_limit: "Optional[int]"
+        self, limits: "dict[str, float]", default_limit: "Optional[float]"
     ) -> None:
         self.limits = limits
         self.default_limit = default_limit
         self.start = time.monotonic()
         self.threads: "defaultdict[int, _ThreadState]" = defaultdict(_ThreadState)
         self.retire_claims: "list[object]" = []
-        self.number_kept = 0
+        # Indexed by with_sampled_span, so each side has its own cap.
+        self.number_kept = [0, 0]
 
 
 class _Admitted(threading.local):
     window: "Optional[_Window]" = None
     with_sampled_span = False
+
+
+def _slot_outcomes(
+    limit: float, seen: "list[int]"
+) -> "list[tuple[float, tuple[int, int]]]":
+    """
+    Every way a window can split its slots for one name, with its probability.
+
+    A fractional limit rounds up with a probability equal to its fraction, so
+    the window keeps `limit` metrics on average. Each side gets half the slots.
+    An odd slot goes to either side with equal probability. A side with fewer
+    metrics than its slots gives the rest to the other side.
+    """
+    base = math.floor(limit)
+    fraction = limit - base
+    outcomes: "list[tuple[float, tuple[int, int]]]" = []
+    for total, weight in ((base, 1 - fraction), (base + 1, fraction)):
+        if weight <= 0:
+            continue
+        odd_sides = (0, 1) if total % 2 else (0,)
+        for odd_side in odd_sides:
+            slots = [total // 2, total // 2]
+            if total % 2:
+                slots[odd_side] += 1
+            for side in (0, 1):
+                spare = slots[side] - seen[side]
+                if spare > 0:
+                    slots[side] = seen[side]
+                    slots[1 - side] += spare
+            outcomes.append((weight / len(odd_sides), (slots[0], slots[1])))
+    return outcomes
+
+
+def _sample_reservoirs(reservoirs: "list[_Reservoir]", limit: int) -> "list[Metric]":
+    """
+    Pick `limit` metrics across the threads' reservoirs, giving each thread
+    slots in proportion to how many metrics it saw.
+    """
+    bounds = list(itertools.accumulate(reservoir.seen for reservoir in reservoirs))
+    slots = [0] * len(reservoirs)
+    for position in random.sample(range(bounds[-1]), min(limit, bounds[-1])):
+        slots[bisect.bisect_right(bounds, position)] += 1
+
+    kept: "list[Metric]" = []
+    for reservoir, count in zip(reservoirs, slots):
+        thread_kept = reservoir.kept.copy()
+        kept.extend(random.sample(thread_kept, min(count, len(thread_kept))))
+    return kept
 
 
 class LockFreeMetricsBatcher(Batcher["Metric"]):
@@ -90,26 +150,16 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
     ) -> None:
         super().__init__(capture_func, record_lost_func)
 
-        limits = {
-            name: int(rate * self.FLUSH_WAIT_TIME) for name, rate in rates.items()
+        # Rounded so that rates like 0.6/s give exactly 3, not 3.0000000000000004.
+        self._limits = {
+            name: round(rate * self.FLUSH_WAIT_TIME, 9) for name, rate in rates.items()
         }
-        self._limits = {name: limit // 2 for name, limit in limits.items()}
-        self._trace_connected_limits = {
-            name: (limit + 1) // 2 for name, limit in limits.items()
-        }
-
-        self._default_limit: "Optional[int]" = None
-        self._trace_connected_default_limit: "Optional[int]" = None
+        self._default_limit: "Optional[float]" = None
         if default_rate is not None:
-            default_limit = int(default_rate * self.FLUSH_WAIT_TIME)
-            self._default_limit = default_limit // 2
-            self._trace_connected_default_limit = (default_limit + 1) // 2
+            self._default_limit = round(default_rate * self.FLUSH_WAIT_TIME, 9)
 
         self._queue: "deque[Metric]" = deque()
         self._window = _Window(self._limits, self._default_limit)
-        self._trace_connected_window = _Window(
-            self._trace_connected_limits, self._trace_connected_default_limit
-        )
         self._admitted = _Admitted()
         self._retired: "deque[_Window]" = deque(maxlen=20)
         # Holds the claim of the one thread that gets to start the flusher.
@@ -119,9 +169,6 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
         super()._reset_thread_state()
         self._queue = deque()
         self._window = _Window(self._limits, self._default_limit)
-        self._trace_connected_window = _Window(
-            self._trace_connected_limits, self._trace_connected_default_limit
-        )
         self._admitted = _Admitted()
         self._retired = deque(maxlen=20)
         self._flusher_claim = {}
@@ -190,19 +237,23 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
             if limit is None:
                 return
 
-            reservoir = window.threads[threading.get_ident()].reservoirs[item["name"]]
+            with_sampled_span = self._admitted.with_sampled_span
+            reservoir = window.threads[threading.get_ident()].reservoirs[
+                (item["name"], with_sampled_span)
+            ]
             # Past the cap, still keep the first metric of each name per thread.
-            if len(reservoir.kept) < limit and (
-                not reservoir.kept or window.number_kept < self.MAX_KEPT_PER_WINDOW
+            if len(reservoir.kept) < math.ceil(limit) and (
+                not reservoir.kept
+                or window.number_kept[with_sampled_span] < self.MAX_KEPT_PER_WINDOW
             ):
-                window.number_kept += 1
+                window.number_kept[with_sampled_span] += 1
                 reservoir.kept.append(item)
             elif reservoir.index is not None:
                 reservoir.kept[reservoir.index] = item
                 reservoir.index = None
 
             if time.monotonic() - window.start >= self.FLUSH_WAIT_TIME:
-                self._retire_window(window, self._admitted.with_sampled_span)
+                self._retire_window(window)
         finally:
             self._active.flag = False
 
@@ -210,17 +261,22 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
         """
         Count a captured metric and decide whether window sampling keeps it.
         """
-        window = self._trace_connected_window if with_sampled_span else self._window
+        window = self._window
         limit = window.limits.get(name, window.default_limit)
         if limit is None:
             return True
 
         self._admitted.window = window
         self._admitted.with_sampled_span = with_sampled_span
-        reservoir = window.threads[threading.get_ident()].reservoirs[name]
+        reservoir = window.threads[threading.get_ident()].reservoirs[
+            (name, with_sampled_span)
+        ]
         reservoir.seen += 1
-        if len(reservoir.kept) < limit and (
-            not reservoir.kept or window.number_kept < self.MAX_KEPT_PER_WINDOW
+        # Each side may get the whole limit when the other side is empty, so
+        # keep up to the largest number of slots the window can hand out.
+        if len(reservoir.kept) < math.ceil(limit) and (
+            not reservoir.kept
+            or window.number_kept[with_sampled_span] < self.MAX_KEPT_PER_WINDOW
         ):
             return True
 
@@ -231,23 +287,17 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
         reservoir.index = index
         return True
 
-    def _retire_window(self, window: "_Window", with_sampled_span: bool) -> None:
+    def _retire_window(self, window: "_Window") -> None:
         claim = object()
         window.retire_claims.append(claim)
         if window.retire_claims[0] is not claim:
             return
 
-        if with_sampled_span:
-            self._trace_connected_window = _Window(
-                self._trace_connected_limits, self._trace_connected_default_limit
-            )
-        else:
-            self._window = _Window(self._limits, self._default_limit)
+        self._window = _Window(self._limits, self._default_limit)
         self._retired.append(window)
 
     def flush(self) -> None:
-        self._retire_window(self._window, with_sampled_span=False)
-        self._retire_window(self._trace_connected_window, with_sampled_span=True)
+        self._retire_window(self._window)
         super().flush()
 
     def _flush(self) -> None:
@@ -267,11 +317,7 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
         now = time.monotonic()
         window = self._window
         if now - window.start >= self.FLUSH_WAIT_TIME:
-            self._retire_window(window, with_sampled_span=False)
-
-        window = self._trace_connected_window
-        if now - window.start >= self.FLUSH_WAIT_TIME:
-            self._retire_window(window, with_sampled_span=True)
+            self._retire_window(window)
 
         for window in self._retired.copy():
             if (
@@ -306,45 +352,59 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
         self._capture_func(envelope)
 
     def _harvest(self, window: "_Window", items: "list[Metric]") -> int:
-        by_name: "dict[str, list[_Reservoir]]" = {}
+        by_name: "dict[str, tuple[list[_Reservoir], list[_Reservoir]]]" = {}
         for state in window.threads.copy().values():
-            for name, reservoir in state.reservoirs.copy().items():
-                by_name.setdefault(name, []).append(reservoir)
+            for (name, with_sampled_span), reservoir in state.reservoirs.copy().items():
+                by_name.setdefault(name, ([], []))[with_sampled_span].append(reservoir)
         window.threads.clear()
 
         sampled_out = 0
-        for name, reservoirs in by_name.items():
+        for name, sides in by_name.items():
             limit = window.limits.get(name, window.default_limit)
             if limit is None:
                 continue
 
-            bounds = list(
-                itertools.accumulate(reservoir.seen for reservoir in reservoirs)
-            )
-            slots = [0] * len(reservoirs)
-            for position in random.sample(range(bounds[-1]), min(limit, bounds[-1])):
-                slots[bisect.bisect_right(bounds, position)] += 1
+            seen = [sum(reservoir.seen for reservoir in side) for side in sides]
+            outcomes = _slot_outcomes(limit, seen)
+            (_, slots_by_side) = random.choices(
+                outcomes, weights=[weight for weight, _ in outcomes]
+            )[0]
 
-            kept: "list[Metric]" = []
-            for reservoir, count in zip(reservoirs, slots):
-                thread_kept = reservoir.kept.copy()
-                kept.extend(random.sample(thread_kept, min(count, len(thread_kept))))
-            if not kept:
-                sampled_out += bounds[-1]
-                continue
-
-            items.extend(kept)
-            rate = len(kept) / bounds[-1]
-            for item in kept:
-                user_rate = item["attributes"].get("sentry.client_sample_rate")
-                if isinstance(user_rate, (int, float)) and not isinstance(
-                    user_rate, bool
-                ):
-                    item["attributes"]["sentry.client_sample_rate"] = rate * user_rate
+            for with_sampled_span, reservoirs in enumerate(sides):
+                total = seen[with_sampled_span]
+                if not total:
                     continue
 
-                item["attributes"]["sentry.client_sample_rate"] = rate
-            sampled_out += bounds[-1] - len(kept)
+                target = min(slots_by_side[with_sampled_span], total)
+                kept = _sample_reservoirs(reservoirs, target)
+                if not kept:
+                    sampled_out += total
+                    continue
+
+                # The chance that a given metric is kept, over every way the
+                # window could have split its slots. Scaled down when the
+                # reservoirs held fewer metrics than the side's slots.
+                expected = sum(
+                    weight * min(slots[with_sampled_span], total)
+                    for weight, slots in outcomes
+                )
+                rate = expected / total
+                if len(kept) < target:
+                    rate *= len(kept) / target
+
+                items.extend(kept)
+                for item in kept:
+                    user_rate = item["attributes"].get("sentry.client_sample_rate")
+                    if isinstance(user_rate, (int, float)) and not isinstance(
+                        user_rate, bool
+                    ):
+                        item["attributes"]["sentry.client_sample_rate"] = (
+                            rate * user_rate
+                        )
+                        continue
+
+                    item["attributes"]["sentry.client_sample_rate"] = rate
+                sampled_out += total - len(kept)
 
         return sampled_out
 

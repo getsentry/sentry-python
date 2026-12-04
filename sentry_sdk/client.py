@@ -144,10 +144,10 @@ def _get_options(*args: "Optional[str]", **kwargs: "Any") -> "Dict[str, Any]":
             )
             default_rate = None
         else:
-            clamped = min(max(default_rate, 0.4), 1000)
+            clamped = min(max(default_rate, 0.1), 1000)
             if clamped != default_rate:
                 logger.warning(
-                    "[Metrics] metrics_default_target_per_second must be between 0.4 and 1000. Got %s, using %s.",
+                    "[Metrics] metrics_default_target_per_second must be between 0.1 and 1000. Got %s, using %s.",
                     default_rate,
                     clamped,
                 )
@@ -173,10 +173,10 @@ def _get_options(*args: "Optional[str]", **kwargs: "Any") -> "Dict[str, Any]":
                 )
                 continue
 
-            clamped = min(max(rate, 0.4), 1000)
+            clamped = min(max(rate, 0.1), 1000)
             if clamped != rate:
                 logger.warning(
-                    "[Metrics] metrics_target_per_second for %s must be between 0.4 and 1000. Got %s, using %s.",
+                    "[Metrics] metrics_target_per_second for %s must be between 0.1 and 1000. Got %s, using %s.",
                     name,
                     rate,
                     clamped,

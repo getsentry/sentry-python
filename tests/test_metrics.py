@@ -610,7 +610,7 @@ def test_metrics_window_sampling(
 ):
     sentry_init(
         traces_sample_rate=traces_sample_rate,
-        _experiments={"metrics_target_per_second": {"test.hot": 1.5, "test.cold": 2}},
+        _experiments={"metrics_target_per_second": {"test.hot": 1.4, "test.cold": 2}},
     )
     items = capture_items("trace_metric")
     record_lost_event_calls = capture_record_lost_event_calls()
@@ -628,7 +628,8 @@ def test_metrics_window_sampling(
     metrics = [item.payload for item in items]
 
     hot = [metric for metric in metrics if metric["name"] == "test.hot"]
-    kept = 4 if traces_sample_rate else 3
+    # All metrics are on one side, so that side gets every slot.
+    kept = 7
     assert len(hot) == kept
     for metric in hot:
         assert metric["attributes"]["sentry.client_sample_rate"] == kept / 200 * 0.5
@@ -664,12 +665,35 @@ def test_metrics_window_sampling_all_names(
         metrics = [item.payload for item in items if item.payload["name"] == name]
         if traces_sample_rate:
             assert sorted("span_id" in metric for metric in metrics) == [False, True]
-            rate = 1 / 50
         else:
-            assert len(metrics) == 1
-            rate = 1 / 100
+            # Without a sampled span, one side gets both slots.
+            assert len(metrics) == 2
         for metric in metrics:
-            assert metric["attributes"]["sentry.client_sample_rate"] == rate
+            assert metric["attributes"]["sentry.client_sample_rate"] == 1 / 50
+
+
+@pytest.mark.parametrize("traces_sample_rate", [0.0, 1.0])
+def test_metrics_window_sampling_fractional_limit(
+    sentry_init, traces_sample_rate, capture_items
+):
+    sentry_init(
+        traces_sample_rate=traces_sample_rate,
+        _experiments={"metrics_target_per_second": {"test.counter": 0.3}},
+    )
+    items = capture_items("trace_metric")
+
+    with sentry_sdk.start_span(name="test-span"):
+        for _ in range(40):
+            sentry_sdk.metrics.count("test.counter", 1)
+
+    get_client().flush()
+
+    # 0.3/s keeps 1.5 metrics per 5s window on average: 1 or 2. Every metric
+    # is on one side, so that side gets all of them.
+    metrics = [item.payload for item in items]
+    assert len(metrics) in (1, 2)
+    for metric in metrics:
+        assert metric["attributes"]["sentry.client_sample_rate"] == 1.5 / 40
 
 
 @pytest.mark.parametrize("traces_sample_rate", [0.0, 1.0])
@@ -689,9 +713,9 @@ def test_metrics_window_sampling_new_window(
         get_client().flush()
 
         metrics = [item.payload for item in items]
-        assert len(metrics) == 5
+        assert len(metrics) == 10
         for metric in metrics:
-            assert metric["attributes"]["sentry.client_sample_rate"] == 5 / count
+            assert metric["attributes"]["sentry.client_sample_rate"] == 10 / count
 
         items.clear()
 
@@ -707,8 +731,8 @@ def test_metrics_window_sampling_drops_after_max_reached(
         traces_sample_rate=traces_sample_rate,
         _experiments={
             "metrics_target_per_second": {
-                "test.a": 1000,
-                "test.b": 1000,
+                "test.a": 500,
+                "test.b": 500,
                 "test.late": 2,
             }
         },
