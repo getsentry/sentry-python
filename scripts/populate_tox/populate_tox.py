@@ -8,7 +8,6 @@ import argparse
 import functools
 import hashlib
 import json
-import os
 import re
 import subprocess
 import sys
@@ -21,18 +20,13 @@ from importlib.metadata import PackageMetadata, distributions
 from pathlib import Path
 from typing import Any, Optional, Sequence, TypedDict, Union
 
+import requests
+from jinja2 import Environment, FileSystemLoader
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
-# Adding the scripts directory to PATH. This is necessary in order to be able
-# to import stuff from the split_tox_gh_actions script
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-
-import requests
-from config import TEST_SUITE_CONFIG
-from jinja2 import Environment, FileSystemLoader
-from split_tox_gh_actions.split_tox_gh_actions import GROUPS
-
+from scripts.populate_tox.config import TEST_SUITE_CONFIG
+from scripts.split_tox_gh_actions.split_tox_gh_actions import GROUPS
 from sentry_sdk.integrations import _MIN_VERSIONS
 
 # Set CUTOFF this to a datetime to ignore packages older than CUTOFF
