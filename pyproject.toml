@@ -2,7 +2,7 @@
 # Project dev dependencies (PEP 735 groups).
 # `dev` is installed by default; `typing` is opt-in via `uv run --group typing`.
 # Run tox with: `uv run tox -e <env>`
-# Run mypy with: `uv run --group typing mypy sentry_sdk tests`
+# Run mypy with: `uv run --group typing mypy sentry_sdk tests scripts/init_serverless_sdk.py`
 #
 
 [dependency-groups]
