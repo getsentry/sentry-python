@@ -72,6 +72,7 @@ if TYPE_CHECKING:
             "transport_compression_level": Optional[int],
             "transport_compression_algo": Optional[CompressionAlgo],
             "transport_num_pools": Optional[int],
+            "transport_retry_stale_keep_alive": Optional[bool],
             "transport_http2": Optional[bool],
             "transport_async": Optional[bool],
         },

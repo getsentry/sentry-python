@@ -695,19 +695,24 @@ class HttpTransport(BaseHttpTransport):
             "num_pools": 2 if num_pools is None else int(num_pools),
             "cert_reqs": "CERT_REQUIRED",
             "timeout": urllib3.Timeout(total=self.TIMEOUT),
-            # Retry a POST once when the read fails, e.g. because the server
-            # closed an idle keep-alive connection after the pool handed it
-            # out. Envelopes carry an id, so a duplicate send is harmless.
-            # Nothing else is retried: the total budget stays at urllib3's
-            # default, no status codes are retried, and Retry-After responses
-            # are left for the SDK's own rate-limit handling.
-            "retries": urllib3.util.Retry(
+        }
+
+        if self.options.get("_experiments", {}).get("transport_retry_stale_keep_alive"):
+            # Opt-in: retry a POST once when the read fails, e.g. because the
+            # server closed an idle keep-alive connection after the pool
+            # handed it out. The retry can resend an envelope the server
+            # already accepted, and item types without a delivery id (logs,
+            # sessions, client reports) may then be delivered twice; opt in
+            # only if that trade-off is acceptable. Nothing else is retried:
+            # the total budget stays at urllib3's default, no status codes
+            # are retried, and Retry-After responses are left for the SDK's
+            # own rate-limit handling.
+            options["retries"] = urllib3.util.Retry(
                 total=3,
                 read=1,
                 allowed_methods={"POST"},
                 respect_retry_after_header=False,
-            ),
-        }
+            )
 
         socket_options: "Optional[List[Tuple[int, int, int | bytes]]]" = None
 

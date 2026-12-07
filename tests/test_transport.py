@@ -229,6 +229,33 @@ def test_transport_num_pools(make_client, num_pools, expected_num_pools):
 
 
 @pytest.mark.parametrize(
+    "retry_stale_keep_alive, expected_retries",
+    [
+        (None, False),
+        (True, True),
+    ],
+)
+def test_transport_retry_stale_keep_alive_option(
+    make_client, retry_stale_keep_alive, expected_retries
+):
+    _experiments = {}
+    if retry_stale_keep_alive is not None:
+        _experiments["transport_retry_stale_keep_alive"] = retry_stale_keep_alive
+
+    client = make_client(_experiments=_experiments)
+
+    options = client.transport._get_pool_options()
+    assert ("retries" in options) == expected_retries
+
+    if expected_retries:
+        retry = options["retries"]
+        assert retry.total == 3
+        assert retry.read == 1
+        assert retry.allowed_methods == {"POST"}
+        assert retry.respect_retry_after_header is False
+
+
+@pytest.mark.parametrize(
     "http2", [True, False] if sys.version_info >= (3, 8) else [False]
 )
 def test_two_way_ssl_authentication(make_client, http2):
@@ -1158,8 +1185,22 @@ async def test_async_transport_rate_limiting_with_concurrency(
     await client.close_async(timeout=2.0)
 
 
-def test_transport_retries_stale_keep_alive_connection(request):
+@pytest.mark.tests_internal_exceptions
+@pytest.mark.parametrize("retry_stale_keep_alive", [True, False])
+def test_transport_retries_stale_keep_alive_connection(request, retry_stale_keep_alive):
     received = []
+
+    def _delivered_count(message):
+        # Count event items with this message across the received envelopes.
+        # A raw substring search would also match the stack trace the first
+        # event carries, which quotes this test's own source lines.
+        count = 0
+        for body in received:
+            for item in Envelope.deserialize(body).items:
+                event = item.get_event()
+                if event is not None and event.get("message") == message:
+                    count += 1
+        return count
 
     class _StaleKeepAliveHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -1184,9 +1225,13 @@ def test_transport_retries_stale_keep_alive_connection(request):
     request.addfinalizer(server.shutdown)
     request.addfinalizer(server.server_close)
 
+    _experiments = {"transport_compression_level": 0}
+    if retry_stale_keep_alive:
+        _experiments["transport_retry_stale_keep_alive"] = True
+
     client = Client(
         "http://foobar@127.0.0.1:%s/132" % server.server_address[1],
-        _experiments={"transport_compression_level": 0},
+        _experiments=_experiments,
     )
     sentry_sdk.get_global_scope().set_client(client)
     request.addfinalizer(lambda: sentry_sdk.get_global_scope().set_client(None))
@@ -1197,5 +1242,10 @@ def test_transport_retries_stale_keep_alive_connection(request):
     capture_message("second message")
     client.flush()
 
-    assert len(received) == 3
-    assert b"second message" in received[2]
+    if retry_stale_keep_alive:
+        assert len(received) == 3
+        assert _delivered_count("second message") == 2
+    else:
+        # Without the opt-in the second send is not retried: the message
+        # reaches the server exactly once, on the attempt that fails.
+        assert _delivered_count("second message") == 1
