@@ -2,7 +2,7 @@ import functools
 import sys
 from contextlib import nullcontext
 
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.consts import OP
@@ -154,8 +154,8 @@ def patch_asyncio() -> None:
                         span_ctx = sentry_sdk.start_span(
                             name=get_name(coro),
                             attributes={
-                                ATTRIBUTE_NAMES.SENTRY_OP: OP.FUNCTION,
-                                ATTRIBUTE_NAMES.SENTRY_ORIGIN: AsyncioIntegration.origin,
+                                ATTRIBUTE.SENTRY_OP: OP.FUNCTION,
+                                ATTRIBUTE.SENTRY_ORIGIN: AsyncioIntegration.origin,
                             },
                         )
 

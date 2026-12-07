@@ -34,7 +34,7 @@ import json
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Any, Callable, Dict, Optional
 
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.integrations import Integration
@@ -206,8 +206,8 @@ class RustTracingLayer:
         sentry_span = sentry_sdk.start_span(
             name=sentry_span_name,
             attributes={
-                ATTRIBUTE_NAMES.SENTRY_OP: "function",
-                ATTRIBUTE_NAMES.SENTRY_ORIGIN: self.origin,
+                ATTRIBUTE.SENTRY_OP: "function",
+                ATTRIBUTE.SENTRY_ORIGIN: self.origin,
             },
         )
         fields = metadata.get("fields", [])
