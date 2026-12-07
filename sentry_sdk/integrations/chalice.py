@@ -1,7 +1,7 @@
 import sys
 from functools import wraps
 
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
@@ -100,12 +100,12 @@ def _get_view_function_response(
 
                 additional_attrs: "Dict[str, Any]" = {}
                 if "method" in request_dict:
-                    additional_attrs[ATTRIBUTE_NAMES.HTTP_REQUEST_METHOD] = (
-                        request_dict["method"]
-                    )
+                    additional_attrs[ATTRIBUTE.HTTP_REQUEST_METHOD] = request_dict[
+                        "method"
+                    ]
 
                 attributes = {
-                    ATTRIBUTE_NAMES.SENTRY_ORIGIN: ChaliceIntegration.origin,
+                    ATTRIBUTE.SENTRY_ORIGIN: ChaliceIntegration.origin,
                     **header_attrs,
                     **additional_attrs,
                 }

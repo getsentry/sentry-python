@@ -1,6 +1,6 @@
 import pytest
 from botocore.stub import Stubber
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 from sentry_sdk.consts import OP
 from tests.integrations.boto3.helpers import capture_spans_by_op
@@ -40,8 +40,8 @@ def test_request_attributes(
     (span,) = spans[OP.RPC]
     attributes = span["attributes"]
     if expected_resource_id is None:
-        assert ATTRIBUTE_NAMES.CLOUD_ACCOUNT_ID not in attributes
-        assert ATTRIBUTE_NAMES.CLOUD_RESOURCE_ID not in attributes
+        assert ATTRIBUTE.CLOUD_ACCOUNT_ID not in attributes
+        assert ATTRIBUTE.CLOUD_RESOURCE_ID not in attributes
     else:
-        assert attributes[ATTRIBUTE_NAMES.CLOUD_ACCOUNT_ID] == "123456789012"
-        assert attributes[ATTRIBUTE_NAMES.CLOUD_RESOURCE_ID] == expected_resource_id
+        assert attributes[ATTRIBUTE.CLOUD_ACCOUNT_ID] == "123456789012"
+        assert attributes[ATTRIBUTE.CLOUD_RESOURCE_ID] == expected_resource_id

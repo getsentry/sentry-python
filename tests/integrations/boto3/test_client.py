@@ -9,7 +9,7 @@ from botocore.config import Config
 from botocore.exceptions import ClientError, EndpointConnectionError
 from botocore.response import StreamingBody
 from botocore.stub import Stubber
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk import capture_message
@@ -144,15 +144,14 @@ def test_streaming_span_order_and_scope(
         for span in spans
         if span["name"] == "S3.GetObject"
         and (
-            span.get("attributes", {}).get(ATTRIBUTE_NAMES.SENTRY_ORIGIN) == ORIGIN
-            and span.get("attributes", {}).get(ATTRIBUTE_NAMES.SENTRY_OP)
-            == OP.OBJECT_GET
+            span.get("attributes", {}).get(ATTRIBUTE.SENTRY_ORIGIN) == ORIGIN
+            and span.get("attributes", {}).get(ATTRIBUTE.SENTRY_OP) == OP.OBJECT_GET
         )
     ]
     http_spans = [
         span
         for span in spans
-        if span.get("attributes", {}).get(ATTRIBUTE_NAMES.SENTRY_ORIGIN)
+        if span.get("attributes", {}).get(ATTRIBUTE.SENTRY_ORIGIN)
         == "auto.http.stdlib.httplib"
     ]
     stream_spans = [
@@ -160,8 +159,7 @@ def test_streaming_span_order_and_scope(
         for span in spans
         if span["name"] == "S3.GetObject"
         and (
-            span.get("attributes", {}).get(ATTRIBUTE_NAMES.SENTRY_OP)
-            == OP.HTTP_CLIENT_STREAM
+            span.get("attributes", {}).get(ATTRIBUTE.SENTRY_OP) == OP.HTTP_CLIENT_STREAM
         )
     ]
     assert len(client_spans) == 1
@@ -228,9 +226,9 @@ def test_omit_url_data_if_parsing_fails(capture_items, client_factory):
     parse_url.assert_called()
     (span,) = spans_by_op[OP.OBJECT_HEAD]
     attributes = span.get("attributes", {})
-    assert ATTRIBUTE_NAMES.URL_FULL not in attributes
-    assert ATTRIBUTE_NAMES.URL_FRAGMENT not in attributes
-    assert ATTRIBUTE_NAMES.URL_QUERY not in attributes
+    assert ATTRIBUTE.URL_FULL not in attributes
+    assert ATTRIBUTE.URL_FRAGMENT not in attributes
+    assert ATTRIBUTE.URL_QUERY not in attributes
 
 
 BUCKET_URL = "https://bucket.s3.eu-north-1.amazonaws.com/"
@@ -301,17 +299,16 @@ def test_url_query_data_collection(
     (span,) = [
         item.payload
         for item in items
-        if item.payload.get("attributes", {}).get(ATTRIBUTE_NAMES.SENTRY_OP)
-        == OP.OBJECT_LIST
+        if item.payload.get("attributes", {}).get(ATTRIBUTE.SENTRY_OP) == OP.OBJECT_LIST
     ]
     attributes = span.get("attributes", {})
 
     if expected_query == "":
-        assert ATTRIBUTE_NAMES.URL_QUERY not in attributes
-        assert attributes[ATTRIBUTE_NAMES.URL_FULL] == BUCKET_URL
+        assert ATTRIBUTE.URL_QUERY not in attributes
+        assert attributes[ATTRIBUTE.URL_FULL] == BUCKET_URL
     else:
-        assert attributes[ATTRIBUTE_NAMES.URL_QUERY] == expected_query
-        assert attributes[ATTRIBUTE_NAMES.URL_FULL] == BUCKET_URL + "?" + expected_query
+        assert attributes[ATTRIBUTE.URL_QUERY] == expected_query
+        assert attributes[ATTRIBUTE.URL_FULL] == BUCKET_URL + "?" + expected_query
 
 
 @pytest.mark.parametrize(
@@ -383,7 +380,7 @@ def _assert_one_failed_span(spans):
     assert len(spans) == 1
     assert spans[0]["status"] == "error"
     attributes = spans[0].get("attributes", {})
-    assert attributes[ATTRIBUTE_NAMES.ERROR_TYPE]
+    assert attributes[ATTRIBUTE.ERROR_TYPE]
     assert spans[0].get("end_timestamp") is not None
 
 
@@ -496,20 +493,20 @@ def test_client_call_has_common_attributes(
 
     assert span["name"] == span_name
     assert span.get("end_timestamp") is not None
-    assert attributes[ATTRIBUTE_NAMES.SENTRY_OP] == expected_op
-    assert attributes[ATTRIBUTE_NAMES.SENTRY_ORIGIN] == ORIGIN
-    assert attributes[ATTRIBUTE_NAMES.SENTRY_KIND] == "client"
-    assert attributes[ATTRIBUTE_NAMES.CLOUD_PROVIDER] == CLOUD_PROVIDER
-    assert attributes[ATTRIBUTE_NAMES.RPC_SYSTEM_NAME] == AWS_RPC_SYSTEM_NAME
-    assert attributes[ATTRIBUTE_NAMES.RPC_SERVICE] == rpc_service
-    assert attributes[ATTRIBUTE_NAMES.RPC_METHOD] == rpc_method
-    assert attributes[ATTRIBUTE_NAMES.CLOUD_REGION] == "eu-north-1"
-    assert attributes[ATTRIBUTE_NAMES.SERVER_ADDRESS] == server_address
-    assert attributes[ATTRIBUTE_NAMES.SERVER_PORT] == server_port
-    assert attributes[ATTRIBUTE_NAMES.HTTP_RESPONSE_STATUS_CODE] == 200
-    assert attributes[ATTRIBUTE_NAMES.AWS_REQUEST_ID] == "request-id"
-    assert ATTRIBUTE_NAMES.HTTP_REQUEST_RESEND_COUNT not in attributes
-    assert ATTRIBUTE_NAMES.ERROR_TYPE not in attributes
+    assert attributes[ATTRIBUTE.SENTRY_OP] == expected_op
+    assert attributes[ATTRIBUTE.SENTRY_ORIGIN] == ORIGIN
+    assert attributes[ATTRIBUTE.SENTRY_KIND] == "client"
+    assert attributes[ATTRIBUTE.CLOUD_PROVIDER] == CLOUD_PROVIDER
+    assert attributes[ATTRIBUTE.RPC_SYSTEM_NAME] == AWS_RPC_SYSTEM_NAME
+    assert attributes[ATTRIBUTE.RPC_SERVICE] == rpc_service
+    assert attributes[ATTRIBUTE.RPC_METHOD] == rpc_method
+    assert attributes[ATTRIBUTE.CLOUD_REGION] == "eu-north-1"
+    assert attributes[ATTRIBUTE.SERVER_ADDRESS] == server_address
+    assert attributes[ATTRIBUTE.SERVER_PORT] == server_port
+    assert attributes[ATTRIBUTE.HTTP_RESPONSE_STATUS_CODE] == 200
+    assert attributes[ATTRIBUTE.AWS_REQUEST_ID] == "request-id"
+    assert ATTRIBUTE.HTTP_REQUEST_RESEND_COUNT not in attributes
+    assert ATTRIBUTE.ERROR_TYPE not in attributes
 
 
 def test_client_call_attributes_are_available_at_span_creation(
@@ -523,12 +520,12 @@ def test_client_call_attributes_are_available_at_span_creation(
         ignore_spans=[
             {
                 "attributes": {
-                    ATTRIBUTE_NAMES.CLOUD_PROVIDER: CLOUD_PROVIDER,
-                    ATTRIBUTE_NAMES.RPC_METHOD: "HeadObject",
-                    ATTRIBUTE_NAMES.RPC_SERVICE: "S3",
-                    ATTRIBUTE_NAMES.RPC_SYSTEM_NAME: AWS_RPC_SYSTEM_NAME,
-                    ATTRIBUTE_NAMES.SERVER_ADDRESS: "s3.eu-north-1.amazonaws.com",
-                    ATTRIBUTE_NAMES.SERVER_PORT: 443,
+                    ATTRIBUTE.CLOUD_PROVIDER: CLOUD_PROVIDER,
+                    ATTRIBUTE.RPC_METHOD: "HeadObject",
+                    ATTRIBUTE.RPC_SERVICE: "S3",
+                    ATTRIBUTE.RPC_SYSTEM_NAME: AWS_RPC_SYSTEM_NAME,
+                    ATTRIBUTE.SERVER_ADDRESS: "s3.eu-north-1.amazonaws.com",
+                    ATTRIBUTE.SERVER_PORT: 443,
                 }
             }
         ],
@@ -541,15 +538,14 @@ def test_client_call_attributes_are_available_at_span_creation(
             response = client.head_object(Bucket="bucket", Key="foo")
             assert response["ResponseMetadata"]["HTTPStatusCode"] == 200
             assert sentry_sdk.get_current_span() is parent
-            assert ATTRIBUTE_NAMES.RPC_METHOD not in parent.get_attributes()
-            assert ATTRIBUTE_NAMES.HTTP_REQUEST_METHOD not in parent.get_attributes()
+            assert ATTRIBUTE.RPC_METHOD not in parent.get_attributes()
+            assert ATTRIBUTE.HTTP_REQUEST_METHOD not in parent.get_attributes()
 
     sentry_sdk.flush()
     client_spans = [
         item.payload
         for item in items
-        if item.payload.get("attributes", {}).get(ATTRIBUTE_NAMES.SENTRY_ORIGIN)
-        == ORIGIN
+        if item.payload.get("attributes", {}).get(ATTRIBUTE.SENTRY_ORIGIN) == ORIGIN
     ]
     assert client_spans == []
 
@@ -571,10 +567,10 @@ def test_client_call_has_response_header_attributes(
     spans = spans_by_op[OP.OBJECT_HEAD]
     assert len(spans) == 1
     attributes = spans[0].get("attributes", {})
-    assert attributes[ATTRIBUTE_NAMES.HTTP_RESPONSE_STATUS_CODE] == 200
-    assert attributes[ATTRIBUTE_NAMES.AWS_REQUEST_ID] == "request-id"
-    assert attributes[ATTRIBUTE_NAMES.AWS_EXTENDED_REQUEST_ID] == "extended-request-id"
-    assert ATTRIBUTE_NAMES.HTTP_REQUEST_RESEND_COUNT not in attributes
+    assert attributes[ATTRIBUTE.HTTP_RESPONSE_STATUS_CODE] == 200
+    assert attributes[ATTRIBUTE.AWS_REQUEST_ID] == "request-id"
+    assert attributes[ATTRIBUTE.AWS_EXTENDED_REQUEST_ID] == "extended-request-id"
+    assert ATTRIBUTE.HTTP_REQUEST_RESEND_COUNT not in attributes
 
 
 def test_retry_attempts_share_one_client_span(
@@ -594,7 +590,7 @@ def test_retry_attempts_share_one_client_span(
     assert len(set(request_span_ids)) == 1
     assert len(client_spans) == 1
     attributes = client_spans[0].get("attributes", {})
-    assert attributes[ATTRIBUTE_NAMES.HTTP_REQUEST_RESEND_COUNT] == attempt_count - 1
+    assert attributes[ATTRIBUTE.HTTP_REQUEST_RESEND_COUNT] == attempt_count - 1
 
 
 def test_retries_exhausted_has_one_failed_client_span(
@@ -616,8 +612,8 @@ def test_retries_exhausted_has_one_failed_client_span(
     assert len(set(request_span_ids)) == 1
     _assert_one_failed_span(client_spans)
     attributes = client_spans[0].get("attributes", {})
-    assert attributes[ATTRIBUTE_NAMES.HTTP_RESPONSE_STATUS_CODE] == 500
-    assert attributes[ATTRIBUTE_NAMES.HTTP_REQUEST_RESEND_COUNT] == 1
+    assert attributes[ATTRIBUTE.HTTP_RESPONSE_STATUS_CODE] == 500
+    assert attributes[ATTRIBUTE.HTTP_REQUEST_RESEND_COUNT] == 1
 
 
 @pytest.mark.parametrize(
@@ -662,7 +658,7 @@ def test_client_call_exception_is_unchanged_and_finishes_span(
         else "ValueError"
     )
     attributes = client_spans[0].get("attributes", {})
-    assert attributes[ATTRIBUTE_NAMES.ERROR_TYPE] == expected_error_type
+    assert attributes[ATTRIBUTE.ERROR_TYPE] == expected_error_type
 
 
 @pytest.mark.tests_internal_exceptions
@@ -776,11 +772,11 @@ def test_streaming_response_attributes_belong_to_client_span(
     assert len(stream_spans) == 1
     client_attributes = client_spans[0].get("attributes", {})
     stream_attributes = stream_spans[0].get("attributes", {})
-    assert client_attributes[ATTRIBUTE_NAMES.AWS_REQUEST_ID] == "request-id"
-    assert client_attributes[ATTRIBUTE_NAMES.HTTP_RESPONSE_STATUS_CODE] == 200
-    assert ATTRIBUTE_NAMES.HTTP_REQUEST_RESEND_COUNT not in client_attributes
-    assert ATTRIBUTE_NAMES.AWS_REQUEST_ID not in stream_attributes
-    assert ATTRIBUTE_NAMES.HTTP_RESPONSE_STATUS_CODE not in stream_attributes
+    assert client_attributes[ATTRIBUTE.AWS_REQUEST_ID] == "request-id"
+    assert client_attributes[ATTRIBUTE.HTTP_RESPONSE_STATUS_CODE] == 200
+    assert ATTRIBUTE.HTTP_REQUEST_RESEND_COUNT not in client_attributes
+    assert ATTRIBUTE.AWS_REQUEST_ID not in stream_attributes
+    assert ATTRIBUTE.HTTP_RESPONSE_STATUS_CODE not in stream_attributes
 
 
 def test_streaming_body_read_failure_finishes_stream_span(
@@ -825,4 +821,4 @@ def test_streaming_body_read_failure_finishes_stream_span(
     _assert_one_failed_span(client_spans)
     _assert_one_failed_span(stream_spans)
     attributes = stream_spans[0].get("attributes", {})
-    assert attributes[ATTRIBUTE_NAMES.ERROR_TYPE] == "OSError"
+    assert attributes[ATTRIBUTE.ERROR_TYPE] == "OSError"

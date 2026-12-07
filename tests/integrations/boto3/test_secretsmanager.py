@@ -1,7 +1,7 @@
 import pytest
 from botocore.exceptions import ClientError
 from botocore.stub import Stubber
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 from sentry_sdk.consts import OP
 from tests.integrations.boto3.helpers import capture_spans_by_op
@@ -72,8 +72,8 @@ def test_secret_attributes(
     operation = secretsmanager_client.meta.method_to_api_mapping[method]
     assert span["name"] == "SecretsManager." + operation
     attributes = span["attributes"]
-    assert attributes[ATTRIBUTE_NAMES.AWS_SECRETSMANAGER_SECRET_ARN] == expected_arn
-    assert attributes[ATTRIBUTE_NAMES.AWS_SECRETSMANAGER_SECRET_NAME] == expected_name
+    assert attributes[ATTRIBUTE.AWS_SECRETSMANAGER_SECRET_ARN] == expected_arn
+    assert attributes[ATTRIBUTE.AWS_SECRETSMANAGER_SECRET_NAME] == expected_name
     # secret value is never recorded.
     assert "hunter2" not in str(span)
 
@@ -98,9 +98,9 @@ def test_client_error(secretsmanager_client, capture_items):
     (span,) = spans[OP.RPC]
     attributes = span["attributes"]
     assert span["status"] == "error"
-    assert attributes[ATTRIBUTE_NAMES.ERROR_TYPE] == "ResourceNotFoundException"
-    assert attributes[ATTRIBUTE_NAMES.CLOUD_ACCOUNT_ID] == "123456789012"
-    assert attributes[ATTRIBUTE_NAMES.CLOUD_RESOURCE_ID] == SECRET_ARN
+    assert attributes[ATTRIBUTE.ERROR_TYPE] == "ResourceNotFoundException"
+    assert attributes[ATTRIBUTE.CLOUD_ACCOUNT_ID] == "123456789012"
+    assert attributes[ATTRIBUTE.CLOUD_RESOURCE_ID] == SECRET_ARN
     # both from the request's `SecretId`.
-    assert attributes[ATTRIBUTE_NAMES.AWS_SECRETSMANAGER_SECRET_ARN] == SECRET_ARN
-    assert attributes[ATTRIBUTE_NAMES.AWS_SECRETSMANAGER_SECRET_NAME] == "db-password"
+    assert attributes[ATTRIBUTE.AWS_SECRETSMANAGER_SECRET_ARN] == SECRET_ARN
+    assert attributes[ATTRIBUTE.AWS_SECRETSMANAGER_SECRET_NAME] == "db-password"

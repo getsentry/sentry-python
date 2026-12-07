@@ -1,6 +1,6 @@
 from typing import TYPE_CHECKING
 
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.traces import NoOpSpan
@@ -47,9 +47,9 @@ def _get_aws_arn_attributes(
         if arn_parts[2] not in services:
             continue
 
-        attributes: "Attributes" = {ATTRIBUTE_NAMES.CLOUD_RESOURCE_ID: value}
+        attributes: "Attributes" = {ATTRIBUTE.CLOUD_RESOURCE_ID: value}
         if arn_parts[4]:
-            attributes[ATTRIBUTE_NAMES.CLOUD_ACCOUNT_ID] = arn_parts[4]
+            attributes[ATTRIBUTE.CLOUD_ACCOUNT_ID] = arn_parts[4]
         return attributes
 
     return {}

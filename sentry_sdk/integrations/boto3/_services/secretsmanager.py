@@ -1,7 +1,7 @@
 import re
 from typing import TYPE_CHECKING
 
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 from sentry_sdk.integrations.boto3._services.base import _ServiceExtension
 from sentry_sdk.integrations.boto3._utils import (
@@ -34,9 +34,7 @@ class _SecretsManagerExtension(_ServiceExtension):
         # only `CreateSecret` takes a `Name`; every other operations acts on
         # a secret by name or full/partial arn.
         if "Name" in ctx.params:
-            attributes[ATTRIBUTE_NAMES.AWS_SECRETSMANAGER_SECRET_NAME] = ctx.params[
-                "Name"
-            ]
+            attributes[ATTRIBUTE.AWS_SECRETSMANAGER_SECRET_NAME] = ctx.params["Name"]
 
         if "SecretId" in ctx.params:
             secret_id = ctx.params["SecretId"]
@@ -48,16 +46,12 @@ class _SecretsManagerExtension(_ServiceExtension):
                 )
                 attributes.update(arn_attributes)
                 if arn_attributes:
-                    attributes[ATTRIBUTE_NAMES.AWS_SECRETSMANAGER_SECRET_ARN] = (
-                        secret_id
-                    )
-                    attributes[ATTRIBUTE_NAMES.AWS_SECRETSMANAGER_SECRET_NAME] = (
+                    attributes[ATTRIBUTE.AWS_SECRETSMANAGER_SECRET_ARN] = secret_id
+                    attributes[ATTRIBUTE.AWS_SECRETSMANAGER_SECRET_NAME] = (
                         _get_name_from_arn(secret_id)
                     )
                 else:
-                    attributes[ATTRIBUTE_NAMES.AWS_SECRETSMANAGER_SECRET_NAME] = (
-                        secret_id
-                    )
+                    attributes[ATTRIBUTE.AWS_SECRETSMANAGER_SECRET_NAME] = secret_id
 
         return attributes
 
@@ -70,8 +64,8 @@ class _SecretsManagerExtension(_ServiceExtension):
             _extract_attributes(
                 response,
                 (
-                    ("ARN", ATTRIBUTE_NAMES.AWS_SECRETSMANAGER_SECRET_ARN),
-                    ("Name", ATTRIBUTE_NAMES.AWS_SECRETSMANAGER_SECRET_NAME),
+                    ("ARN", ATTRIBUTE.AWS_SECRETSMANAGER_SECRET_ARN),
+                    ("Name", ATTRIBUTE.AWS_SECRETSMANAGER_SECRET_NAME),
                 ),
             )
         )

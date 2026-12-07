@@ -1,7 +1,7 @@
 import pytest
 from botocore.exceptions import ClientError, ParamValidationError
 from botocore.stub import Stubber
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 from sentry_sdk.consts import OP
 from sentry_sdk.integrations.boto3 import Boto3Integration
@@ -60,12 +60,12 @@ def test_request_attributes(
 
     (span,) = spans[OP.RPC]
     attributes = span["attributes"]
-    assert attributes[ATTRIBUTE_NAMES.MESSAGING_DESTINATION_NAME] == "alerts"
-    assert attributes.get(ATTRIBUTE_NAMES.AWS_SNS_TOPIC_ARN) == topic_arn
-    assert attributes.get(ATTRIBUTE_NAMES.CLOUD_RESOURCE_ID) == topic_arn
+    assert attributes[ATTRIBUTE.MESSAGING_DESTINATION_NAME] == "alerts"
+    assert attributes.get(ATTRIBUTE.AWS_SNS_TOPIC_ARN) == topic_arn
+    assert attributes.get(ATTRIBUTE.CLOUD_RESOURCE_ID) == topic_arn
     if topic_arn is not None:
-        assert attributes[ATTRIBUTE_NAMES.CLOUD_ACCOUNT_ID] == "123456789012"
-    assert ATTRIBUTE_NAMES.MESSAGING_SYSTEM not in attributes
+        assert attributes[ATTRIBUTE.CLOUD_ACCOUNT_ID] == "123456789012"
+    assert ATTRIBUTE.MESSAGING_SYSTEM not in attributes
 
 
 @pytest.mark.parametrize(
@@ -217,15 +217,13 @@ def test_publish(
     assert span["name"] == f"send {destination}"
     assert span["status"] == ("ok" if error_type is None else "error")
     attributes = span["attributes"]
-    assert attributes[ATTRIBUTE_NAMES.SENTRY_KIND] == "producer"
-    assert attributes[ATTRIBUTE_NAMES.MESSAGING_OPERATION_TYPE] == "send"
-    assert attributes[ATTRIBUTE_NAMES.MESSAGING_OPERATION_NAME] == "publish"
-    assert attributes.get(ATTRIBUTE_NAMES.AWS_SNS_TOPIC_ARN) == topic_arn
-    assert (
-        attributes.get(ATTRIBUTE_NAMES.MESSAGING_BATCH_MESSAGE_COUNT) == message_count
-    )
-    assert attributes.get(ATTRIBUTE_NAMES.MESSAGING_MESSAGE_ID) == message_id
-    assert attributes.get(ATTRIBUTE_NAMES.ERROR_TYPE) == error_type
+    assert attributes[ATTRIBUTE.SENTRY_KIND] == "producer"
+    assert attributes[ATTRIBUTE.MESSAGING_OPERATION_TYPE] == "send"
+    assert attributes[ATTRIBUTE.MESSAGING_OPERATION_NAME] == "publish"
+    assert attributes.get(ATTRIBUTE.AWS_SNS_TOPIC_ARN) == topic_arn
+    assert attributes.get(ATTRIBUTE.MESSAGING_BATCH_MESSAGE_COUNT) == message_count
+    assert attributes.get(ATTRIBUTE.MESSAGING_MESSAGE_ID) == message_id
+    assert attributes.get(ATTRIBUTE.ERROR_TYPE) == error_type
 
 
 def test_publish_without_destination(client_factory, capture_items):
@@ -244,7 +242,7 @@ def test_publish_without_destination(client_factory, capture_items):
 
     (span,) = spans[OP.QUEUE_PUBLISH]
     assert span["name"] == "send sns.eu-north-1.amazonaws.com:443"
-    assert ATTRIBUTE_NAMES.MESSAGING_DESTINATION_NAME not in span["attributes"]
+    assert ATTRIBUTE.MESSAGING_DESTINATION_NAME not in span["attributes"]
 
 
 @pytest.mark.tests_internal_exceptions
@@ -280,11 +278,10 @@ def test_publish_with_invalid_params(client_factory, capture_items, method, para
     (span,) = spans[OP.QUEUE_PUBLISH]
     assert span["status"] == "error"
     attributes = span["attributes"]
-    assert attributes[ATTRIBUTE_NAMES.MESSAGING_SYSTEM] == "aws.sns"
-    assert ATTRIBUTE_NAMES.MESSAGING_BATCH_MESSAGE_COUNT not in attributes
+    assert attributes[ATTRIBUTE.MESSAGING_SYSTEM] == "aws.sns"
+    assert ATTRIBUTE.MESSAGING_BATCH_MESSAGE_COUNT not in attributes
     assert (
-        attributes[ATTRIBUTE_NAMES.ERROR_TYPE]
-        == "botocore.exceptions.ParamValidationError"
+        attributes[ATTRIBUTE.ERROR_TYPE] == "botocore.exceptions.ParamValidationError"
     )
 
 
@@ -358,7 +355,7 @@ def test_resource_id_data_collection(
 
     ((span,),) = spans.values()
     attributes = span["attributes"]
-    assert attributes[ATTRIBUTE_NAMES.CLOUD_RESOURCE_ID] == (
+    assert attributes[ATTRIBUTE.CLOUD_RESOURCE_ID] == (
         arn if expect_user_info else filtered_arn
     )
-    assert attributes[ATTRIBUTE_NAMES.CLOUD_ACCOUNT_ID] == "123456789012"
+    assert attributes[ATTRIBUTE.CLOUD_ACCOUNT_ID] == "123456789012"

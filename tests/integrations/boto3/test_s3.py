@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 import pytest
 from botocore.stub import Stubber
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 from sentry_sdk.integrations.boto3.consts import AWS_RPC_SYSTEM_NAME, ORIGIN
 from tests.integrations.boto3.helpers import (
@@ -31,15 +31,15 @@ def _stubbed_span(client, capture_items, method, params, response):
     assert span["name"] == "S3.%s" % operation
     assert span.get("end_timestamp") is not None
     attributes = span.get("attributes", {})
-    assert attributes[ATTRIBUTE_NAMES.SENTRY_ORIGIN] == ORIGIN
-    assert attributes[ATTRIBUTE_NAMES.SENTRY_KIND] == "client"
-    assert attributes[ATTRIBUTE_NAMES.CLOUD_PROVIDER] == "aws"
-    assert attributes[ATTRIBUTE_NAMES.RPC_SYSTEM_NAME] == AWS_RPC_SYSTEM_NAME
-    assert attributes[ATTRIBUTE_NAMES.RPC_SERVICE] == "S3"
-    assert attributes[ATTRIBUTE_NAMES.RPC_METHOD] == operation
-    assert attributes[ATTRIBUTE_NAMES.CLOUD_REGION] == "eu-north-1"
-    assert attributes[ATTRIBUTE_NAMES.SERVER_ADDRESS] == "s3.eu-north-1.amazonaws.com"
-    assert attributes[ATTRIBUTE_NAMES.SERVER_PORT] == 443
+    assert attributes[ATTRIBUTE.SENTRY_ORIGIN] == ORIGIN
+    assert attributes[ATTRIBUTE.SENTRY_KIND] == "client"
+    assert attributes[ATTRIBUTE.CLOUD_PROVIDER] == "aws"
+    assert attributes[ATTRIBUTE.RPC_SYSTEM_NAME] == AWS_RPC_SYSTEM_NAME
+    assert attributes[ATTRIBUTE.RPC_SERVICE] == "S3"
+    assert attributes[ATTRIBUTE.RPC_METHOD] == operation
+    assert attributes[ATTRIBUTE.CLOUD_REGION] == "eu-north-1"
+    assert attributes[ATTRIBUTE.SERVER_ADDRESS] == "s3.eu-north-1.amazonaws.com"
+    assert attributes[ATTRIBUTE.SERVER_PORT] == 443
     return span
 
 
@@ -57,16 +57,16 @@ def test_request_attributes(s3_client, capture_items):
     span = _stubbed_span(s3_client, capture_items, "upload_part", params, {})
 
     attributes = span.get("attributes", {})
-    assert attributes[ATTRIBUTE_NAMES.CLOUD_ACCOUNT_ID] == "123456789012"
-    assert attributes[ATTRIBUTE_NAMES.CLOUD_RESOURCE_ID] == bucket_arn
-    assert attributes[ATTRIBUTE_NAMES.AWS_S3_BUCKET] == bucket_arn
-    assert attributes[ATTRIBUTE_NAMES.AWS_S3_KEY] == "file.txt"
-    assert attributes[ATTRIBUTE_NAMES.AWS_S3_UPLOAD_ID] == "upload-id"
-    assert attributes[ATTRIBUTE_NAMES.AWS_S3_PART_NUMBER] == 1
-    assert ATTRIBUTE_NAMES.AWS_S3_COPY_SOURCE not in attributes
-    assert ATTRIBUTE_NAMES.AWS_S3_DELETE not in attributes
-    assert ATTRIBUTE_NAMES.FILE_SIZE not in attributes
-    assert ATTRIBUTE_NAMES.HTTP_RESPONSE_BODY_SIZE not in attributes
+    assert attributes[ATTRIBUTE.CLOUD_ACCOUNT_ID] == "123456789012"
+    assert attributes[ATTRIBUTE.CLOUD_RESOURCE_ID] == bucket_arn
+    assert attributes[ATTRIBUTE.AWS_S3_BUCKET] == bucket_arn
+    assert attributes[ATTRIBUTE.AWS_S3_KEY] == "file.txt"
+    assert attributes[ATTRIBUTE.AWS_S3_UPLOAD_ID] == "upload-id"
+    assert attributes[ATTRIBUTE.AWS_S3_PART_NUMBER] == 1
+    assert ATTRIBUTE.AWS_S3_COPY_SOURCE not in attributes
+    assert ATTRIBUTE.AWS_S3_DELETE not in attributes
+    assert ATTRIBUTE.FILE_SIZE not in attributes
+    assert ATTRIBUTE.HTTP_RESPONSE_BODY_SIZE not in attributes
     assert params == original
     assert "private-content" not in json.dumps(span)
 
@@ -98,16 +98,16 @@ def test_copy_source(s3_client, capture_items, method, copy_source, expected):
     source = deepcopy(copy_source)
     params = {"Bucket": "bucket", "Key": "file.txt", "CopySource": source}
     expected_attributes = {
-        ATTRIBUTE_NAMES.AWS_S3_BUCKET: "bucket",
-        ATTRIBUTE_NAMES.AWS_S3_KEY: "file.txt",
-        ATTRIBUTE_NAMES.AWS_S3_COPY_SOURCE: expected,
+        ATTRIBUTE.AWS_S3_BUCKET: "bucket",
+        ATTRIBUTE.AWS_S3_KEY: "file.txt",
+        ATTRIBUTE.AWS_S3_COPY_SOURCE: expected,
     }
     if method == "upload_part_copy":
         params.update(UploadId="upload-id", PartNumber=1)
         expected_attributes.update(
             {
-                ATTRIBUTE_NAMES.AWS_S3_UPLOAD_ID: "upload-id",
-                ATTRIBUTE_NAMES.AWS_S3_PART_NUMBER: 1,
+                ATTRIBUTE.AWS_S3_UPLOAD_ID: "upload-id",
+                ATTRIBUTE.AWS_S3_PART_NUMBER: 1,
             }
         )
 
@@ -117,11 +117,11 @@ def test_copy_source(s3_client, capture_items, method, copy_source, expected):
     for key, value in expected_attributes.items():
         assert attributes[key] == value
     for key in (
-        ATTRIBUTE_NAMES.AWS_S3_UPLOAD_ID,
-        ATTRIBUTE_NAMES.AWS_S3_PART_NUMBER,
-        ATTRIBUTE_NAMES.AWS_S3_DELETE,
-        ATTRIBUTE_NAMES.FILE_SIZE,
-        ATTRIBUTE_NAMES.HTTP_RESPONSE_BODY_SIZE,
+        ATTRIBUTE.AWS_S3_UPLOAD_ID,
+        ATTRIBUTE.AWS_S3_PART_NUMBER,
+        ATTRIBUTE.AWS_S3_DELETE,
+        ATTRIBUTE.FILE_SIZE,
+        ATTRIBUTE.HTTP_RESPONSE_BODY_SIZE,
     ):
         if key not in expected_attributes:
             assert key not in attributes
@@ -175,14 +175,14 @@ def test_delete_serialization(
     span = _stubbed_span(s3_client, capture_items, "delete_objects", params, {})
 
     attributes = span.get("attributes", {})
-    assert attributes[ATTRIBUTE_NAMES.AWS_S3_BUCKET] == "bucket"
-    assert attributes[ATTRIBUTE_NAMES.AWS_S3_DELETE] == expected_serialized_delete
-    assert ATTRIBUTE_NAMES.AWS_S3_KEY not in attributes
-    assert ATTRIBUTE_NAMES.AWS_S3_UPLOAD_ID not in attributes
-    assert ATTRIBUTE_NAMES.AWS_S3_COPY_SOURCE not in attributes
-    assert ATTRIBUTE_NAMES.AWS_S3_PART_NUMBER not in attributes
-    assert ATTRIBUTE_NAMES.FILE_SIZE not in attributes
-    assert ATTRIBUTE_NAMES.HTTP_RESPONSE_BODY_SIZE not in attributes
+    assert attributes[ATTRIBUTE.AWS_S3_BUCKET] == "bucket"
+    assert attributes[ATTRIBUTE.AWS_S3_DELETE] == expected_serialized_delete
+    assert ATTRIBUTE.AWS_S3_KEY not in attributes
+    assert ATTRIBUTE.AWS_S3_UPLOAD_ID not in attributes
+    assert ATTRIBUTE.AWS_S3_COPY_SOURCE not in attributes
+    assert ATTRIBUTE.AWS_S3_PART_NUMBER not in attributes
+    assert ATTRIBUTE.FILE_SIZE not in attributes
+    assert ATTRIBUTE.HTTP_RESPONSE_BODY_SIZE not in attributes
     assert params == original
     assert params["Delete"] is caller_delete
     assert caller_delete["Objects"] is caller_objects
@@ -195,14 +195,14 @@ def test_delete_serialization(
             "head_object",
             {},
             {"ContentLength": 1024},
-            {ATTRIBUTE_NAMES.FILE_SIZE: 1024},
+            {ATTRIBUTE.FILE_SIZE: 1024},
             id="head-whole-object",
         ),
         pytest.param(
             "head_object",
             {},
             {"ContentLength": 0},
-            {ATTRIBUTE_NAMES.FILE_SIZE: 0},
+            {ATTRIBUTE.FILE_SIZE: 0},
             id="head-empty-object",
         ),
         pytest.param(
@@ -219,21 +219,21 @@ def test_delete_serialization(
             "get_object",
             {"Range": "bytes=0-3"},
             {"ContentLength": 4},
-            {ATTRIBUTE_NAMES.HTTP_RESPONSE_BODY_SIZE: 4},
+            {ATTRIBUTE.HTTP_RESPONSE_BODY_SIZE: 4},
             id="get-range",
         ),
         pytest.param(
             "get_object_attributes",
             {"ObjectAttributes": ["ObjectSize"]},
             {"ObjectSize": 1024},
-            {ATTRIBUTE_NAMES.FILE_SIZE: 1024},
+            {ATTRIBUTE.FILE_SIZE: 1024},
             id="object-attributes-size",
         ),
         pytest.param(
             "put_object",
             {"Body": b"data", "WriteOffsetBytes": 1020},
             {"Size": 1024},
-            {ATTRIBUTE_NAMES.FILE_SIZE: 1024},
+            {ATTRIBUTE.FILE_SIZE: 1024},
             id="put-append-size",
         ),
         pytest.param("put_object", {"Body": b"data"}, {}, {}, id="put-missing-size"),
@@ -242,8 +242,8 @@ def test_delete_serialization(
             {"UploadId": "upload-id", "MpuObjectSize": 1024},
             {},
             {
-                ATTRIBUTE_NAMES.FILE_SIZE: 1024,
-                ATTRIBUTE_NAMES.AWS_S3_UPLOAD_ID: "upload-id",
+                ATTRIBUTE.FILE_SIZE: 1024,
+                ATTRIBUTE.AWS_S3_UPLOAD_ID: "upload-id",
             },
             id="multipart-request-size",
         ),
@@ -268,19 +268,19 @@ def test_size_attributes(
 
     attributes = span.get("attributes", {})
     expected_attributes = {
-        ATTRIBUTE_NAMES.AWS_S3_BUCKET: "bucket",
-        ATTRIBUTE_NAMES.AWS_S3_KEY: "file.txt",
+        ATTRIBUTE.AWS_S3_BUCKET: "bucket",
+        ATTRIBUTE.AWS_S3_KEY: "file.txt",
         **expected,
     }
     for key, value in expected_attributes.items():
         assert attributes[key] == value
     for key in (
-        ATTRIBUTE_NAMES.AWS_S3_UPLOAD_ID,
-        ATTRIBUTE_NAMES.AWS_S3_COPY_SOURCE,
-        ATTRIBUTE_NAMES.AWS_S3_PART_NUMBER,
-        ATTRIBUTE_NAMES.AWS_S3_DELETE,
-        ATTRIBUTE_NAMES.FILE_SIZE,
-        ATTRIBUTE_NAMES.HTTP_RESPONSE_BODY_SIZE,
+        ATTRIBUTE.AWS_S3_UPLOAD_ID,
+        ATTRIBUTE.AWS_S3_COPY_SOURCE,
+        ATTRIBUTE.AWS_S3_PART_NUMBER,
+        ATTRIBUTE.AWS_S3_DELETE,
+        ATTRIBUTE.FILE_SIZE,
+        ATTRIBUTE.HTTP_RESPONSE_BODY_SIZE,
     ):
         if key not in expected_attributes:
             assert key not in attributes
