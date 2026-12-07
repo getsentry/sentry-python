@@ -133,11 +133,11 @@ markers = [
 ]
 filterwarnings = [
     "error::UserWarning",
-    "ignore:Unknown config option. asyncio_:pytest.PytestConfigWarning",
-    "ignore:Unknown pytest.mark.(asyncio|httpx_mock) :pytest.PytestUnknownMarkWarning",
-    "ignore:_pytest.python.CallSpec2 has been renamed to CallSpec:pytest.PytestRemovedIn10Warning",
-    "ignore:cannot collect test class 'TestTransport':pytest.PytestCollectionWarning",
-    "ignore:Exception in thread:pytest.PytestUnhandledThreadExceptionWarning",
+    "ignore:Unknown config option. asyncio_:UserWarning",
+    "ignore:Unknown pytest.mark.(asyncio|httpx_mock) :UserWarning",
+    "ignore:_pytest.python.CallSpec2 has been renamed to CallSpec:UserWarning",
+    "ignore:cannot collect test class 'TestTransport':UserWarning",
+    "ignore:Exception in thread:UserWarning",
     "ignore:Using .httpx. with .starlette.testclient. is deprecated:UserWarning",
     "ignore:pkg_resources is deprecated as an API:UserWarning",
     "ignore:Unclosed <httpx.AsyncClient:UserWarning",
