@@ -1,7 +1,7 @@
 import sys
 from functools import wraps
 
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.integrations import DidNotEnable
@@ -58,9 +58,7 @@ class _SentryRunHooks(RunHooks[TContext]):
         if not client.options["data_collection"]["gen_ai"]["inputs"]:
             return
 
-        span.set_attribute(
-            ATTRIBUTE_NAMES.GEN_AI_TOOL_CALL_ARGUMENTS, context.tool_arguments
-        )
+        span.set_attribute(ATTRIBUTE.GEN_AI_TOOL_CALL_ARGUMENTS, context.tool_arguments)
 
     async def on_tool_end(
         self,

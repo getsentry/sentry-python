@@ -1,6 +1,6 @@
 from typing import TYPE_CHECKING
 
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.ai.utils import (
@@ -27,9 +27,9 @@ def invoke_agent_span(
     span = sentry_sdk.start_span(
         name=f"invoke_agent {agent.name}",
         attributes={
-            ATTRIBUTE_NAMES.SENTRY_OP: OP.GEN_AI_INVOKE_AGENT,
-            ATTRIBUTE_NAMES.SENTRY_ORIGIN: SPAN_ORIGIN,
-            ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME: "invoke_agent",
+            ATTRIBUTE.SENTRY_OP: OP.GEN_AI_INVOKE_AGENT,
+            ATTRIBUTE.SENTRY_ORIGIN: SPAN_ORIGIN,
+            ATTRIBUTE.GEN_AI_OPERATION_NAME: "invoke_agent",
         },
     )
 
@@ -66,12 +66,12 @@ def invoke_agent_span(
             normalized_messages = normalize_message_roles(messages)
             set_data_normalized(
                 span,
-                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
+                ATTRIBUTE.GEN_AI_REQUEST_MESSAGES,
                 normalized_messages,
                 unpack=False,
             )
 
-    span.set_attribute(ATTRIBUTE_NAMES.GEN_AI_AGENT_NAME, agent.name)
+    span.set_attribute(ATTRIBUTE.GEN_AI_AGENT_NAME, agent.name)
 
     return span
 
@@ -83,11 +83,9 @@ def update_invoke_agent_span(
 ) -> None:
     client = sentry_sdk.get_client()
     if client.options["data_collection"]["gen_ai"]["outputs"]:
-        set_data_normalized(
-            span, ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT, output, unpack=False
-        )
+        set_data_normalized(span, ATTRIBUTE.GEN_AI_RESPONSE_TEXT, output, unpack=False)
 
     # Add conversation ID from agent
     conv_id = getattr(agent, "_sentry_conversation_id", None)
     if conv_id:
-        span.set_attribute(ATTRIBUTE_NAMES.GEN_AI_CONVERSATION_ID, conv_id)
+        span.set_attribute(ATTRIBUTE.GEN_AI_CONVERSATION_ID, conv_id)

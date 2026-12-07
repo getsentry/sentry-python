@@ -1,7 +1,7 @@
 import json
 from typing import TYPE_CHECKING
 
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.ai._openai_responses_api import (
@@ -38,17 +38,17 @@ def _capture_exception(exc: "Any") -> None:
 
 
 def _set_usage_data(span: "Span", usage: "Usage") -> None:
-    span.set_attribute(ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS, usage.input_tokens)
+    span.set_attribute(ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS, usage.input_tokens)
     span.set_attribute(
-        ATTRIBUTE_NAMES.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS,
+        ATTRIBUTE.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS,
         usage.input_tokens_details.cached_tokens,
     )
-    span.set_attribute(ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS, usage.output_tokens)
+    span.set_attribute(ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS, usage.output_tokens)
     span.set_attribute(
-        ATTRIBUTE_NAMES.GEN_AI_USAGE_REASONING_OUTPUT_TOKENS,
+        ATTRIBUTE.GEN_AI_USAGE_REASONING_OUTPUT_TOKENS,
         usage.output_tokens_details.reasoning_tokens,
     )
-    span.set_attribute(ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS, usage.total_tokens)
+    span.set_attribute(ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS, usage.total_tokens)
 
 
 def _set_input_data(
@@ -79,7 +79,7 @@ def _set_input_data(
 
     if len(instructions_text_parts) > 0:
         span.set_attribute(
-            ATTRIBUTE_NAMES.GEN_AI_SYSTEM_INSTRUCTIONS,
+            ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS,
             json.dumps(instructions_text_parts),
         )
 
@@ -121,7 +121,7 @@ def _set_input_data(
     normalized_messages = normalize_message_roles(request_messages)
     set_data_normalized(
         span,
-        ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
+        ATTRIBUTE.GEN_AI_REQUEST_MESSAGES,
         normalized_messages,
         unpack=False,
     )
@@ -151,11 +151,11 @@ def _set_output_data(span: "Span", result: "Any") -> None:
 
     if len(output_messages["tool"]) > 0:
         span.set_attribute(
-            ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS,
+            ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS,
             safe_serialize(output_messages["tool"]),
         )
 
     if len(output_messages["response"]) > 0:
         set_data_normalized(
-            span, ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT, output_messages["response"]
+            span, ATTRIBUTE.GEN_AI_RESPONSE_TEXT, output_messages["response"]
         )

@@ -4,7 +4,7 @@ from unittest import mock
 from unittest.mock import Mock, patch
 
 import pytest
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 try:
     # Langchain >= 0.2
@@ -342,27 +342,22 @@ def test_langchain_text_completion(
     llm_spans = [
         span
         for span in spans
-        if span["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == "gen_ai.text_completion"
+        if span["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.text_completion"
     ]
     assert len(llm_spans) > 0
 
     llm_span = llm_spans[0]
     assert llm_span["name"] == "text_completion gpt-3.5-turbo"
-    assert llm_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_PROVIDER_NAME] == "openai"
+    assert llm_span["attributes"][ATTRIBUTE.GEN_AI_PROVIDER_NAME] == "openai"
+    assert llm_span["attributes"][ATTRIBUTE.GEN_AI_FUNCTION_ID] == "my-snazzy-pipeline"
+    assert llm_span["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MODEL] == "gpt-3.5-turbo"
     assert (
-        llm_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_FUNCTION_ID]
-        == "my-snazzy-pipeline"
-    )
-    assert (
-        llm_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL] == "gpt-3.5-turbo"
-    )
-    assert (
-        llm_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT]
+        llm_span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_TEXT]
         == "The capital of France is Paris."
     )
-    assert llm_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS] == 25
-    assert llm_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 10
-    assert llm_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] == 15
+    assert llm_span["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 25
+    assert llm_span["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 10
+    assert llm_span["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 15
 
 
 def test_langchain_chat_with_run_name(
@@ -424,11 +419,11 @@ def test_langchain_chat_with_run_name(
     sentry_sdk.flush()
     spans = [item.payload for item in items]
     chat_spans = list(
-        x for x in spans if x["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "gen_ai.chat"
+        x for x in spans if x["attributes"][ATTRIBUTE.SENTRY_OP] == "gen_ai.chat"
     )
     assert len(chat_spans) == 1
     assert (
-        chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_FUNCTION_ID]
+        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_FUNCTION_ID]
         == "my-snazzy-pipeline"
     )
 
@@ -479,19 +474,16 @@ def test_langchain_multi_choice_response(
     sentry_sdk.flush()
     spans = [item.payload for item in items]
     chat_spans = list(
-        x for x in spans if x["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "gen_ai.chat"
+        x for x in spans if x["attributes"][ATTRIBUTE.SENTRY_OP] == "gen_ai.chat"
     )
     assert len(chat_spans) == 1
 
-    assert chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 10
-    assert chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] == 25
-    assert chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS] == 30
+    assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 10
+    assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 25
+    assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 30
 
     assert (
-        chat_spans[0]["attributes"][
-            ATTRIBUTE_NAMES.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS
-        ]
-        == 4
+        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS] == 4
     )
 
 
@@ -522,11 +514,11 @@ def test_langchain_tool_call_with_run_name(
     tool_spans = list(
         x
         for x in spans
-        if x["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "gen_ai.execute_tool"
+        if x["attributes"][ATTRIBUTE.SENTRY_OP] == "gen_ai.execute_tool"
     )
     assert len(tool_spans) == 1
     assert (
-        tool_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_FUNCTION_ID]
+        tool_spans[0]["attributes"][ATTRIBUTE.GEN_AI_FUNCTION_ID]
         == "my-snazzy-pipeline"
     )
 
@@ -640,62 +632,42 @@ def test_langchain_create_agent(
     sentry_sdk.flush()
     spans = [item.payload for item in items]
     chat_spans = list(
-        x
-        for x in spans
-        if x["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == "gen_ai.chat"
+        x for x in spans if x["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.chat"
     )
     assert len(chat_spans) == 1
+    assert chat_spans[0]["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.langchain"
+
+    assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_PROVIDER_NAME] == "openai-chat"
     assert (
-        chat_spans[0]["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN]
-        == "auto.ai.langchain"
+        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_AGENT_NAME] == "word_length_agent"
     )
 
-    assert (
-        chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_PROVIDER_NAME]
-        == "openai-chat"
-    )
-    assert (
-        chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_AGENT_NAME]
-        == "word_length_agent"
-    )
-
-    assert chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 10
-    assert chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] == 20
-    assert chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS] == 30
+    assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 10
+    assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 20
+    assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 30
 
     assert (
-        chat_spans[0]["attributes"][
-            ATTRIBUTE_NAMES.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS
-        ]
-        == 4
+        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS] == 4
     )
     assert (
-        chat_spans[0]["attributes"][
-            ATTRIBUTE_NAMES.GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS
-        ]
+        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS]
         == 6
     )
 
     assert (
-        chat_spans[0]["attributes"][
-            ATTRIBUTE_NAMES.GEN_AI_USAGE_REASONING_OUTPUT_TOKENS
-        ]
-        == 5
+        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_REASONING_OUTPUT_TOKENS] == 5
     )
 
     if LANGCHAIN_OPENAI_VERSION >= (0, 3, 13):
-        assert (
-            chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL]
-            == "gpt-4"
-        )
+        assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_MODEL] == "gpt-4"
 
     assert (
-        chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT]
+        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_TEXT]
         == "Hello, how can I help you?"
     )
 
     assert json.loads(
-        chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
+        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]
     ) == [
         {
             "role": "user",
@@ -708,7 +680,7 @@ def test_langchain_create_agent(
     ]
 
     assert expected_system_instructions == json.loads(
-        chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_SYSTEM_INSTRUCTIONS]
+        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS]
     )
 
 
@@ -788,64 +760,40 @@ def test_langchain_create_agent_no_sensitive_data(
     sentry_sdk.flush()
     spans = [item.payload for item in items]
     chat_spans = list(
-        x
-        for x in spans
-        if x["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == "gen_ai.chat"
+        x for x in spans if x["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.chat"
     )
     assert len(chat_spans) == 1
+    assert chat_spans[0]["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.langchain"
+
+    assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_PROVIDER_NAME] == "openai-chat"
     assert (
-        chat_spans[0]["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN]
-        == "auto.ai.langchain"
+        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_AGENT_NAME] == "word_length_agent"
     )
 
-    assert (
-        chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_PROVIDER_NAME]
-        == "openai-chat"
-    )
-    assert (
-        chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_AGENT_NAME]
-        == "word_length_agent"
-    )
-
-    assert chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 10
-    assert chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] == 20
-    assert chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS] == 30
+    assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 10
+    assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 20
+    assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 30
 
     assert (
-        chat_spans[0]["attributes"][
-            ATTRIBUTE_NAMES.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS
-        ]
-        == 4
+        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS] == 4
     )
     assert (
-        chat_spans[0]["attributes"][
-            ATTRIBUTE_NAMES.GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS
-        ]
+        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS]
         == 6
     )
 
     assert (
-        chat_spans[0]["attributes"][
-            ATTRIBUTE_NAMES.GEN_AI_USAGE_REASONING_OUTPUT_TOKENS
-        ]
-        == 5
+        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_REASONING_OUTPUT_TOKENS] == 5
     )
 
     if LANGCHAIN_OPENAI_VERSION >= (0, 3, 13):
-        assert (
-            chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL]
-            == "gpt-4"
-        )
+        assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_MODEL] == "gpt-4"
 
-    assert ATTRIBUTE_NAMES.GEN_AI_SYSTEM_INSTRUCTIONS not in chat_spans[0].get(
+    assert ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS not in chat_spans[0].get(
         "attributes", {}
     )
-    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in chat_spans[0].get(
-        "attributes", {}
-    )
-    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in chat_spans[0].get(
-        "attributes", {}
-    )
+    assert ATTRIBUTE.GEN_AI_REQUEST_MESSAGES not in chat_spans[0].get("attributes", {})
+    assert ATTRIBUTE.GEN_AI_RESPONSE_TEXT not in chat_spans[0].get("attributes", {})
 
 
 @pytest.mark.skipif(
@@ -949,126 +897,85 @@ def test_tool_execution_span(
     sentry_sdk.flush()
     spans = [item.payload for item in items]
     chat_spans = list(
-        x
-        for x in spans
-        if x["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == "gen_ai.chat"
+        x for x in spans if x["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.chat"
     )
     assert len(chat_spans) == 2
 
     tool_exec_spans = list(
         x
         for x in spans
-        if x["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == "gen_ai.execute_tool"
+        if x["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.execute_tool"
     )
     assert len(tool_exec_spans) == 1
     tool_exec_span = tool_exec_spans[0]
 
-    assert (
-        chat_spans[0]["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN]
-        == "auto.ai.langchain"
-    )
-    assert (
-        chat_spans[1]["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN]
-        == "auto.ai.langchain"
-    )
-    assert (
-        tool_exec_span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN]
-        == "auto.ai.langchain"
-    )
+    assert chat_spans[0]["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.langchain"
+    assert chat_spans[1]["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.langchain"
+    assert tool_exec_span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.langchain"
 
     assert (
-        chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_AGENT_NAME]
-        == "word_length_agent"
+        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_AGENT_NAME] == "word_length_agent"
     )
     assert (
-        chat_spans[1]["attributes"][ATTRIBUTE_NAMES.GEN_AI_AGENT_NAME]
-        == "word_length_agent"
+        chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_AGENT_NAME] == "word_length_agent"
     )
     assert (
-        tool_exec_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_AGENT_NAME]
-        == "word_length_agent"
+        tool_exec_span["attributes"][ATTRIBUTE.GEN_AI_AGENT_NAME] == "word_length_agent"
     )
 
-    assert chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 142
-    assert chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] == 50
-    assert chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS] == 192
+    assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 142
+    assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 50
+    assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 192
     assert (
-        chat_spans[0]["attributes"][
-            ATTRIBUTE_NAMES.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS
-        ]
+        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS]
         == 69
     )
     assert (
-        chat_spans[0]["attributes"][
-            ATTRIBUTE_NAMES.GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS
-        ]
+        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS]
         == 31
     )
     assert (
-        chat_spans[0]["attributes"][
-            ATTRIBUTE_NAMES.GEN_AI_USAGE_REASONING_OUTPUT_TOKENS
-        ]
+        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_REASONING_OUTPUT_TOKENS]
         == 10
     )
-    assert (
-        chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_PROVIDER_NAME]
-        == "openai-chat"
-    )
+    assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_PROVIDER_NAME] == "openai-chat"
 
-    assert chat_spans[1]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 89
-    assert chat_spans[1]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] == 28
-    assert chat_spans[1]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS] == 117
+    assert chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 89
+    assert chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 28
+    assert chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 117
     assert (
-        chat_spans[1]["attributes"][
-            ATTRIBUTE_NAMES.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS
-        ]
+        chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS]
         == 69
     )
     assert (
-        chat_spans[1]["attributes"][
-            ATTRIBUTE_NAMES.GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS
-        ]
+        chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS]
         == 10
     )
     assert (
-        chat_spans[1]["attributes"][
-            ATTRIBUTE_NAMES.GEN_AI_USAGE_REASONING_OUTPUT_TOKENS
-        ]
+        chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_USAGE_REASONING_OUTPUT_TOKENS]
         == 11
     )
-    assert (
-        chat_spans[1]["attributes"][ATTRIBUTE_NAMES.GEN_AI_PROVIDER_NAME]
-        == "openai-chat"
-    )
+    assert chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_PROVIDER_NAME] == "openai-chat"
 
     if LANGCHAIN_OPENAI_VERSION >= (0, 3, 13):
         assert (
-            chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL]
-            == "gpt-4-0613"
+            chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_MODEL] == "gpt-4-0613"
         )
         assert (
-            chat_spans[1]["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL]
-            == "gpt-4-0613"
+            chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_MODEL] == "gpt-4-0613"
         )
 
-    assert (
-        "word"
-        in tool_exec_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_TOOL_CALL_ARGUMENTS]
-    )
+    assert "word" in tool_exec_span["attributes"][ATTRIBUTE.GEN_AI_TOOL_CALL_ARGUMENTS]
 
-    assert "5" in chat_spans[1]["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT]
+    assert "5" in chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_TEXT]
 
-    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS in chat_spans[0].get(
-        "attributes", {}
-    )
-    tool_calls_data = chat_spans[0]["attributes"][
-        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS
-    ]
+    assert ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS in chat_spans[0].get("attributes", {})
+    tool_calls_data = chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS]
     assert isinstance(tool_calls_data, str)
     assert "get_word_length" in tool_calls_data
 
     for chat_span in chat_spans:
-        tools_data = chat_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_TOOL_DEFINITIONS]
+        tools_data = chat_span["attributes"][ATTRIBUTE.GEN_AI_TOOL_DEFINITIONS]
         assert "get_word_length" in tools_data
 
 
@@ -1173,131 +1080,87 @@ def test_tool_execution_span_no_sensitive_data(
     sentry_sdk.flush()
     spans = [item.payload for item in items]
     chat_spans = list(
-        x
-        for x in spans
-        if x["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == "gen_ai.chat"
+        x for x in spans if x["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.chat"
     )
     assert len(chat_spans) == 2
 
     tool_exec_spans = list(
         x
         for x in spans
-        if x["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == "gen_ai.execute_tool"
+        if x["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.execute_tool"
     )
     assert len(tool_exec_spans) == 1
     tool_exec_span = tool_exec_spans[0]
 
-    assert (
-        chat_spans[0]["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN]
-        == "auto.ai.langchain"
-    )
-    assert (
-        chat_spans[1]["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN]
-        == "auto.ai.langchain"
-    )
-    assert (
-        tool_exec_span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN]
-        == "auto.ai.langchain"
-    )
+    assert chat_spans[0]["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.langchain"
+    assert chat_spans[1]["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.langchain"
+    assert tool_exec_span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.langchain"
 
     assert (
-        chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_AGENT_NAME]
-        == "word_length_agent"
+        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_AGENT_NAME] == "word_length_agent"
     )
     assert (
-        chat_spans[1]["attributes"][ATTRIBUTE_NAMES.GEN_AI_AGENT_NAME]
-        == "word_length_agent"
+        chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_AGENT_NAME] == "word_length_agent"
     )
     assert (
-        tool_exec_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_AGENT_NAME]
-        == "word_length_agent"
+        tool_exec_span["attributes"][ATTRIBUTE.GEN_AI_AGENT_NAME] == "word_length_agent"
     )
 
-    assert chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 142
-    assert chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] == 50
-    assert chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS] == 192
+    assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 142
+    assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 50
+    assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 192
     assert (
-        chat_spans[0]["attributes"][
-            ATTRIBUTE_NAMES.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS
-        ]
+        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS]
         == 69
     )
     assert (
-        chat_spans[0]["attributes"][
-            ATTRIBUTE_NAMES.GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS
-        ]
+        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS]
         == 31
     )
     assert (
-        chat_spans[0]["attributes"][
-            ATTRIBUTE_NAMES.GEN_AI_USAGE_REASONING_OUTPUT_TOKENS
-        ]
+        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_REASONING_OUTPUT_TOKENS]
         == 10
     )
-    assert (
-        chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_PROVIDER_NAME]
-        == "openai-chat"
-    )
+    assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_PROVIDER_NAME] == "openai-chat"
 
-    assert chat_spans[1]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 89
-    assert chat_spans[1]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS] == 28
-    assert chat_spans[1]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS] == 117
+    assert chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 89
+    assert chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 28
+    assert chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 117
     assert (
-        chat_spans[1]["attributes"][
-            ATTRIBUTE_NAMES.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS
-        ]
+        chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS]
         == 69
     )
     assert (
-        chat_spans[1]["attributes"][
-            ATTRIBUTE_NAMES.GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS
-        ]
+        chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS]
         == 10
     )
     assert (
-        chat_spans[1]["attributes"][
-            ATTRIBUTE_NAMES.GEN_AI_USAGE_REASONING_OUTPUT_TOKENS
-        ]
+        chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_USAGE_REASONING_OUTPUT_TOKENS]
         == 11
     )
-    assert (
-        chat_spans[1]["attributes"][ATTRIBUTE_NAMES.GEN_AI_PROVIDER_NAME]
-        == "openai-chat"
-    )
+    assert chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_PROVIDER_NAME] == "openai-chat"
 
     if LANGCHAIN_OPENAI_VERSION >= (0, 3, 13):
         assert (
-            chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL]
-            == "gpt-4-0613"
+            chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_MODEL] == "gpt-4-0613"
         )
         assert (
-            chat_spans[1]["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL]
-            == "gpt-4-0613"
+            chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_MODEL] == "gpt-4-0613"
         )
 
-    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in chat_spans[0].get(
+    assert ATTRIBUTE.GEN_AI_REQUEST_MESSAGES not in chat_spans[0].get("attributes", {})
+    assert ATTRIBUTE.GEN_AI_RESPONSE_TEXT not in chat_spans[0].get("attributes", {})
+    assert ATTRIBUTE.GEN_AI_REQUEST_MESSAGES not in chat_spans[1].get("attributes", {})
+    assert ATTRIBUTE.GEN_AI_RESPONSE_TEXT not in chat_spans[1].get("attributes", {})
+    assert ATTRIBUTE.GEN_AI_TOOL_CALL_ARGUMENTS not in tool_exec_span.get(
         "attributes", {}
     )
-    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in chat_spans[0].get(
-        "attributes", {}
-    )
-    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in chat_spans[1].get(
-        "attributes", {}
-    )
-    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in chat_spans[1].get(
-        "attributes", {}
-    )
-    assert ATTRIBUTE_NAMES.GEN_AI_TOOL_CALL_ARGUMENTS not in tool_exec_span.get(
-        "attributes", {}
-    )
-    assert ATTRIBUTE_NAMES.GEN_AI_TOOL_CALL_RESULT not in tool_exec_span.get(
-        "attributes", {}
-    )
+    assert ATTRIBUTE.GEN_AI_TOOL_CALL_RESULT not in tool_exec_span.get("attributes", {})
 
-    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS not in chat_spans[0].get(
+    assert ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS not in chat_spans[0].get(
         "attributes", {}
     )
-    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS not in chat_spans[1].get(
+    assert ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS not in chat_spans[1].get(
         "attributes", {}
     )
 
@@ -1424,37 +1287,25 @@ def test_langchain_openai_tools_agent(
     invoke_agent_span = next(
         x
         for x in spans
-        if x["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == "gen_ai.invoke_agent"
+        if x["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.invoke_agent"
     )
     chat_spans = list(
-        x
-        for x in spans
-        if x["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == "gen_ai.chat"
+        x for x in spans if x["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.chat"
     )
     tool_exec_span = next(
         x
         for x in spans
-        if x["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == "gen_ai.execute_tool"
+        if x["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.execute_tool"
     )
 
     assert len(chat_spans) == 2
 
     assert (
-        invoke_agent_span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN]
-        == "auto.ai.langchain"
+        invoke_agent_span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.langchain"
     )
-    assert (
-        chat_spans[0]["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN]
-        == "auto.ai.langchain"
-    )
-    assert (
-        chat_spans[1]["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN]
-        == "auto.ai.langchain"
-    )
-    assert (
-        tool_exec_span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN]
-        == "auto.ai.langchain"
-    )
+    assert chat_spans[0]["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.langchain"
+    assert chat_spans[1]["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.langchain"
+    assert tool_exec_span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.langchain"
 
     # We can't guarantee anything about the "shape" of the langchain execution graph
     assert (
@@ -1462,7 +1313,7 @@ def test_langchain_openai_tools_agent(
             list(
                 x
                 for x in spans
-                if x["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == "gen_ai.chat"
+                if x["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.chat"
             )
         )
         > 0
@@ -1470,54 +1321,32 @@ def test_langchain_openai_tools_agent(
 
     # Token usage is only available in newer versions of langchain (v0.2+)
     # where usage_metadata is supported on AIMessageChunk
-    if ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS in chat_spans[0]["attributes"]:
-        assert (
-            chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS]
-            == 142
-        )
-        assert (
-            chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS]
-            == 50
-        )
-        assert (
-            chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS]
-            == 192
-        )
+    if ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS in chat_spans[0]["attributes"]:
+        assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 142
+        assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 50
+        assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 192
 
-    if ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS in chat_spans[1]["attributes"]:
-        assert (
-            chat_spans[1]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 89
-        )
-        assert (
-            chat_spans[1]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS]
-            == 28
-        )
-        assert (
-            chat_spans[1]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS]
-            == 117
-        )
+    if ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS in chat_spans[1]["attributes"]:
+        assert chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 89
+        assert chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 28
+        assert chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 117
 
     if LANGCHAIN_OPENAI_VERSION >= (0, 3, 13):
         assert (
-            chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL]
+            chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_MODEL]
             == "gpt-3.5-turbo"
         )
         assert (
-            chat_spans[1]["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL]
+            chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_MODEL]
             == "gpt-3.5-turbo"
         )
 
-    assert "5" in chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT]
-    assert (
-        "word"
-        in tool_exec_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_TOOL_CALL_ARGUMENTS]
-    )
-    assert 5 == int(
-        tool_exec_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_TOOL_CALL_RESULT]
-    )
+    assert "5" in chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_TEXT]
+    assert "word" in tool_exec_span["attributes"][ATTRIBUTE.GEN_AI_TOOL_CALL_ARGUMENTS]
+    assert 5 == int(tool_exec_span["attributes"][ATTRIBUTE.GEN_AI_TOOL_CALL_RESULT])
 
     assert json.loads(
-        chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
+        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]
     ) == [
         {
             "role": "user",
@@ -1526,17 +1355,13 @@ def test_langchain_openai_tools_agent(
     ]
 
     assert expected_system_instructions == json.loads(
-        chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_SYSTEM_INSTRUCTIONS]
+        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS]
     )
 
-    assert "5" in chat_spans[1]["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT]
+    assert "5" in chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_TEXT]
 
-    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS in chat_spans[0].get(
-        "attributes", {}
-    )
-    tool_calls_data = chat_spans[0]["attributes"][
-        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS
-    ]
+    assert ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS in chat_spans[0].get("attributes", {})
+    tool_calls_data = chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS]
 
     assert isinstance(tool_calls_data, (list, str))  # Could be serialized
     if isinstance(tool_calls_data, str):
@@ -1547,15 +1372,15 @@ def test_langchain_openai_tools_agent(
         assert "get_word_length" in tool_call_str
 
     # Verify finish_reasons is always an array of strings
-    assert chat_spans[0]["attributes"][
-        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_FINISH_REASONS
-    ] == ["function_call"]
-    assert chat_spans[1]["attributes"][
-        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_FINISH_REASONS
-    ] == ["stop"]
+    assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_FINISH_REASONS] == [
+        "function_call"
+    ]
+    assert chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_FINISH_REASONS] == [
+        "stop"
+    ]
 
     for chat_span in chat_spans:
-        tools_data = chat_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_TOOL_DEFINITIONS]
+        tools_data = chat_span["attributes"][ATTRIBUTE.GEN_AI_TOOL_DEFINITIONS]
         assert tools_data is not None
         assert "get_word_length" in tools_data
 
@@ -1633,40 +1458,28 @@ def test_langchain_openai_tools_agent_no_sensitive_data(
     invoke_agent_span = next(
         x
         for x in spans
-        if x["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == "gen_ai.invoke_agent"
+        if x["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.invoke_agent"
     )
     chat_spans = list(
-        x
-        for x in spans
-        if x["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == "gen_ai.chat"
+        x for x in spans if x["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.chat"
     )
     tool_exec_span = next(
         x
         for x in spans
-        if x["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == "gen_ai.execute_tool"
+        if x["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.execute_tool"
     )
 
     assert len(chat_spans) == 2
 
     assert (
-        invoke_agent_span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN]
-        == "auto.ai.langchain"
+        invoke_agent_span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.langchain"
     )
-    assert (
-        chat_spans[0]["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN]
-        == "auto.ai.langchain"
-    )
-    assert (
-        chat_spans[1]["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN]
-        == "auto.ai.langchain"
-    )
-    assert (
-        tool_exec_span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN]
-        == "auto.ai.langchain"
-    )
+    assert chat_spans[0]["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.langchain"
+    assert chat_spans[1]["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.langchain"
+    assert tool_exec_span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.langchain"
 
     assert (
-        invoke_agent_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_FUNCTION_ID]
+        invoke_agent_span["attributes"][ATTRIBUTE.GEN_AI_FUNCTION_ID]
         == "my-snazzy-pipeline"
     )
 
@@ -1676,7 +1489,7 @@ def test_langchain_openai_tools_agent_no_sensitive_data(
             list(
                 x
                 for x in spans
-                if x["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == "gen_ai.chat"
+                if x["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.chat"
             )
         )
         > 0
@@ -1684,82 +1497,55 @@ def test_langchain_openai_tools_agent_no_sensitive_data(
 
     # Token usage is only available in newer versions of langchain (v0.2+)
     # where usage_metadata is supported on AIMessageChunk
-    if ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS in chat_spans[0]["attributes"]:
-        assert (
-            chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS]
-            == 142
-        )
-        assert (
-            chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS]
-            == 50
-        )
-        assert (
-            chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS]
-            == 192
-        )
+    if ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS in chat_spans[0]["attributes"]:
+        assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 142
+        assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 50
+        assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 192
 
-    if ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS in chat_spans[1]["attributes"]:
-        assert (
-            chat_spans[1]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 89
-        )
-        assert (
-            chat_spans[1]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS]
-            == 28
-        )
-        assert (
-            chat_spans[1]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS]
-            == 117
-        )
+    if ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS in chat_spans[1]["attributes"]:
+        assert chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 89
+        assert chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 28
+        assert chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 117
 
     if LANGCHAIN_OPENAI_VERSION >= (0, 3, 13):
         assert (
-            chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL]
+            chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_MODEL]
             == "gpt-3.5-turbo"
         )
         assert (
-            chat_spans[1]["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL]
+            chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_MODEL]
             == "gpt-3.5-turbo"
         )
 
-    assert ATTRIBUTE_NAMES.GEN_AI_SYSTEM_INSTRUCTIONS not in chat_spans[0].get(
+    assert ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS not in chat_spans[0].get(
         "attributes", {}
     )
-    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in chat_spans[0].get(
+    assert ATTRIBUTE.GEN_AI_REQUEST_MESSAGES not in chat_spans[0].get("attributes", {})
+    assert ATTRIBUTE.GEN_AI_RESPONSE_TEXT not in chat_spans[0].get("attributes", {})
+    assert ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS not in chat_spans[1].get(
         "attributes", {}
     )
-    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in chat_spans[0].get(
+    assert ATTRIBUTE.GEN_AI_REQUEST_MESSAGES not in chat_spans[1].get("attributes", {})
+    assert ATTRIBUTE.GEN_AI_RESPONSE_TEXT not in chat_spans[1].get("attributes", {})
+    assert ATTRIBUTE.GEN_AI_TOOL_CALL_ARGUMENTS not in tool_exec_span.get(
         "attributes", {}
     )
-    assert ATTRIBUTE_NAMES.GEN_AI_SYSTEM_INSTRUCTIONS not in chat_spans[1].get(
-        "attributes", {}
-    )
-    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in chat_spans[1].get(
-        "attributes", {}
-    )
-    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in chat_spans[1].get(
-        "attributes", {}
-    )
-    assert ATTRIBUTE_NAMES.GEN_AI_TOOL_CALL_ARGUMENTS not in tool_exec_span.get(
-        "attributes", {}
-    )
-    assert ATTRIBUTE_NAMES.GEN_AI_TOOL_CALL_RESULT not in tool_exec_span.get(
-        "attributes", {}
-    )
+    assert ATTRIBUTE.GEN_AI_TOOL_CALL_RESULT not in tool_exec_span.get("attributes", {})
 
-    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS not in chat_spans[0].get(
+    assert ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS not in chat_spans[0].get(
         "attributes", {}
     )
-    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS not in chat_spans[1].get(
+    assert ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS not in chat_spans[1].get(
         "attributes", {}
     )
 
     # Verify finish_reasons is always an array of strings
-    assert chat_spans[0]["attributes"][
-        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_FINISH_REASONS
-    ] == ["function_call"]
-    assert chat_spans[1]["attributes"][
-        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_FINISH_REASONS
-    ] == ["stop"]
+    assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_FINISH_REASONS] == [
+        "function_call"
+    ]
+    assert chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_FINISH_REASONS] == [
+        "stop"
+    ]
 
 
 def test_langchain_openai_tools_agent_with_config(
@@ -1836,10 +1622,10 @@ def test_langchain_openai_tools_agent_with_config(
     invoke_agent_span = next(
         x
         for x in spans
-        if x["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == "gen_ai.invoke_agent"
+        if x["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.invoke_agent"
     )
     assert (
-        invoke_agent_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_FUNCTION_ID]
+        invoke_agent_span["attributes"][ATTRIBUTE.GEN_AI_FUNCTION_ID]
         == "my-snazzy-pipeline"
     )
 
@@ -1917,40 +1703,28 @@ def test_langchain_openai_tools_agent_stream_no_sensitive_data(
     invoke_agent_span = next(
         x
         for x in spans
-        if x["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == "gen_ai.invoke_agent"
+        if x["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.invoke_agent"
     )
     chat_spans = list(
-        x
-        for x in spans
-        if x["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == "gen_ai.chat"
+        x for x in spans if x["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.chat"
     )
     tool_exec_span = next(
         x
         for x in spans
-        if x["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == "gen_ai.execute_tool"
+        if x["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.execute_tool"
     )
 
     assert len(chat_spans) == 2
 
     assert (
-        invoke_agent_span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN]
-        == "auto.ai.langchain"
+        invoke_agent_span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.langchain"
     )
-    assert (
-        chat_spans[0]["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN]
-        == "auto.ai.langchain"
-    )
-    assert (
-        chat_spans[1]["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN]
-        == "auto.ai.langchain"
-    )
-    assert (
-        tool_exec_span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN]
-        == "auto.ai.langchain"
-    )
+    assert chat_spans[0]["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.langchain"
+    assert chat_spans[1]["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.langchain"
+    assert tool_exec_span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.langchain"
 
     assert (
-        invoke_agent_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_FUNCTION_ID]
+        invoke_agent_span["attributes"][ATTRIBUTE.GEN_AI_FUNCTION_ID]
         == "my-snazzy-pipeline"
     )
 
@@ -1962,7 +1736,7 @@ def test_langchain_openai_tools_agent_stream_no_sensitive_data(
             list(
                 x
                 for x in spans
-                if x["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == "gen_ai.chat"
+                if x["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.chat"
             )
         )
         > 0
@@ -1970,82 +1744,55 @@ def test_langchain_openai_tools_agent_stream_no_sensitive_data(
 
     # Token usage is only available in newer versions of langchain (v0.2+)
     # where usage_metadata is supported on AIMessageChunk
-    if ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS in chat_spans[0]["attributes"]:
-        assert (
-            chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS]
-            == 142
-        )
-        assert (
-            chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS]
-            == 50
-        )
-        assert (
-            chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS]
-            == 192
-        )
+    if ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS in chat_spans[0]["attributes"]:
+        assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 142
+        assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 50
+        assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 192
 
-    if ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS in chat_spans[1]["attributes"]:
-        assert (
-            chat_spans[1]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 89
-        )
-        assert (
-            chat_spans[1]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS]
-            == 28
-        )
-        assert (
-            chat_spans[1]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS]
-            == 117
-        )
+    if ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS in chat_spans[1]["attributes"]:
+        assert chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 89
+        assert chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 28
+        assert chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 117
 
     if LANGCHAIN_OPENAI_VERSION >= (0, 3, 13):
         assert (
-            chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL]
+            chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_MODEL]
             == "gpt-3.5-turbo"
         )
         assert (
-            chat_spans[1]["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL]
+            chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_MODEL]
             == "gpt-3.5-turbo"
         )
 
-    assert ATTRIBUTE_NAMES.GEN_AI_SYSTEM_INSTRUCTIONS not in chat_spans[0].get(
+    assert ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS not in chat_spans[0].get(
         "attributes", {}
     )
-    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in chat_spans[0].get(
+    assert ATTRIBUTE.GEN_AI_REQUEST_MESSAGES not in chat_spans[0].get("attributes", {})
+    assert ATTRIBUTE.GEN_AI_RESPONSE_TEXT not in chat_spans[0].get("attributes", {})
+    assert ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS not in chat_spans[1].get(
         "attributes", {}
     )
-    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in chat_spans[0].get(
+    assert ATTRIBUTE.GEN_AI_REQUEST_MESSAGES not in chat_spans[1].get("attributes", {})
+    assert ATTRIBUTE.GEN_AI_RESPONSE_TEXT not in chat_spans[1].get("attributes", {})
+    assert ATTRIBUTE.GEN_AI_TOOL_CALL_ARGUMENTS not in tool_exec_span.get(
         "attributes", {}
     )
-    assert ATTRIBUTE_NAMES.GEN_AI_SYSTEM_INSTRUCTIONS not in chat_spans[1].get(
-        "attributes", {}
-    )
-    assert ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES not in chat_spans[1].get(
-        "attributes", {}
-    )
-    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT not in chat_spans[1].get(
-        "attributes", {}
-    )
-    assert ATTRIBUTE_NAMES.GEN_AI_TOOL_CALL_ARGUMENTS not in tool_exec_span.get(
-        "attributes", {}
-    )
-    assert ATTRIBUTE_NAMES.GEN_AI_TOOL_CALL_RESULT not in tool_exec_span.get(
-        "attributes", {}
-    )
+    assert ATTRIBUTE.GEN_AI_TOOL_CALL_RESULT not in tool_exec_span.get("attributes", {})
 
-    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS not in chat_spans[0].get(
+    assert ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS not in chat_spans[0].get(
         "attributes", {}
     )
-    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS not in chat_spans[1].get(
+    assert ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS not in chat_spans[1].get(
         "attributes", {}
     )
 
     # Verify finish_reasons is always an array of strings
-    assert chat_spans[0]["attributes"][
-        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_FINISH_REASONS
-    ] == ["function_call"]
-    assert chat_spans[1]["attributes"][
-        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_FINISH_REASONS
-    ] == ["stop"]
+    assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_FINISH_REASONS] == [
+        "function_call"
+    ]
+    assert chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_FINISH_REASONS] == [
+        "stop"
+    ]
 
 
 @pytest.mark.parametrize(
@@ -2172,40 +1919,28 @@ def test_langchain_openai_tools_agent_stream(
     invoke_agent_span = next(
         x
         for x in spans
-        if x["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == "gen_ai.invoke_agent"
+        if x["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.invoke_agent"
     )
     chat_spans = list(
-        x
-        for x in spans
-        if x["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == "gen_ai.chat"
+        x for x in spans if x["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.chat"
     )
     tool_exec_span = next(
         x
         for x in spans
-        if x["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == "gen_ai.execute_tool"
+        if x["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.execute_tool"
     )
 
     assert len(chat_spans) == 2
 
     assert (
-        invoke_agent_span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN]
-        == "auto.ai.langchain"
+        invoke_agent_span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.langchain"
     )
-    assert (
-        chat_spans[0]["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN]
-        == "auto.ai.langchain"
-    )
-    assert (
-        chat_spans[1]["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN]
-        == "auto.ai.langchain"
-    )
-    assert (
-        tool_exec_span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN]
-        == "auto.ai.langchain"
-    )
+    assert chat_spans[0]["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.langchain"
+    assert chat_spans[1]["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.langchain"
+    assert tool_exec_span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.langchain"
 
     assert (
-        invoke_agent_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_FUNCTION_ID]
+        invoke_agent_span["attributes"][ATTRIBUTE.GEN_AI_FUNCTION_ID]
         == "my-snazzy-pipeline"
     )
 
@@ -2215,7 +1950,7 @@ def test_langchain_openai_tools_agent_stream(
             list(
                 x
                 for x in spans
-                if x["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == "gen_ai.chat"
+                if x["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.chat"
             )
         )
         > 0
@@ -2223,54 +1958,32 @@ def test_langchain_openai_tools_agent_stream(
 
     # Token usage is only available in newer versions of langchain (v0.2+)
     # where usage_metadata is supported on AIMessageChunk
-    if ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS in chat_spans[0]["attributes"]:
-        assert (
-            chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS]
-            == 142
-        )
-        assert (
-            chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS]
-            == 50
-        )
-        assert (
-            chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS]
-            == 192
-        )
+    if ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS in chat_spans[0]["attributes"]:
+        assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 142
+        assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 50
+        assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 192
 
-    if ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS in chat_spans[1]["attributes"]:
-        assert (
-            chat_spans[1]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS] == 89
-        )
-        assert (
-            chat_spans[1]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS]
-            == 28
-        )
-        assert (
-            chat_spans[1]["attributes"][ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS]
-            == 117
-        )
+    if ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS in chat_spans[1]["attributes"]:
+        assert chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 89
+        assert chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 28
+        assert chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 117
 
     if LANGCHAIN_OPENAI_VERSION >= (0, 3, 13):
         assert (
-            chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL]
+            chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_MODEL]
             == "gpt-3.5-turbo"
         )
         assert (
-            chat_spans[1]["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL]
+            chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_MODEL]
             == "gpt-3.5-turbo"
         )
 
-    assert "5" in chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT]
-    assert (
-        "word"
-        in tool_exec_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_TOOL_CALL_ARGUMENTS]
-    )
-    assert 5 == int(
-        tool_exec_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_TOOL_CALL_RESULT]
-    )
+    assert "5" in chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_TEXT]
+    assert "word" in tool_exec_span["attributes"][ATTRIBUTE.GEN_AI_TOOL_CALL_ARGUMENTS]
+    assert 5 == int(tool_exec_span["attributes"][ATTRIBUTE.GEN_AI_TOOL_CALL_RESULT])
 
     assert json.loads(
-        chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
+        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]
     ) == [
         {
             "role": "user",
@@ -2279,17 +1992,13 @@ def test_langchain_openai_tools_agent_stream(
     ]
 
     assert expected_system_instructions == json.loads(
-        chat_spans[0]["attributes"][ATTRIBUTE_NAMES.GEN_AI_SYSTEM_INSTRUCTIONS]
+        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS]
     )
 
-    assert "5" in chat_spans[1]["attributes"][ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT]
+    assert "5" in chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_TEXT]
 
-    assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS in chat_spans[0].get(
-        "attributes", {}
-    )
-    tool_calls_data = chat_spans[0]["attributes"][
-        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS
-    ]
+    assert ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS in chat_spans[0].get("attributes", {})
+    tool_calls_data = chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS]
 
     assert isinstance(tool_calls_data, (list, str))  # Could be serialized
     if isinstance(tool_calls_data, str):
@@ -2300,15 +2009,15 @@ def test_langchain_openai_tools_agent_stream(
         assert "get_word_length" in tool_call_str
 
     # Verify finish_reasons is always an array of strings
-    assert chat_spans[0]["attributes"][
-        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_FINISH_REASONS
-    ] == ["function_call"]
-    assert chat_spans[1]["attributes"][
-        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_FINISH_REASONS
-    ] == ["stop"]
+    assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_FINISH_REASONS] == [
+        "function_call"
+    ]
+    assert chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_FINISH_REASONS] == [
+        "stop"
+    ]
 
     for chat_span in chat_spans:
-        tools_data = chat_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_TOOL_DEFINITIONS]
+        tools_data = chat_span["attributes"][ATTRIBUTE.GEN_AI_TOOL_DEFINITIONS]
         assert tools_data is not None
         assert "get_word_length" in tools_data
 
@@ -2387,10 +2096,10 @@ def test_langchain_openai_tools_agent_stream_with_config(
     invoke_agent_span = next(
         x
         for x in spans
-        if x["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "gen_ai.invoke_agent"
+        if x["attributes"][ATTRIBUTE.SENTRY_OP] == "gen_ai.invoke_agent"
     )
     assert (
-        invoke_agent_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_FUNCTION_ID]
+        invoke_agent_span["attributes"][ATTRIBUTE.GEN_AI_FUNCTION_ID]
         == "my-snazzy-pipeline"
     )
 
@@ -2879,15 +2588,15 @@ def test_langchain_message_role_mapping(
     gen_ai_spans = [
         span
         for span in spans
-        if span["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP, "").startswith("gen_ai")
+        if span["attributes"].get(ATTRIBUTE.SENTRY_OP, "").startswith("gen_ai")
     ]
 
     # Check if any span has message data with normalized roles
     for span in gen_ai_spans:
         span_data = span.get("attributes", {})
-        if ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES in span_data:
+        if ATTRIBUTE.GEN_AI_REQUEST_MESSAGES in span_data:
             message_data_found = True
-            messages_data = span_data[ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES]
+            messages_data = span_data[ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]
 
             # Parse the message data (might be JSON string)
             if isinstance(messages_data, str):
@@ -3255,21 +2964,16 @@ def test_langchain_ai_system_detection(
     llm_spans = [
         span
         for span in spans
-        if span["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == "gen_ai.text_completion"
+        if span["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.text_completion"
     ]
 
     assert len(llm_spans) > 0
     llm_span = llm_spans[0]
 
     if expected_system is not None:
-        assert (
-            llm_span["attributes"][ATTRIBUTE_NAMES.GEN_AI_PROVIDER_NAME]
-            == expected_system
-        )
+        assert llm_span["attributes"][ATTRIBUTE.GEN_AI_PROVIDER_NAME] == expected_system
     else:
-        assert ATTRIBUTE_NAMES.GEN_AI_PROVIDER_NAME not in llm_span.get(
-            "attributes", {}
-        )
+        assert ATTRIBUTE.GEN_AI_PROVIDER_NAME not in llm_span.get("attributes", {})
 
 
 class TestTransformLangchainMessageContent:
@@ -3394,22 +3098,22 @@ class TestTransformLangchainMessageContent:
         pytest.param(
             {"gen_ai": {"inputs": True, "outputs": False}},
             {
-                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES: [
+                ATTRIBUTE.GEN_AI_REQUEST_MESSAGES: [
                     {"role": "user", "content": "How many letters in the word eudca"}
                 ],
-                ATTRIBUTE_NAMES.GEN_AI_SYSTEM_INSTRUCTIONS: [
+                ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS: [
                     {"type": "text", "content": "You are a helpful assistant."}
                 ],
             },
-            [ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT],
+            [ATTRIBUTE.GEN_AI_RESPONSE_TEXT],
             id="gen-ai-inputs-enabled-outputs-disabled",
         ),
         pytest.param(
             {"gen_ai": {"inputs": False, "outputs": True}},
-            {ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT: "the model response"},
+            {ATTRIBUTE.GEN_AI_RESPONSE_TEXT: "the model response"},
             [
-                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES,
-                ATTRIBUTE_NAMES.GEN_AI_SYSTEM_INSTRUCTIONS,
+                ATTRIBUTE.GEN_AI_REQUEST_MESSAGES,
+                ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS,
             ],
             id="gen-ai-outputs-enabled-inputs-disabled",
         ),
@@ -3478,9 +3182,7 @@ def test_langchain_chat_data_collection(
     sentry_sdk.flush()
     spans = [item.payload for item in captured]
     (span,) = [
-        s
-        for s in spans
-        if s["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == "gen_ai.chat"
+        s for s in spans if s["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.chat"
     ]
     span_data = span["attributes"]
 
@@ -3494,9 +3196,9 @@ def test_langchain_chat_data_collection(
     for key in expected_absent:
         assert key not in span_data, f"{key} should not have been collected"
 
-    assert span_data[ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL] == "gpt-3.5-turbo"
-    assert span_data[ATTRIBUTE_NAMES.GEN_AI_PROVIDER_NAME] == "openai-chat"
-    assert span_data[ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS] == 30
+    assert span_data[ATTRIBUTE.GEN_AI_REQUEST_MODEL] == "gpt-3.5-turbo"
+    assert span_data[ATTRIBUTE.GEN_AI_PROVIDER_NAME] == "openai-chat"
+    assert span_data[ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 30
 
 
 @pytest.mark.parametrize(
@@ -3505,7 +3207,7 @@ def test_langchain_chat_data_collection(
         pytest.param(
             {"gen_ai": {"inputs": True, "outputs": False}},
             {
-                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES: [
+                ATTRIBUTE.GEN_AI_REQUEST_MESSAGES: [
                     {
                         "role": "user",
                         "content": {
@@ -3515,13 +3217,13 @@ def test_langchain_chat_data_collection(
                     }
                 ],
             },
-            [ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT],
+            [ATTRIBUTE.GEN_AI_RESPONSE_TEXT],
             id="gen-ai-inputs-enabled-outputs-disabled",
         ),
         pytest.param(
             {"gen_ai": {"inputs": False, "outputs": True}},
-            {ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT: "The capital of France is Paris."},
-            [ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES],
+            {ATTRIBUTE.GEN_AI_RESPONSE_TEXT: "The capital of France is Paris."},
+            [ATTRIBUTE.GEN_AI_REQUEST_MESSAGES],
             id="gen-ai-outputs-enabled-inputs-disabled",
         ),
     ],
@@ -3587,7 +3289,7 @@ def test_langchain_text_completion_data_collection(
     (span,) = [
         s
         for s in spans
-        if s["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == "gen_ai.text_completion"
+        if s["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.text_completion"
     ]
     span_data = span["attributes"]
 
@@ -3601,10 +3303,10 @@ def test_langchain_text_completion_data_collection(
     for key in expected_absent:
         assert key not in span_data, f"{key} should not have been collected"
 
-    assert span_data[ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL] == "gpt-3.5-turbo"
-    assert span_data[ATTRIBUTE_NAMES.GEN_AI_PROVIDER_NAME] == "openai"
-    assert span_data[ATTRIBUTE_NAMES.GEN_AI_REQUEST_TEMPERATURE] == 0.7
-    assert span_data[ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS] == 25
+    assert span_data[ATTRIBUTE.GEN_AI_REQUEST_MODEL] == "gpt-3.5-turbo"
+    assert span_data[ATTRIBUTE.GEN_AI_PROVIDER_NAME] == "openai"
+    assert span_data[ATTRIBUTE.GEN_AI_REQUEST_TEMPERATURE] == 0.7
+    assert span_data[ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 25
 
 
 @pytest.mark.parametrize(
@@ -3612,20 +3314,20 @@ def test_langchain_text_completion_data_collection(
     [
         pytest.param(
             {"gen_ai": {"inputs": True, "outputs": False}},
-            [ATTRIBUTE_NAMES.GEN_AI_TOOL_DEFINITIONS],
+            [ATTRIBUTE.GEN_AI_TOOL_DEFINITIONS],
             [
                 # REQUEST_AVAILABLE_TOOLS is the legacy value set when data collection is not enabled
-                ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS,
-                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS,
+                ATTRIBUTE.GEN_AI_REQUEST_AVAILABLE_TOOLS,
+                ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS,
             ],
             id="gen-ai-inputs-enabled-outputs-disabled-only-tool-definitions-collected",
         ),
         pytest.param(
             {"gen_ai": {"inputs": False, "outputs": True}},
-            [ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS],
+            [ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS],
             [
-                ATTRIBUTE_NAMES.GEN_AI_TOOL_DEFINITIONS,
-                ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS,
+                ATTRIBUTE.GEN_AI_TOOL_DEFINITIONS,
+                ATTRIBUTE.GEN_AI_REQUEST_AVAILABLE_TOOLS,
             ],
             id="gen-ai-outputs-enabled-inputs-disabled-only-response-tool-calls-collected",
         ),
@@ -3693,7 +3395,7 @@ def test_langchain_data_collection_tools(
     chat_spans = [
         s["attributes"]
         for s in spans
-        if s["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == "gen_ai.chat"
+        if s["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.chat"
     ]
 
     assert len(chat_spans) == 2
@@ -3708,8 +3410,8 @@ def test_langchain_data_collection_tools(
 
     # Tool definitions are gated the same way on every span they are set on
     for key in (
-        ATTRIBUTE_NAMES.GEN_AI_TOOL_DEFINITIONS,
-        ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS,
+        ATTRIBUTE.GEN_AI_TOOL_DEFINITIONS,
+        ATTRIBUTE.GEN_AI_REQUEST_AVAILABLE_TOOLS,
     ):
         collected = key in expected_present
         assert (key in chat_spans[1]) is collected
@@ -3769,17 +3471,15 @@ def test_langchain_data_collection_request_tool_call_params(
     (span_data,) = [
         s["attributes"]
         for s in spans
-        if s["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == "gen_ai.chat"
+        if s["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.chat"
     ]
 
     if tool_calls_collected:
-        assert (
-            "get_word_length" in span_data[ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS]
-        )
+        assert "get_word_length" in span_data[ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS]
     else:
-        assert ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS not in span_data
+        assert ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS not in span_data
 
-    assert span_data[ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL] == "gpt-3.5-turbo"
+    assert span_data[ATTRIBUTE.GEN_AI_REQUEST_MODEL] == "gpt-3.5-turbo"
 
 
 @pytest.mark.parametrize(
@@ -3787,14 +3487,14 @@ def test_langchain_data_collection_request_tool_call_params(
     [
         pytest.param(
             {"gen_ai": {"inputs": True, "outputs": False}},
-            {ATTRIBUTE_NAMES.GEN_AI_TOOL_CALL_ARGUMENTS: {"word": "eudca"}},
-            [ATTRIBUTE_NAMES.GEN_AI_TOOL_CALL_RESULT],
+            {ATTRIBUTE.GEN_AI_TOOL_CALL_ARGUMENTS: {"word": "eudca"}},
+            [ATTRIBUTE.GEN_AI_TOOL_CALL_RESULT],
             id="gen-ai-inputs-enabled-outputs-disabled",
         ),
         pytest.param(
             {"gen_ai": {"inputs": False, "outputs": True}},
-            {ATTRIBUTE_NAMES.GEN_AI_TOOL_CALL_RESULT: 5},
-            [ATTRIBUTE_NAMES.GEN_AI_TOOL_CALL_ARGUMENTS],
+            {ATTRIBUTE.GEN_AI_TOOL_CALL_RESULT: 5},
+            [ATTRIBUTE.GEN_AI_TOOL_CALL_ARGUMENTS],
             id="gen-ai-outputs-enabled-inputs-disabled",
         ),
     ],
@@ -3861,7 +3561,7 @@ def test_langchain_tool_execution_data_collection(
     span_data = next(
         s["attributes"]
         for s in spans
-        if s["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == "gen_ai.execute_tool"
+        if s["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.execute_tool"
     )
 
     for key, expected in expected_present.items():
@@ -3874,8 +3574,8 @@ def test_langchain_tool_execution_data_collection(
     for key in expected_absent:
         assert key not in span_data, f"{key} should not have been collected"
 
-    assert span_data[ATTRIBUTE_NAMES.GEN_AI_TOOL_NAME] == "get_word_length"
-    assert span_data[ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME] == "execute_tool"
+    assert span_data[ATTRIBUTE.GEN_AI_TOOL_NAME] == "get_word_length"
+    assert span_data[ATTRIBUTE.GEN_AI_OPERATION_NAME] == "execute_tool"
 
 
 @pytest.mark.parametrize("agent_method", ["invoke", "stream"])
@@ -3884,18 +3584,14 @@ def test_langchain_tool_execution_data_collection(
     [
         pytest.param(
             {"gen_ai": {"inputs": True, "outputs": False}},
-            {
-                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES: [
-                    "How many letters in the word eudca"
-                ]
-            },
-            [ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT],
+            {ATTRIBUTE.GEN_AI_REQUEST_MESSAGES: ["How many letters in the word eudca"]},
+            [ATTRIBUTE.GEN_AI_RESPONSE_TEXT],
             id="gen-ai-inputs-enabled-outputs-disabled",
         ),
         pytest.param(
             {"gen_ai": {"inputs": False, "outputs": True}},
-            {ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT: "The word eudca has 5 letters."},
-            [ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES],
+            {ATTRIBUTE.GEN_AI_RESPONSE_TEXT: "The word eudca has 5 letters."},
+            [ATTRIBUTE.GEN_AI_REQUEST_MESSAGES],
             id="gen-ai-outputs-enabled-inputs-disabled",
         ),
     ],
@@ -3966,7 +3662,7 @@ def test_langchain_agent_executor_data_collection(
     span_data = next(
         s["attributes"]
         for s in spans
-        if s["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == "gen_ai.invoke_agent"
+        if s["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.invoke_agent"
     )
 
     for key, expected in expected_present.items():
@@ -3979,4 +3675,4 @@ def test_langchain_agent_executor_data_collection(
     for key in expected_absent:
         assert key not in span_data, f"{key} should not have been collected"
 
-    assert span_data[ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME] == "invoke_agent"
+    assert span_data[ATTRIBUTE.GEN_AI_OPERATION_NAME] == "invoke_agent"
