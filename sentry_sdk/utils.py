@@ -286,6 +286,21 @@ def datetime_from_isoformat(value: str) -> "datetime":
     return result.astimezone(timezone.utc)
 
 
+def timestamp_to_datetime(
+    timestamp: "Union[float, int, datetime]",
+) -> "Optional[datetime]":
+    if isinstance(timestamp, datetime):
+        return timestamp
+
+    if isinstance(timestamp, (float, int)):
+        try:
+            return datetime.fromtimestamp(timestamp, timezone.utc)
+        except Exception:
+            return None
+
+    return None
+
+
 def event_hint_with_exc_info(
     exc_info: "Optional[ExcInfo]" = None,
 ) -> "Dict[str, Optional[ExcInfo]]":
