@@ -144,6 +144,7 @@ nobeep = true
 files = [
     "sentry_sdk",
     "tests",
+    "scripts/find_raise_from_none.py",
     "scripts/init_serverless_sdk.py",
     "scripts/populate_tox/populate_tox.py",
     "scripts/split_tox_gh_actions/split_tox_gh_actions.py",
