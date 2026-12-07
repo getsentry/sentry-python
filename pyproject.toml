@@ -131,6 +131,22 @@ asyncio_default_fixture_loop_scope = "function"
 markers = [
     "tests_internal_exceptions: Handle internal exceptions just as the SDK does, to test it. (Otherwise internal exceptions are recorded and reraised.)",
 ]
+filterwarnings = [
+    "error::UserWarning",
+    "ignore:Unknown config option. asyncio_:pytest.PytestConfigWarning",
+    "ignore:Unknown pytest.mark.(asyncio|httpx_mock) :pytest.PytestUnknownMarkWarning",
+    "ignore:_pytest.python.CallSpec2 has been renamed to CallSpec:pytest.PytestRemovedIn10Warning",
+    "ignore:cannot collect test class 'TestTransport':pytest.PytestCollectionWarning",
+    "ignore:Exception in thread:pytest.PytestUnhandledThreadExceptionWarning",
+    "ignore:Using .httpx. with .starlette.testclient. is deprecated:UserWarning",
+    "ignore:pkg_resources is deprecated as an API:UserWarning",
+    "ignore:Unclosed <httpx.AsyncClient:UserWarning",
+    "ignore:Secure cookies will be ignored on insecure requests:UserWarning",
+    "ignore:Pydantic serializer warnings:UserWarning",
+    "ignore:Items? .* on TypedDict class .* (is|are) using the .ReadOnly. qualifier:UserWarning",
+    'ignore:Call to deprecated function __init__\(\.\.\.\)\. (The )?API class:UserWarning',
+    "ignore:handler is using a deprecated signature:UserWarning",
+]
 
 [tool.pytest-watch]
 verbose = true
