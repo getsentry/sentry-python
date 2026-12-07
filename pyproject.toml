@@ -2,7 +2,7 @@
 # Project dev dependencies (PEP 735 groups).
 # `dev` is installed by default; `typing` is opt-in via `uv run --group typing`.
 # Run tox with: `uv run tox -e <env>`
-# Run mypy with: `uv run --group typing mypy sentry_sdk tests scripts/find_raise_from_none.py`
+# Run mypy with: `uv run --group typing mypy`
 #
 
 [dependency-groups]
@@ -141,6 +141,15 @@ nobeep = true
 #
 
 [tool.mypy]
+files = [
+    "sentry_sdk",
+    "tests",
+    "scripts/find_raise_from_none.py",
+    "scripts/init_serverless_sdk.py",
+    "scripts/populate_tox/populate_tox.py",
+    "scripts/split_tox_gh_actions/split_tox_gh_actions.py",
+    "scripts/update_integration_support.py",
+]
 allow_redefinition = true
 check_untyped_defs = true
 disallow_any_generics = true
@@ -243,6 +252,10 @@ ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
 module = "flask.signals"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "apscheduler.*"
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
