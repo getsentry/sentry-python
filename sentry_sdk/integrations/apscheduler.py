@@ -282,14 +282,10 @@ def _patch_executor() -> None:
     def sentry_run_job_error(
         self: "BaseExecutor", job_id: str, *args: "Any", **kwargs: "Any"
     ) -> None:
-        # Called when the executor itself fails to run the job, e.g. when a
-        # process pool worker dies
         with capture_internal_exceptions():
             check_ins = getattr(self, "_sentry_check_ins", {})
             # We don't get the run time here, so close the oldest open run
-            run_time = next(
-                (key[1] for key in list(check_ins) if key[0] == job_id), None
-            )
+            run_time = next((t for job, t in check_ins.keys() if job == job_id), None)
             if run_time is not None:
                 _close_check_in(self, job_id, run_time, MonitorStatus.ERROR)
 

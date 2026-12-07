@@ -116,7 +116,6 @@ def test_executor_error(sentry_init, capture_items):
     try:
         assert submitted.wait(timeout=10)
     finally:
-        # Waits for the pool to notice the dead worker and fail the run
         scheduler.shutdown(wait=True)
 
     check_ins = [item.payload for item in items]
@@ -360,7 +359,6 @@ def test_max_instances(sentry_init, capture_items):
     scheduler.start()
     try:
         assert started.wait(timeout=10)
-        # Due again while the first run is still going.
         scheduler.modify_job(
             "my-job", next_run_time=datetime.now(timezone.utc).replace(tzinfo=None)
         )
