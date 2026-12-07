@@ -246,6 +246,10 @@ module = "flask.signals"
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
+module = "apscheduler.*"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
 module = "huey.*"
 ignore_missing_imports = true
 
