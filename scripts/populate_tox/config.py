@@ -7,7 +7,7 @@
 from typing import NotRequired, TypedDict
 
 
-class SuiteConfig(TypedDict):
+class TestSuiteConfig(TypedDict):
     package: str
     deps: NotRequired[dict[str, list[str]]]
     python: NotRequired[str | dict[str, str]]
@@ -16,7 +16,7 @@ class SuiteConfig(TypedDict):
     num_versions: NotRequired[int]
 
 
-TEST_SUITE_CONFIG: dict[str, SuiteConfig] = {
+TEST_SUITE_CONFIG: dict[str, TestSuiteConfig] = {
     "aiohttp": {
         "package": "aiohttp",
         "deps": {

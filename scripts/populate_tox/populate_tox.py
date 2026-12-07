@@ -109,7 +109,7 @@ class PackageVersion(Version):
     transitive_dependencies: list[list[str]]
 
 
-class TestedIntegration(TypedDict):
+class ResolvedTestSuite(TypedDict):
     name: str
     package: str
     extra: Optional[str]
@@ -886,7 +886,7 @@ def _render_latest_dependencies(integration: str, latest_release: Version) -> li
     return rendered
 
 
-def write_tox_file(packages: dict[str, list[TestedIntegration]]) -> None:
+def write_tox_file(packages: dict[str, list[ResolvedTestSuite]]) -> None:
     template = ENV.get_template("tox.jinja")
 
     groups: dict[str, list[dict[str, Any]]] = {}
@@ -1222,7 +1222,7 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def main() -> dict[str, list[TestedIntegration]]:
+def main() -> dict[str, list[ResolvedTestSuite]]:
     """
     Generate tox.ini from the tox.jinja template.
     """
@@ -1297,7 +1297,7 @@ def main() -> dict[str, list[TestedIntegration]]:
         print(f"Skipping updates for {' '.join(skip_update)}.")
 
     # Process packages
-    packages: defaultdict[str, list[TestedIntegration]] = defaultdict(list)
+    packages: defaultdict[str, list[ResolvedTestSuite]] = defaultdict(list)
 
     for group, integrations in GROUPS.items():
         for integration in integrations:
