@@ -9,7 +9,7 @@ resolution-markers = [
 [manifest.dependency-groups]
 aws = [
     { name = "certifi" },
-    { name = "sentry-conventions", specifier = ">=0.36.0" },
+    { name = "sentry-conventions", specifier = ">=0.38.0" },
     { name = "urllib3" },
     { name = "urllib3", marker = "python_full_version < '3.10'", specifier = "<1.27" },
 ]
@@ -23,7 +23,7 @@ dev = [
 ]
 docs = [
     { name = "gevent" },
-    { name = "sentry-conventions", specifier = ">=0.36.0" },
+    { name = "sentry-conventions", specifier = ">=0.38.0" },
     { name = "shibuya" },
     { name = "sphinx" },
     { name = "sphinx-autodoc-typehints", extras = ["type-comments"], specifier = ">=2.3.0" },
@@ -65,7 +65,7 @@ typing = [
     { name = "pydantic-ai-slim", specifier = ">=2.23.0" },
     { name = "pymongo" },
     { name = "python-multipart", specifier = ">=0.0.32" },
-    { name = "sentry-conventions", specifier = ">=0.36.0" },
+    { name = "sentry-conventions", specifier = ">=0.38.0" },
     { name = "starlette", specifier = ">=1.3.1" },
     { name = "statsig" },
     { name = "strawberry-graphql" },
@@ -3104,10 +3104,10 @@ wheels = [
 
 [[package]]
 name = "sentry-conventions"
-version = "0.36.0"
+version = "0.38.0"
 source = { registry = "https://pypi.org/simple" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/16/31/e5af8143ca4c0dc517b1dc5328639fc97ae6325b6f9fa2f4610542d05a55/sentry_conventions-0.36.0-py3-none-any.whl", hash = "sha256:052094cdd4571ca95d81bfa862be8940db1cdf262ee0d192bc031a40e7f6657c", size = 163091, upload-time = "2026-11-23T13:30:14.822Z" },
+    { url = "https://files.pythonhosted.org/packages/ce/25/6eafd864cc61fc32889daabd25a477a17f9e982925c74745e94f78b36eaf/sentry_conventions-0.38.0-py3-none-any.whl", hash = "sha256:dedcfe19cbefbfa2bb9e2431221a420cd13054839b1662a4125f60353248b7c0", size = 163879, upload-time = "2026-12-07T14:50:33.411Z" },
 ]
 
 [[package]]
