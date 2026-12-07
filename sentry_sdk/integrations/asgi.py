@@ -212,12 +212,16 @@ class SentryAsgiMiddleware:
 
                     method = scope.get("method", "").upper()
 
-                    span: "Optional[ContextManager[Optional[Span]]]" = None
-                    attributes: "Attributes" = {
-                        **_get_request_attributes(
+                    request_attributes: "Attributes" = {}
+                    with capture_internal_exceptions():
+                        request_attributes = _get_request_attributes(
                             scope,
                             root_path_in_path=self.root_path_in_path,
-                        ),
+                        )
+
+                    span: "Optional[ContextManager[Optional[Span]]]" = None
+                    attributes: "Attributes" = {
+                        **request_attributes,
                         "sentry.segment.name.source": getattr(
                             transaction_source, "value", transaction_source
                         ),
