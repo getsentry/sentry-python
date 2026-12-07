@@ -41,7 +41,7 @@ try:
 except (ImportError, RuntimeError):
     TestClient = None  # type: ignore[assignment, misc]
 
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 import sentry_sdk.utils
@@ -555,7 +555,7 @@ def render_span_tree():
 
         def render_span(span):
             yield "- sentry.op={}: name={}".format(
-                json.dumps(span["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP)),
+                json.dumps(span["attributes"].get(ATTRIBUTE.SENTRY_OP)),
                 json.dumps(span["name"]),
             )
 

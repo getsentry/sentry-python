@@ -25,7 +25,7 @@ skip_under_gevent = pytest.mark.skipif(
     running_under_gevent, reason="Async tests not compatible with gevent"
 )
 
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk import (
@@ -713,31 +713,31 @@ def test_complex_limits_without_data_category(
                             ).timestamp(),
                             "trace_id": "00000000-0000-0000-0000-000000000000",
                             "attributes": {
-                                ATTRIBUTE_NAMES.SENTRY_ENVIRONMENT: {
+                                ATTRIBUTE.SENTRY_ENVIRONMENT: {
                                     "value": "production",
                                     "type": "string",
                                 },
-                                ATTRIBUTE_NAMES.SENTRY_RELEASE: {
+                                ATTRIBUTE.SENTRY_RELEASE: {
                                     "value": "1.0.0",
                                     "type": "string",
                                 },
-                                ATTRIBUTE_NAMES.SENTRY_SDK_NAME: {
+                                ATTRIBUTE.SENTRY_SDK_NAME: {
                                     "value": "sentry.python",
                                     "type": "string",
                                 },
-                                ATTRIBUTE_NAMES.SENTRY_SDK_VERSION: {
+                                ATTRIBUTE.SENTRY_SDK_VERSION: {
                                     "value": "2.45.0",
                                     "type": "string",
                                 },
-                                "sentry.severity_number": {
+                                ATTRIBUTE.SENTRY_SEVERITY_NUMBER: {
                                     "value": 9,
                                     "type": "integer",
                                 },
-                                "sentry.severity_text": {
+                                ATTRIBUTE.SENTRY_SEVERITY_TEXT: {
                                     "value": "info",
                                     "type": "string",
                                 },
-                                ATTRIBUTE_NAMES.SERVER_ADDRESS: {
+                                ATTRIBUTE.SERVER_ADDRESS: {
                                     "value": "test-server",
                                     "type": "string",
                                 },
@@ -755,35 +755,35 @@ def test_complex_limits_without_data_category(
                                     "value": 2.0,
                                     "type": "double",
                                 },
-                                ATTRIBUTE_NAMES.SENTRY_MESSAGE_TEMPLATE: {
+                                ATTRIBUTE.SENTRY_MESSAGE_TEMPLATE: {
                                     "value": "The recorded value was '{float_var}'",
                                     "type": "string",
                                 },
-                                ATTRIBUTE_NAMES.SENTRY_SDK_NAME: {
+                                ATTRIBUTE.SENTRY_SDK_NAME: {
                                     "value": "sentry.python",
                                     "type": "string",
                                 },
-                                ATTRIBUTE_NAMES.SENTRY_SDK_VERSION: {
+                                ATTRIBUTE.SENTRY_SDK_VERSION: {
                                     "value": "2.45.0",
                                     "type": "string",
                                 },
-                                ATTRIBUTE_NAMES.SERVER_ADDRESS: {
+                                ATTRIBUTE.SERVER_ADDRESS: {
                                     "value": "test-server",
                                     "type": "string",
                                 },
-                                ATTRIBUTE_NAMES.SENTRY_ENVIRONMENT: {
+                                ATTRIBUTE.SENTRY_ENVIRONMENT: {
                                     "value": "production",
                                     "type": "string",
                                 },
-                                ATTRIBUTE_NAMES.SENTRY_RELEASE: {
+                                ATTRIBUTE.SENTRY_RELEASE: {
                                     "value": "1.0.0",
                                     "type": "string",
                                 },
-                                "sentry.severity_number": {
+                                ATTRIBUTE.SENTRY_SEVERITY_NUMBER: {
                                     "value": 13,
                                     "type": "integer",
                                 },
-                                "sentry.severity_text": {
+                                ATTRIBUTE.SENTRY_SEVERITY_TEXT: {
                                     "value": "warn",
                                     "type": "string",
                                 },

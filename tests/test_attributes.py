@@ -1,5 +1,5 @@
 import pytest
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 
@@ -214,15 +214,15 @@ def test_user_attributes(sentry_init, capture_items):
 
     metric, span = [item.payload for item in items]
 
-    assert metric["attributes"][ATTRIBUTE_NAMES.USER_ID] == "123456"
-    assert metric["attributes"][ATTRIBUTE_NAMES.USER_NAME] == "username"
-    assert metric["attributes"][ATTRIBUTE_NAMES.USER_EMAIL] == "username@example.com"
-    assert metric["attributes"][ATTRIBUTE_NAMES.USER_IP_ADDRESS] == "127.0.0.1"
+    assert metric["attributes"][ATTRIBUTE.USER_ID] == "123456"
+    assert metric["attributes"][ATTRIBUTE.USER_NAME] == "username"
+    assert metric["attributes"][ATTRIBUTE.USER_EMAIL] == "username@example.com"
+    assert metric["attributes"][ATTRIBUTE.USER_IP_ADDRESS] == "127.0.0.1"
 
-    assert span["attributes"][ATTRIBUTE_NAMES.USER_ID] == "123456"
-    assert span["attributes"][ATTRIBUTE_NAMES.USER_NAME] == "username"
-    assert span["attributes"][ATTRIBUTE_NAMES.USER_EMAIL] == "username@example.com"
-    assert span["attributes"][ATTRIBUTE_NAMES.USER_IP_ADDRESS] == "127.0.0.1"
+    assert span["attributes"][ATTRIBUTE.USER_ID] == "123456"
+    assert span["attributes"][ATTRIBUTE.USER_NAME] == "username"
+    assert span["attributes"][ATTRIBUTE.USER_EMAIL] == "username@example.com"
+    assert span["attributes"][ATTRIBUTE.USER_IP_ADDRESS] == "127.0.0.1"
 
 
 @pytest.mark.parametrize(

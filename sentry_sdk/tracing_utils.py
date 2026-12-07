@@ -12,7 +12,7 @@ from re import Pattern
 from typing import TYPE_CHECKING
 from urllib.parse import quote, unquote
 
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.consts import OP
@@ -140,13 +140,13 @@ def record_sql_queries(
 
     additional_attributes = {}
     if query is not None:
-        additional_attributes[ATTRIBUTE_NAMES.DB_QUERY_TEXT] = query
+        additional_attributes[ATTRIBUTE.DB_QUERY_TEXT] = query
 
     with sentry_sdk.start_span(
         name="<unknown SQL query>" if query is None else query,
         attributes={
-            ATTRIBUTE_NAMES.SENTRY_ORIGIN: span_origin,
-            ATTRIBUTE_NAMES.SENTRY_OP: span_op_override_value
+            ATTRIBUTE.SENTRY_ORIGIN: span_origin,
+            ATTRIBUTE.SENTRY_OP: span_op_override_value
             if span_op_override_value
             else OP.DB,
             **additional_attributes,
@@ -192,14 +192,14 @@ def get_url_attributes(
 
     url_full = parsed_url.url
     if query:
-        attributes[ATTRIBUTE_NAMES.URL_QUERY] = query
+        attributes[ATTRIBUTE.URL_QUERY] = query
         url_full += "?" + query
 
     if parsed_url.fragment:
-        attributes[ATTRIBUTE_NAMES.URL_FRAGMENT] = parsed_url.fragment
+        attributes[ATTRIBUTE.URL_FRAGMENT] = parsed_url.fragment
         url_full += "#" + parsed_url.fragment
 
-    attributes[ATTRIBUTE_NAMES.URL_FULL] = url_full
+    attributes[ATTRIBUTE.URL_FULL] = url_full
 
     return attributes
 
@@ -275,14 +275,14 @@ def add_source(
         except Exception:
             lineno = None
         if lineno is not None:
-            span.set_attribute(ATTRIBUTE_NAMES.CODE_LINE_NUMBER, lineno)
+            span.set_attribute(ATTRIBUTE.CODE_LINE_NUMBER, lineno)
 
         try:
             namespace = frame.f_globals.get("__name__")
         except Exception:
             namespace = None
         if namespace is not None:
-            span.set_attribute(ATTRIBUTE_NAMES.CODE_NAMESPACE, namespace)
+            span.set_attribute(ATTRIBUTE.CODE_NAMESPACE, namespace)
 
         filepath = _get_frame_module_abs_path(frame)
         if filepath is not None:
@@ -294,7 +294,7 @@ def add_source(
                 in_app_path = filepath
 
             if in_app_path is not None:
-                span.set_attribute(ATTRIBUTE_NAMES.CODE_FILE_PATH, in_app_path)
+                span.set_attribute(ATTRIBUTE.CODE_FILE_PATH, in_app_path)
 
         try:
             code_function = frame.f_code.co_name
@@ -302,7 +302,7 @@ def add_source(
             code_function = None
 
         if code_function is not None:
-            span.set_attribute(ATTRIBUTE_NAMES.CODE_FUNCTION, frame.f_code.co_name)
+            span.set_attribute(ATTRIBUTE.CODE_FUNCTION, frame.f_code.co_name)
 
 
 def add_query_source(
@@ -763,7 +763,7 @@ class Baggage:
                 sentry_items["org_id"] = client.parsed_dsn.org_id
 
         if (
-            segment.get_attributes().get(ATTRIBUTE_NAMES.SENTRY_SEGMENT_NAME_SOURCE)
+            segment.get_attributes().get(ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE)
             not in LOW_QUALITY_SEGMENT_SOURCES
         ) and segment.name:
             sentry_items["transaction"] = segment.name
@@ -910,8 +910,8 @@ def create_span_decorator(
         Decorator to create a span for the given function.
         """
         new_attributes = dict(attributes) if attributes else {}
-        if ATTRIBUTE_NAMES.SENTRY_OP not in new_attributes:
-            new_attributes[ATTRIBUTE_NAMES.SENTRY_OP] = OP.FUNCTION
+        if ATTRIBUTE.SENTRY_OP not in new_attributes:
+            new_attributes[ATTRIBUTE.SENTRY_OP] = OP.FUNCTION
 
         @functools.wraps(f)
         async def async_wrapper(*args: "Any", **kwargs: "Any") -> "Any":
@@ -1109,12 +1109,12 @@ def _make_sampling_decision(
                 "trace_id": propagation_context.trace_id,
                 "span_id": None,
                 "parent_span_id": propagation_context.parent_span_id,
-                "op": attributes.get(ATTRIBUTE_NAMES.SENTRY_OP),
+                "op": attributes.get(ATTRIBUTE.SENTRY_OP),
                 "name": name,
                 "description": name,
                 "start_timestamp": None,
                 "timestamp": None,
-                "source": attributes.get(ATTRIBUTE_NAMES.SENTRY_SEGMENT_NAME_SOURCE),
+                "source": attributes.get(ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE),
                 "sampled": None,
                 "data": attributes,
             },

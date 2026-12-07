@@ -1,4 +1,4 @@
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 
@@ -15,9 +15,9 @@ def test_conversation_id_propagates_to_span_with_gen_ai_operation_name(
 
     with sentry_sdk.start_span(name="test-sg"):
         with sentry_sdk.start_span(
-            name="client", attributes={ATTRIBUTE_NAMES.SENTRY_OP: "http.client"}
+            name="client", attributes={ATTRIBUTE.SENTRY_OP: "http.client"}
         ) as span:
-            span.set_attribute(ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME, "chat")
+            span.set_attribute(ATTRIBUTE.GEN_AI_OPERATION_NAME, "chat")
 
     sentry_sdk.flush()
 
@@ -26,10 +26,9 @@ def test_conversation_id_propagates_to_span_with_gen_ai_operation_name(
         segment,
     ) = [item.payload for item in items]
     assert (
-        span["attributes"].get(ATTRIBUTE_NAMES.GEN_AI_CONVERSATION_ID)
-        == "conv-op-name-test"
+        span["attributes"].get(ATTRIBUTE.GEN_AI_CONVERSATION_ID) == "conv-op-name-test"
     )
-    assert ATTRIBUTE_NAMES.GEN_AI_CONVERSATION_ID not in segment["attributes"]
+    assert ATTRIBUTE.GEN_AI_CONVERSATION_ID not in segment["attributes"]
 
 
 def test_conversation_id_propagates_to_span_with_ai_op(sentry_init, capture_items):
@@ -43,7 +42,7 @@ def test_conversation_id_propagates_to_span_with_ai_op(sentry_init, capture_item
     with sentry_sdk.start_span(name="test-tx"):
         with sentry_sdk.start_span(
             name="completion",
-            attributes={ATTRIBUTE_NAMES.SENTRY_OP: "ai.chat.completions"},
+            attributes={ATTRIBUTE.SENTRY_OP: "ai.chat.completions"},
         ):
             pass
 
@@ -53,11 +52,8 @@ def test_conversation_id_propagates_to_span_with_ai_op(sentry_init, capture_item
         span,
         segment,
     ) = [item.payload for item in items]
-    assert (
-        span["attributes"].get(ATTRIBUTE_NAMES.GEN_AI_CONVERSATION_ID)
-        == "conv-ai-op-test"
-    )
-    assert ATTRIBUTE_NAMES.GEN_AI_CONVERSATION_ID not in segment["attributes"]
+    assert span["attributes"].get(ATTRIBUTE.GEN_AI_CONVERSATION_ID) == "conv-ai-op-test"
+    assert ATTRIBUTE.GEN_AI_CONVERSATION_ID not in segment["attributes"]
 
 
 def test_conversation_id_propagates_to_span_with_gen_ai_op(
@@ -76,7 +72,7 @@ def test_conversation_id_propagates_to_span_with_gen_ai_op(
 
     with sentry_sdk.start_span(name="test-tx"):
         with sentry_sdk.start_span(
-            name="invoke", attributes={ATTRIBUTE_NAMES.SENTRY_OP: "gen_ai.invoke_agent"}
+            name="invoke", attributes={ATTRIBUTE.SENTRY_OP: "gen_ai.invoke_agent"}
         ):
             pass
 
@@ -85,10 +81,10 @@ def test_conversation_id_propagates_to_span_with_gen_ai_op(
     span, segment = [item.payload for item in items]
 
     assert (
-        span["attributes"].get(ATTRIBUTE_NAMES.GEN_AI_CONVERSATION_ID)
+        span["attributes"].get(ATTRIBUTE.GEN_AI_CONVERSATION_ID)
         == "conv-gen-ai-op-test"
     )
-    assert ATTRIBUTE_NAMES.GEN_AI_CONVERSATION_ID not in segment["attributes"]
+    assert ATTRIBUTE.GEN_AI_CONVERSATION_ID not in segment["attributes"]
 
 
 def test_conversation_id_not_propagated_to_non_ai_span(sentry_init, capture_items):
@@ -101,7 +97,7 @@ def test_conversation_id_not_propagated_to_non_ai_span(sentry_init, capture_item
 
     with sentry_sdk.start_span(name="test-sg"):
         with sentry_sdk.start_span(
-            name="client", attributes={ATTRIBUTE_NAMES.SENTRY_OP: "http.client"}
+            name="client", attributes={ATTRIBUTE.SENTRY_OP: "http.client"}
         ) as span:
             span.set_attribute("some.other.data", "value")
 
@@ -111,8 +107,8 @@ def test_conversation_id_not_propagated_to_non_ai_span(sentry_init, capture_item
         span,
         segment,
     ) = [item.payload for item in items]
-    assert ATTRIBUTE_NAMES.GEN_AI_CONVERSATION_ID not in span["attributes"]
-    assert ATTRIBUTE_NAMES.GEN_AI_CONVERSATION_ID not in segment["attributes"]
+    assert ATTRIBUTE.GEN_AI_CONVERSATION_ID not in span["attributes"]
+    assert ATTRIBUTE.GEN_AI_CONVERSATION_ID not in segment["attributes"]
 
 
 def test_conversation_id_not_propagated_when_not_set(sentry_init, capture_items):
@@ -126,7 +122,7 @@ def test_conversation_id_not_propagated_when_not_set(sentry_init, capture_items)
     with sentry_sdk.start_span(name="test-sg"):
         with sentry_sdk.start_span(
             name="completion",
-            attributes={ATTRIBUTE_NAMES.SENTRY_OP: "ai.chat.completions"},
+            attributes={ATTRIBUTE.SENTRY_OP: "ai.chat.completions"},
         ):
             pass
 
@@ -136,8 +132,8 @@ def test_conversation_id_not_propagated_when_not_set(sentry_init, capture_items)
         span,
         segment,
     ) = [item.payload for item in items]
-    assert ATTRIBUTE_NAMES.GEN_AI_CONVERSATION_ID not in span["attributes"]
-    assert ATTRIBUTE_NAMES.GEN_AI_CONVERSATION_ID not in segment["attributes"]
+    assert ATTRIBUTE.GEN_AI_CONVERSATION_ID not in span["attributes"]
+    assert ATTRIBUTE.GEN_AI_CONVERSATION_ID not in segment["attributes"]
 
 
 def test_conversation_id_not_propagated_to_span_without_op(sentry_init, capture_items):
@@ -158,8 +154,8 @@ def test_conversation_id_not_propagated_to_span_without_op(sentry_init, capture_
         span,
         segment,
     ) = [item.payload for item in items]
-    assert ATTRIBUTE_NAMES.GEN_AI_CONVERSATION_ID not in span["attributes"]
-    assert ATTRIBUTE_NAMES.GEN_AI_CONVERSATION_ID not in segment["attributes"]
+    assert ATTRIBUTE.GEN_AI_CONVERSATION_ID not in span["attributes"]
+    assert ATTRIBUTE.GEN_AI_CONVERSATION_ID not in segment["attributes"]
 
 
 def test_conversation_id_propagates_with_gen_ai_operation_name_no_op(
@@ -174,7 +170,7 @@ def test_conversation_id_propagates_with_gen_ai_operation_name_no_op(
 
     with sentry_sdk.start_span(name="test-sg"):
         with sentry_sdk.start_span(name="unnamed-span") as span:
-            span.set_attribute(ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME, "embedding")
+            span.set_attribute(ATTRIBUTE.GEN_AI_OPERATION_NAME, "embedding")
 
     sentry_sdk.flush()
 
@@ -183,10 +179,10 @@ def test_conversation_id_propagates_with_gen_ai_operation_name_no_op(
         segment,
     ) = [item.payload for item in items]
     assert (
-        span["attributes"].get(ATTRIBUTE_NAMES.GEN_AI_CONVERSATION_ID)
+        span["attributes"].get(ATTRIBUTE.GEN_AI_CONVERSATION_ID)
         == "conv-no-op-but-data-test"
     )
-    assert ATTRIBUTE_NAMES.GEN_AI_CONVERSATION_ID not in segment["attributes"]
+    assert ATTRIBUTE.GEN_AI_CONVERSATION_ID not in segment["attributes"]
 
 
 def test_conversation_id_propagates_to_segment_with_ai_op(sentry_init, capture_items):
@@ -198,7 +194,7 @@ def test_conversation_id_propagates_to_segment_with_ai_op(sentry_init, capture_i
     scope.set_conversation_id("conv-tx-ai-op-test")
 
     with sentry_sdk.start_span(
-        name="AI Workflow", attributes={ATTRIBUTE_NAMES.SENTRY_OP: "ai.workflow"}
+        name="AI Workflow", attributes={ATTRIBUTE.SENTRY_OP: "ai.workflow"}
     ):
         pass
 
@@ -206,7 +202,7 @@ def test_conversation_id_propagates_to_segment_with_ai_op(sentry_init, capture_i
 
     (segment,) = [item.payload for item in items]
     assert (
-        segment["attributes"].get(ATTRIBUTE_NAMES.GEN_AI_CONVERSATION_ID)
+        segment["attributes"].get(ATTRIBUTE.GEN_AI_CONVERSATION_ID)
         == "conv-tx-ai-op-test"
     )
 
@@ -220,11 +216,11 @@ def test_conversation_id_not_propagated_to_non_ai_segment(sentry_init, capture_i
     scope.set_conversation_id("conv-tx-should-not-appear")
 
     with sentry_sdk.start_span(
-        name="HTTP Request", attributes={ATTRIBUTE_NAMES.SENTRY_OP: "http.server"}
+        name="HTTP Request", attributes={ATTRIBUTE.SENTRY_OP: "http.server"}
     ):
         pass
 
     sentry_sdk.flush()
 
     (segment,) = [item.payload for item in items]
-    assert ATTRIBUTE_NAMES.GEN_AI_CONVERSATION_ID not in segment["attributes"]
+    assert ATTRIBUTE.GEN_AI_CONVERSATION_ID not in segment["attributes"]

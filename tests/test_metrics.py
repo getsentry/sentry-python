@@ -3,7 +3,7 @@ import sys
 from unittest import mock
 
 import pytest
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk import get_client
@@ -27,8 +27,8 @@ def test_metrics_basics(sentry_init, capture_items):
     assert metrics[0]["type"] == "counter"
     assert metrics[0]["value"] == 1.0
     assert "unit" not in metrics[0]
-    assert ATTRIBUTE_NAMES.SENTRY_SDK_NAME in metrics[0]["attributes"]
-    assert ATTRIBUTE_NAMES.SENTRY_SDK_VERSION in metrics[0]["attributes"]
+    assert ATTRIBUTE.SENTRY_SDK_NAME in metrics[0]["attributes"]
+    assert ATTRIBUTE.SENTRY_SDK_VERSION in metrics[0]["attributes"]
 
     assert metrics[1]["name"] == "test.gauge"
     assert metrics[1]["type"] == "gauge"
@@ -56,14 +56,14 @@ def test_metrics_with_attributes(sentry_init, capture_items):
 
     assert metrics[0]["attributes"]["endpoint"] == "/api/test"
     assert metrics[0]["attributes"]["status"] == "success"
-    assert metrics[0]["attributes"][ATTRIBUTE_NAMES.SENTRY_RELEASE] == "1.0.0"
-    assert metrics[0]["attributes"][ATTRIBUTE_NAMES.SENTRY_ENVIRONMENT] == "test"
+    assert metrics[0]["attributes"][ATTRIBUTE.SENTRY_RELEASE] == "1.0.0"
+    assert metrics[0]["attributes"][ATTRIBUTE.SENTRY_ENVIRONMENT] == "test"
 
-    assert metrics[0]["attributes"][ATTRIBUTE_NAMES.SERVER_ADDRESS] == "test-server"
-    assert metrics[0]["attributes"][ATTRIBUTE_NAMES.SENTRY_SDK_NAME].startswith(
+    assert metrics[0]["attributes"][ATTRIBUTE.SERVER_ADDRESS] == "test-server"
+    assert metrics[0]["attributes"][ATTRIBUTE.SENTRY_SDK_NAME].startswith(
         "sentry.python"
     )
-    assert metrics[0]["attributes"][ATTRIBUTE_NAMES.SENTRY_SDK_VERSION] == VERSION
+    assert metrics[0]["attributes"][ATTRIBUTE.SENTRY_SDK_VERSION] == VERSION
 
 
 def test_metrics_with_user(sentry_init, capture_items):
@@ -80,9 +80,9 @@ def test_metrics_with_user(sentry_init, capture_items):
     metrics = [item.payload for item in items]
     assert len(metrics) == 1
 
-    assert metrics[0]["attributes"][ATTRIBUTE_NAMES.USER_ID] == "user-123"
-    assert metrics[0]["attributes"][ATTRIBUTE_NAMES.USER_EMAIL] == "test@example.com"
-    assert metrics[0]["attributes"][ATTRIBUTE_NAMES.USER_NAME] == "testuser"
+    assert metrics[0]["attributes"][ATTRIBUTE.USER_ID] == "user-123"
+    assert metrics[0]["attributes"][ATTRIBUTE.USER_EMAIL] == "test@example.com"
+    assert metrics[0]["attributes"][ATTRIBUTE.USER_NAME] == "testuser"
 
 
 def test_metrics_no_user_if_user_info_off(sentry_init, capture_items):
@@ -99,9 +99,9 @@ def test_metrics_no_user_if_user_info_off(sentry_init, capture_items):
     metrics = [item.payload for item in items]
     assert len(metrics) == 1
 
-    assert ATTRIBUTE_NAMES.USER_ID not in metrics[0]["attributes"]
-    assert ATTRIBUTE_NAMES.USER_EMAIL not in metrics[0]["attributes"]
-    assert ATTRIBUTE_NAMES.USER_NAME not in metrics[0]["attributes"]
+    assert ATTRIBUTE.USER_ID not in metrics[0]["attributes"]
+    assert ATTRIBUTE.USER_EMAIL not in metrics[0]["attributes"]
+    assert ATTRIBUTE.USER_NAME not in metrics[0]["attributes"]
 
 
 def test_metrics_with_span(sentry_init, capture_items):
@@ -285,31 +285,31 @@ def test_transport_format(sentry_init, capture_envelopes):
                 "timestamp": mock.ANY,
                 "trace_id": mock.ANY,
                 "attributes": {
-                    ATTRIBUTE_NAMES.SENTRY_ENVIRONMENT: {
+                    ATTRIBUTE.SENTRY_ENVIRONMENT: {
                         "type": "string",
                         "value": "production",
                     },
-                    ATTRIBUTE_NAMES.SENTRY_RELEASE: {
+                    ATTRIBUTE.SENTRY_RELEASE: {
                         "type": "string",
                         "value": "1.0.0",
                     },
-                    ATTRIBUTE_NAMES.PROCESS_RUNTIME_NAME: {
+                    ATTRIBUTE.PROCESS_RUNTIME_NAME: {
                         "type": "string",
                         "value": mock.ANY,
                     },
-                    ATTRIBUTE_NAMES.PROCESS_RUNTIME_VERSION: {
+                    ATTRIBUTE.PROCESS_RUNTIME_VERSION: {
                         "type": "string",
                         "value": mock.ANY,
                     },
-                    ATTRIBUTE_NAMES.SENTRY_SDK_NAME: {
+                    ATTRIBUTE.SENTRY_SDK_NAME: {
                         "type": "string",
                         "value": mock.ANY,
                     },
-                    ATTRIBUTE_NAMES.SENTRY_SDK_VERSION: {
+                    ATTRIBUTE.SENTRY_SDK_VERSION: {
                         "type": "string",
                         "value": VERSION,
                     },
-                    ATTRIBUTE_NAMES.SERVER_ADDRESS: {
+                    ATTRIBUTE.SERVER_ADDRESS: {
                         "type": "string",
                         "value": "test-server",
                     },
