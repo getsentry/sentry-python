@@ -4,8 +4,7 @@ from typing import TYPE_CHECKING
 import sentry_sdk
 from sentry_sdk.consts import OP, SPANDATA
 from sentry_sdk.integrations import DidNotEnable
-from sentry_sdk.traces import StreamedSpan
-from sentry_sdk.tracing_utils import has_span_streaming_enabled
+from sentry_sdk.traces import Span, _AgentFrameworkChatGenerationContext
 
 try:
     from agents import (
@@ -16,6 +15,7 @@ try:
         HostedMCPTool,
         ImageGenerationTool,
         LocalShellTool,
+        Model,
         WebSearchTool,
     )
 except ImportError:
@@ -24,35 +24,34 @@ except ImportError:
 try:
     from agents import ApplyPatchTool, ShellTool
 except ImportError:
-    ShellTool = None
-    ApplyPatchTool = None
+    ShellTool = None  # type: ignore[assignment,misc]
+    ApplyPatchTool = None  # type: ignore[assignment,misc]
 
 try:
     from agents import ToolSearchTool
 except ImportError:
-    ToolSearchTool = None
+    ToolSearchTool = None  # type: ignore[assignment,misc]
 
 try:
     from agents import CustomTool
 except ImportError:
-    CustomTool = None
+    CustomTool = None  # type: ignore[assignment,misc]
 
 try:
     from agents import ProgrammaticToolCallingTool
 except ImportError:
-    ProgrammaticToolCallingTool = None
+    ProgrammaticToolCallingTool = None  # type: ignore[assignment,misc]
 
 
 from ..consts import SPAN_ORIGIN
 from ..utils import (
-    _set_agent_data,
     _set_input_data,
     _set_output_data,
     _set_usage_data,
 )
 
 if TYPE_CHECKING:
-    from typing import Any, Optional, Union
+    from typing import Any, Optional
 
     from agents import Agent, Tool
 
@@ -196,54 +195,81 @@ def _transform_tool_definitions(tools: "list[Tool]") -> "list[ToolDefinition]":
     return tool_definitions
 
 
-def ai_client_span(
+def ai_client_context(
     agent: "Agent", get_response_kwargs: "dict[str, Any]"
-) -> "Union[sentry_sdk.tracing.Span, StreamedSpan]":
+) -> "_AgentFrameworkChatGenerationContext":
     # TODO-anton: implement other types of operations. Now "chat" is hardcoded.
-    # Get model name from agent.model or fall back to request model (for when agent.model is None/default)
     model_name = None
     if agent.model:
         model_name = agent.model.model if hasattr(agent.model, "model") else agent.model
     elif hasattr(agent, "_sentry_request_model"):
         model_name = agent._sentry_request_model
 
-    span_streaming = has_span_streaming_enabled(sentry_sdk.get_client().options)
-    if span_streaming:
-        span = sentry_sdk.traces.start_span(
-            name=f"chat {model_name}",
-            attributes={
-                "sentry.op": OP.GEN_AI_CHAT,
-                "sentry.origin": SPAN_ORIGIN,
-                SPANDATA.GEN_AI_OPERATION_NAME: "chat",
-            },
-        )
+    client_options = sentry_sdk.get_client().options
 
-        set_on_span = span.set_attribute
-    else:
-        span = sentry_sdk.start_span(
-            op=OP.GEN_AI_CHAT,
-            name=f"chat {model_name}",
-            origin=SPAN_ORIGIN,
-        )
-        # TODO-anton: remove hardcoded stuff and replace something that also works for embedding and so on
-        span.set_data(SPANDATA.GEN_AI_OPERATION_NAME, "chat")
-
-        set_on_span = span.set_data
-
-    _set_agent_data(span, agent)
-
-    set_on_span(
-        SPANDATA.GEN_AI_TOOL_DEFINITIONS,
-        json.dumps(_transform_tool_definitions(agent.tools)),
+    context = _AgentFrameworkChatGenerationContext(
+        name=f"chat {model_name}",
+        attributes={
+            "sentry.op": OP.GEN_AI_CHAT,
+            "sentry.origin": SPAN_ORIGIN,
+            SPANDATA.GEN_AI_OPERATION_NAME: "chat",
+        },
     )
 
-    _set_input_data(span, get_response_kwargs)
+    context.span.set_attribute(SPANDATA.GEN_AI_PROVIDER_NAME, "openai")
+    context.span.set_attribute(SPANDATA.GEN_AI_AGENT_NAME, agent.name)
 
-    return span
+    request_model_name: "Optional[str]" = None
+    if isinstance(agent.model, Model) and hasattr(agent.model, "model"):
+        request_model_name = agent.model.model
+    elif isinstance(agent.model, str):
+        request_model_name = agent.model
+    elif hasattr(agent, "_sentry_request_model"):
+        request_model_name = agent._sentry_request_model
+
+    if request_model_name:
+        context.span.set_attribute(SPANDATA.GEN_AI_REQUEST_MODEL, request_model_name)
+
+    if agent.model_settings.max_tokens:
+        context.span.set_attribute(
+            SPANDATA.GEN_AI_REQUEST_MAX_TOKENS, agent.model_settings.max_tokens
+        )
+
+    if agent.model_settings.presence_penalty:
+        context.span.set_attribute(
+            SPANDATA.GEN_AI_REQUEST_PRESENCE_PENALTY,
+            agent.model_settings.presence_penalty,
+        )
+
+    if agent.model_settings.temperature:
+        context.span.set_attribute(
+            SPANDATA.GEN_AI_REQUEST_TEMPERATURE, agent.model_settings.temperature
+        )
+
+    if agent.model_settings.top_p:
+        context.span.set_attribute(
+            SPANDATA.GEN_AI_REQUEST_TOP_P, agent.model_settings.top_p
+        )
+
+    if agent.model_settings.frequency_penalty:
+        context.span.set_attribute(
+            SPANDATA.GEN_AI_REQUEST_FREQUENCY_PENALTY,
+            agent.model_settings.frequency_penalty,
+        )
+
+    if client_options["data_collection"]["gen_ai"]["inputs"]:
+        context.span.set_attribute(
+            SPANDATA.GEN_AI_TOOL_DEFINITIONS,
+            json.dumps(_transform_tool_definitions(agent.tools)),
+        )
+
+    _set_input_data(context.span, get_response_kwargs)
+
+    return context
 
 
 def update_ai_client_span(
-    span: "Union[sentry_sdk.tracing.Span, StreamedSpan]",
+    span: "Span",
     response: "Any",
     response_model: "Optional[str]" = None,
     agent: "Optional[Agent]" = None,
@@ -255,17 +281,13 @@ def update_ai_client_span(
     if hasattr(response, "output") and response.output:
         _set_output_data(span, response)
 
-    set_on_span = (
-        span.set_attribute if isinstance(span, StreamedSpan) else span.set_data
-    )
-
     if response_model is not None:
-        set_on_span(SPANDATA.GEN_AI_RESPONSE_MODEL, response_model)
+        span.set_attribute(SPANDATA.GEN_AI_RESPONSE_MODEL, response_model)
     elif hasattr(response, "model") and response.model:
-        set_on_span(SPANDATA.GEN_AI_RESPONSE_MODEL, str(response.model))
+        span.set_attribute(SPANDATA.GEN_AI_RESPONSE_MODEL, str(response.model))
 
     # Set conversation ID from agent if available
     if agent:
         conv_id = getattr(agent, "_sentry_conversation_id", None)
         if conv_id:
-            set_on_span(SPANDATA.GEN_AI_CONVERSATION_ID, conv_id)
+            span.set_attribute(SPANDATA.GEN_AI_CONVERSATION_ID, conv_id)

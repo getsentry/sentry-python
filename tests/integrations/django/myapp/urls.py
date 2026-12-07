@@ -23,6 +23,7 @@ except ImportError:
         return url("^{}$".format(path), *args, **kwargs)
 
 
+from django.views.decorators.debug import sensitive_post_parameters
 from django_helpers import views as helper_views
 
 from . import views
@@ -60,6 +61,16 @@ urlpatterns = [
         name="sentryclass_csrf",
     ),
     path("post-echo", views.post_echo, name="post_echo"),
+    path(
+        "sensitive-post-parameters",
+        sensitive_post_parameters("credit_card_number")(views.message),
+        name="sensitive_post_parameters",
+    ),
+    path(
+        "sensitive-post-parameters-all",
+        sensitive_post_parameters()(views.message),
+        name="sensitive_post_parameters_all",
+    ),
     path("template-exc", views.template_exc, name="template_exc"),
     path("template-test", views.template_test, name="template_test"),
     path("template-test2", views.template_test2, name="template_test2"),
@@ -101,6 +112,11 @@ urlpatterns = [
         "permission-denied-exc",
         views.permission_denied_exc,
         name="permission_denied_exc",
+    ),
+    path(
+        "http404-exc",
+        views.http404_exc,
+        name="http404_exc",
     ),
     path(
         "csrf-hello-not-exempt",
@@ -149,7 +165,27 @@ try:
             name="rest_framework_read_body_and_exc",
         )
     )
-    urlpatterns.append(path("rest-hello", views.rest_hello, name="rest_hello"))
+    urlpatterns.append(
+        path(
+            "rest-framework-sensitive-post-parameters",
+            sensitive_post_parameters("credit_card_number")(views.rest_framework_exc),
+            name="rest_framework_sensitive_post_parameters",
+        )
+    )
+    urlpatterns.append(
+        path(
+            "rest-authenticated-hello",
+            views.rest_authenticated_hello,
+            name="rest_authenticated_hello",
+        )
+    )
+    urlpatterns.append(
+        path(
+            "rest-unauthenticated-hello",
+            views.rest_unauthenticated_hello,
+            name="rest_unauthenticated_hello",
+        )
+    )
     urlpatterns.append(
         path("rest-json-response", views.rest_json_response, name="rest_json_response")
     )

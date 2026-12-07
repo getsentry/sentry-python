@@ -1,9 +1,11 @@
 import datetime
+import gc
 import importlib
 import logging
 import os
 import sys
 import time
+import weakref
 from collections import Counter
 
 import pytest
@@ -11,7 +13,6 @@ import pytest
 import sentry_sdk
 import sentry_sdk.scope
 from sentry_sdk import (
-    Hub,
     add_breadcrumb,
     capture_event,
     capture_exception,
@@ -20,8 +21,6 @@ from sentry_sdk import (
     isolation_scope,
     last_event_id,
     new_scope,
-    push_scope,
-    start_transaction,
 )
 from sentry_sdk.integrations import (
     _AUTO_ENABLING_INTEGRATIONS,
@@ -30,10 +29,10 @@ from sentry_sdk.integrations import (
     Integration,
     setup_integrations,
 )
+from sentry_sdk.integrations.dedupe import DedupeIntegration
 from sentry_sdk.integrations.logging import LoggingIntegration
 from sentry_sdk.integrations.stdlib import StdlibIntegration
 from sentry_sdk.scope import add_global_event_processor
-from sentry_sdk.tracing_utils import has_tracing_enabled
 from sentry_sdk.utils import datetime_from_isoformat, get_sdk_name, reraise
 
 
@@ -164,40 +163,6 @@ def test_option_before_send_discard(sentry_init, capture_events):
     assert len(events) == 0
 
 
-def test_option_before_send_transaction(sentry_init, capture_events):
-    def before_send_transaction(event, hint):
-        assert event["type"] == "transaction"
-        event["extra"] = {"before_send_transaction_called": True}
-        return event
-
-    sentry_init(
-        before_send_transaction=before_send_transaction,
-        traces_sample_rate=1.0,
-    )
-    events = capture_events()
-    transaction = start_transaction(name="foo")
-    transaction.finish()
-
-    (event,) = events
-    assert event["transaction"] == "foo"
-    assert event["extra"] == {"before_send_transaction_called": True}
-
-
-def test_option_before_send_transaction_discard(sentry_init, capture_events):
-    def before_send_transaction_discard(event, hint):
-        return None
-
-    sentry_init(
-        before_send_transaction=before_send_transaction_discard,
-        traces_sample_rate=1.0,
-    )
-    events = capture_events()
-    transaction = start_transaction(name="foo")
-    transaction.finish()
-
-    assert len(events) == 0
-
-
 def test_option_before_breadcrumb(sentry_init, capture_events, monkeypatch):
     drop_events = False
     drop_breadcrumbs = False
@@ -250,33 +215,32 @@ def test_option_before_breadcrumb(sentry_init, capture_events, monkeypatch):
     assert crumb["type"] == "default"
 
 
-@pytest.mark.parametrize(
-    "enable_tracing, traces_sample_rate, tracing_enabled, updated_traces_sample_rate",
-    [
-        (None, None, False, None),
-        (False, 0.0, False, 0.0),
-        (False, 1.0, False, 1.0),
-        (None, 1.0, True, 1.0),
-        (True, 1.0, True, 1.0),
-        (None, 0.0, True, 0.0),  # We use this as - it's configured but turned off
-        (True, 0.0, True, 0.0),  # We use this as - it's configured but turned off
-        (True, None, True, 1.0),
-    ],
-)
-def test_option_enable_tracing(
-    sentry_init,
-    enable_tracing,
-    traces_sample_rate,
-    tracing_enabled,
-    updated_traces_sample_rate,
-):
-    sentry_init(enable_tracing=enable_tracing, traces_sample_rate=traces_sample_rate)
-    options = sentry_sdk.get_client().options
-    assert has_tracing_enabled(options) is tracing_enabled
-    assert options["traces_sample_rate"] == updated_traces_sample_rate
+@pytest.mark.tests_internal_exceptions
+def test_option_before_breadcrumb_exception(sentry_init, capture_events):
+    """Breadcrumb is dropped if before_breadcrumb raises an exception."""
+
+    def before_breadcrumb(crumb, hint):
+        1 / 0
+
+    sentry_init(before_breadcrumb=before_breadcrumb)
+    events = capture_events()
+
+    def do_this():
+        add_breadcrumb(message="Hello", hint={"foo": 42})
+        try:
+            raise ValueError("aha!")
+        except Exception:
+            capture_exception()
+
+    do_this()
+
+    (event,) = events
+
+    assert event["exception"]["values"][0]["type"] == "ValueError"
+    assert event["breadcrumbs"]["values"] == []
 
 
-def test_breadcrumb_arguments(sentry_init, capture_events):
+def test_breadcrumb_arguments(sentry_init):
     assert_hint = {"bar": 42}
 
     def before_breadcrumb(crumb, hint):
@@ -293,44 +257,6 @@ def test_breadcrumb_arguments(sentry_init, capture_events):
     assert_hint.clear()
     add_breadcrumb(foo=42)
     add_breadcrumb(crumb=dict(foo=42))
-
-
-def test_push_scope(sentry_init, capture_events, suppress_deprecation_warnings):
-    sentry_init()
-    events = capture_events()
-
-    with push_scope() as scope:
-        scope.level = "warning"
-        try:
-            1 / 0
-        except Exception as e:
-            capture_exception(e)
-
-    (event,) = events
-
-    assert event["level"] == "warning"
-    assert "exception" in event
-
-
-def test_push_scope_null_client(
-    sentry_init, capture_events, suppress_deprecation_warnings
-):
-    """
-    This test can be removed when we remove push_scope and the Hub from the SDK.
-    """
-    sentry_init()
-    events = capture_events()
-
-    Hub.current.bind_client(None)
-
-    with push_scope() as scope:
-        scope.level = "warning"
-        try:
-            1 / 0
-        except Exception as e:
-            capture_exception(e)
-
-    assert len(events) == 0
 
 
 def test_breadcrumbs(sentry_init, capture_events):
@@ -688,17 +614,73 @@ def test_dedupe_doesnt_take_into_account_dropped_exception(sentry_init, capture_
     sentry_init(before_send=before_send)
     events = capture_events()
 
-    exc = ValueError("aha!")
     for _ in range(2):
         # The first ValueError will be dropped by before_send. The second
         # ValueError will be accepted by before_send, and should be sent to
         # Sentry.
         try:
-            raise exc
+            raise ValueError("aha!")
         except Exception:
             capture_exception()
 
     assert len(events) == 1
+
+
+def test_dedupe_drops_exception_when_seen_a_second_time(sentry_init, capture_events):
+    """
+    This test is intended to emulate behavior seen in frameworks like Django,
+    where an exception is raised in a view and then is re-raised in middleware.
+
+    In cases like that we don't want to send a second event for that exception.
+    """
+    sentry_init()
+    events = capture_events()
+
+    test = None
+    for _ in range(2):
+        try:
+            if test is None:
+                test = ValueError("foo")
+            raise test
+        except Exception:
+            capture_exception()
+
+    assert len(events) == 1
+
+
+def test_dedupe_does_not_retain_builtin_exceptions(sentry_init):
+    """
+    There was a different approach that used to be used by DedupeIntegration
+    that used a weakref to hold a reference to a seen exception, and then do a comparison
+    on an incoming exception with that weakref to determine if it was a duplicate.
+
+    Built in exceptions such as ValueError couldn't be used with weakref, so we would instead
+    hold a strong reference to that exception. However, this led to memory leaks as described in
+    https://github.com/getsentry/sentry-python/issues/6094
+    """
+    sentry_init(default_integrations=False, integrations=[DedupeIntegration()])
+
+    class Payload:
+        pass
+
+    payload_ref = None
+
+    def fail():
+        nonlocal payload_ref
+        payload = Payload()
+        payload_ref = weakref.ref(payload)
+        raise ValueError("boom")
+
+    def capture():
+        try:
+            fail()
+        except ValueError as e:
+            sentry_sdk.capture_exception(e)
+
+    capture()
+
+    gc.collect()
+    assert payload_ref() is None
 
 
 def test_event_processor_drop_records_client_report(
@@ -722,22 +704,93 @@ def test_event_processor_drop_records_client_report(
 
         capture_message("dropped")
 
-        with start_transaction(name="dropped"):
-            pass
-
         assert len(events) == 0
 
         # Using Counter because order of record_lost_event calls does not matter
         assert Counter(record_lost_event_calls) == Counter(
             [
                 ("event_processor", "error", None, 1),
-                ("event_processor", "transaction", None, 1),
-                ("event_processor", "span", None, 1),
             ]
         )
 
     finally:
         sentry_sdk.scope.global_event_processors = old_processors
+
+
+@pytest.mark.tests_internal_exceptions
+def test_event_processor_exception_drops_event_and_records_client_report(
+    sentry_init, capture_events, capture_record_lost_event_calls
+):
+    sentry_init(default_integrations=False)
+    events = capture_events()
+    record_lost_event_calls = capture_record_lost_event_calls()
+
+    scope = sentry_sdk.get_isolation_scope()
+
+    @scope.add_event_processor
+    def bad_processor(event, hint):
+        raise ValueError("processor error")
+
+    capture_message("should be dropped")
+
+    assert len(events) == 0
+    assert record_lost_event_calls == [("callback_error", "error", None, 1)]
+
+
+@pytest.mark.tests_internal_exceptions
+def test_error_processor_exception_drops_event(
+    sentry_init, capture_events, capture_record_lost_event_calls
+):
+    sentry_init(default_integrations=False)
+    events = capture_events()
+    record_lost_event_calls = capture_record_lost_event_calls()
+
+    scope = sentry_sdk.get_isolation_scope()
+
+    @scope.add_error_processor
+    def bad_error_processor(event, exc_info):
+        raise ValueError("error processor error")
+
+    try:
+        raise ValueError("original error")
+    except Exception:
+        capture_exception()
+
+    assert len(events) == 0
+    assert record_lost_event_calls == [("callback_error", "error", None, 1)]
+
+
+@pytest.mark.tests_internal_exceptions
+def test_before_send_exception_records_callback_error(
+    sentry_init, capture_events, capture_record_lost_event_calls
+):
+    def bad_before_send(event, hint):
+        raise ValueError("before_send error")
+
+    sentry_init(before_send=bad_before_send, default_integrations=False)
+    events = capture_events()
+    record_lost_event_calls = capture_record_lost_event_calls()
+
+    capture_message("should be dropped")
+
+    assert len(events) == 0
+    assert ("callback_error", "error", None, 1) in record_lost_event_calls
+
+
+def test_before_send_returning_none_records_before_send(
+    sentry_init, capture_events, capture_record_lost_event_calls
+):
+    def dropping_before_send(event, hint):
+        return None
+
+    sentry_init(before_send=dropping_before_send)
+    events = capture_events()
+    record_lost_event_calls = capture_record_lost_event_calls()
+
+    capture_message("should be dropped")
+
+    assert len(events) == 0
+    assert ("before_send", "error", None, 1) in record_lost_event_calls
 
 
 @pytest.mark.parametrize(
@@ -815,7 +868,7 @@ def _hello_world(word):
     return "Hello, {}".format(word)
 
 
-def test_functions_to_trace(sentry_init, capture_events):
+def test_functions_to_trace(sentry_init, capture_items):
     functions_to_trace = [
         {"qualified_name": "tests.test_basics._hello_world"},
         {"qualified_name": "time.sleep"},
@@ -831,25 +884,26 @@ def test_functions_to_trace(sentry_init, capture_events):
             functions_to_trace=functions_to_trace,
         )
 
-        events = capture_events()
+        items = capture_items("span")
 
-        with start_transaction(name="something"):
+        with sentry_sdk.start_span(name="something"):
             time.sleep(0)
 
             for word in ["World", "You"]:
                 _hello_world(word)
+
+        sentry_sdk.flush()
+        spans = [item.payload for item in items]
+        child_spans = [s for s in spans if not s.get("is_segment")]
+        child_spans.sort(key=lambda s: s["start_timestamp"])
+
+        assert len(child_spans) == 3
+        assert child_spans[0]["name"] == "time.sleep"
+        assert child_spans[1]["name"] == "tests.test_basics._hello_world"
+        assert child_spans[2]["name"] == "tests.test_basics._hello_world"
     finally:
         _hello_world = original_hello_world
         time.sleep = original_sleep
-
-    assert len(events) == 1
-
-    (event,) = events
-
-    assert len(event["spans"]) == 3
-    assert event["spans"][0]["description"] == "time.sleep"
-    assert event["spans"][1]["description"] == "tests.test_basics._hello_world"
-    assert event["spans"][2]["description"] == "tests.test_basics._hello_world"
 
 
 class WorldGreeter:
@@ -860,7 +914,7 @@ class WorldGreeter:
         return "Hello, {}".format(new_word if new_word else self.word)
 
 
-def test_functions_to_trace_with_class(sentry_init, capture_events):
+def test_functions_to_trace_with_class(sentry_init, capture_items):
     functions_to_trace = [
         {"qualified_name": "tests.test_basics.WorldGreeter.greet"},
     ]
@@ -873,22 +927,23 @@ def test_functions_to_trace_with_class(sentry_init, capture_events):
             functions_to_trace=functions_to_trace,
         )
 
-        events = capture_events()
+        items = capture_items("span")
 
-        with start_transaction(name="something"):
+        with sentry_sdk.start_span(name="something"):
             wg = WorldGreeter("World")
             wg.greet()
             wg.greet("You")
+
+        sentry_sdk.flush()
+        spans = [item.payload for item in items]
+        child_spans = [s for s in spans if not s.get("is_segment")]
+
+        assert len(child_spans) == 2
+        assert child_spans[0]["name"] == "tests.test_basics.WorldGreeter.greet"
+        assert child_spans[1]["name"] == "tests.test_basics.WorldGreeter.greet"
+
     finally:
         WorldGreeter.greet = original_function
-
-    assert len(events) == 1
-
-    (event,) = events
-
-    assert len(event["spans"]) == 2
-    assert event["spans"][0]["description"] == "tests.test_basics.WorldGreeter.greet"
-    assert event["spans"][1]["description"] == "tests.test_basics.WorldGreeter.greet"
 
 
 def test_multiple_setup_integrations_calls():
@@ -909,100 +964,100 @@ class TracingTestClass:
         return cls, arg
 
 
-# We need to fork here because the test modifies tests.test_basics.TracingTestClass
-@pytest.mark.forked
-def test_staticmethod_class_tracing(sentry_init, capture_events):
-    sentry_init(
-        debug=True,
-        traces_sample_rate=1.0,
-        functions_to_trace=[
-            {"qualified_name": "tests.test_basics.TracingTestClass.static"}
-        ],
-    )
+class TestTracingTestClassTracing:
+    def setup_method(self):
+        self.originals = {
+            name: TracingTestClass.__dict__[name] for name in ("static", "class_")
+        }
 
-    events = capture_events()
+    def teardown_method(self):
+        for name, original in self.originals.items():
+            setattr(TracingTestClass, name, original)
 
-    with sentry_sdk.start_transaction(name="test"):
-        assert TracingTestClass.static(1) == 1
+    def test_staticmethod_class_tracing(self, sentry_init, capture_items):
+        sentry_init(
+            debug=True,
+            traces_sample_rate=1.0,
+            functions_to_trace=[
+                {"qualified_name": "tests.test_basics.TracingTestClass.static"}
+            ],
+        )
 
-    (event,) = events
-    assert event["type"] == "transaction"
-    assert event["transaction"] == "test"
+        items = capture_items("span")
 
-    (span,) = event["spans"]
-    assert span["description"] == "tests.test_basics.TracingTestClass.static"
+        with sentry_sdk.start_span(name="test"):
+            assert TracingTestClass.static(1) == 1
 
+        sentry_sdk.flush()
 
-# We need to fork here because the test modifies tests.test_basics.TracingTestClass
-@pytest.mark.forked
-def test_staticmethod_instance_tracing(sentry_init, capture_events):
-    sentry_init(
-        debug=True,
-        traces_sample_rate=1.0,
-        functions_to_trace=[
-            {"qualified_name": "tests.test_basics.TracingTestClass.static"}
-        ],
-    )
+        spans = [item.payload for item in items]
+        child_spans = [s for s in spans if not s.get("is_segment")]
 
-    events = capture_events()
+        assert len(child_spans) == 1
+        assert child_spans[0]["name"] == "tests.test_basics.TracingTestClass.static"
 
-    with sentry_sdk.start_transaction(name="test"):
-        assert TracingTestClass().static(1) == 1
+    def test_staticmethod_instance_tracing(self, sentry_init, capture_items):
+        sentry_init(
+            debug=True,
+            traces_sample_rate=1.0,
+            functions_to_trace=[
+                {"qualified_name": "tests.test_basics.TracingTestClass.static"}
+            ],
+        )
 
-    (event,) = events
-    assert event["type"] == "transaction"
-    assert event["transaction"] == "test"
+        items = capture_items("span")
 
-    (span,) = event["spans"]
-    assert span["description"] == "tests.test_basics.TracingTestClass.static"
+        with sentry_sdk.start_span(name="test"):
+            assert TracingTestClass().static(1) == 1
 
+        sentry_sdk.flush()
+        spans = [item.payload for item in items]
+        child_spans = [s for s in spans if not s.get("is_segment")]
 
-# We need to fork here because the test modifies tests.test_basics.TracingTestClass
-@pytest.mark.forked
-def test_classmethod_class_tracing(sentry_init, capture_events):
-    sentry_init(
-        debug=True,
-        traces_sample_rate=1.0,
-        functions_to_trace=[
-            {"qualified_name": "tests.test_basics.TracingTestClass.class_"}
-        ],
-    )
+        assert len(child_spans) == 1
+        assert child_spans[0]["name"] == "tests.test_basics.TracingTestClass.static"
 
-    events = capture_events()
+    def test_classmethod_class_tracing(self, sentry_init, capture_items):
+        sentry_init(
+            debug=True,
+            traces_sample_rate=1.0,
+            functions_to_trace=[
+                {"qualified_name": "tests.test_basics.TracingTestClass.class_"}
+            ],
+        )
 
-    with sentry_sdk.start_transaction(name="test"):
-        assert TracingTestClass.class_(1) == (TracingTestClass, 1)
+        items = capture_items("span")
 
-    (event,) = events
-    assert event["type"] == "transaction"
-    assert event["transaction"] == "test"
+        with sentry_sdk.start_span(name="test"):
+            assert TracingTestClass.class_(1) == (TracingTestClass, 1)
 
-    (span,) = event["spans"]
-    assert span["description"] == "tests.test_basics.TracingTestClass.class_"
+        sentry_sdk.flush()
+        spans = [item.payload for item in items]
+        child_spans = [s for s in spans if not s.get("is_segment")]
 
+        assert len(child_spans) == 1
+        assert child_spans[0]["name"] == "tests.test_basics.TracingTestClass.class_"
 
-# We need to fork here because the test modifies tests.test_basics.TracingTestClass
-@pytest.mark.forked
-def test_classmethod_instance_tracing(sentry_init, capture_events):
-    sentry_init(
-        debug=True,
-        traces_sample_rate=1.0,
-        functions_to_trace=[
-            {"qualified_name": "tests.test_basics.TracingTestClass.class_"}
-        ],
-    )
+    def test_classmethod_instance_tracing(self, sentry_init, capture_items):
+        sentry_init(
+            debug=True,
+            traces_sample_rate=1.0,
+            functions_to_trace=[
+                {"qualified_name": "tests.test_basics.TracingTestClass.class_"}
+            ],
+        )
 
-    events = capture_events()
+        items = capture_items("span")
 
-    with sentry_sdk.start_transaction(name="test"):
-        assert TracingTestClass().class_(1) == (TracingTestClass, 1)
+        with sentry_sdk.start_span(name="test"):
+            assert TracingTestClass().class_(1) == (TracingTestClass, 1)
 
-    (event,) = events
-    assert event["type"] == "transaction"
-    assert event["transaction"] == "test"
+        sentry_sdk.flush()
+        spans = [item.payload for item in items]
+        child_spans = [s for s in spans if not s.get("is_segment")]
 
-    (span,) = event["spans"]
-    assert span["description"] == "tests.test_basics.TracingTestClass.class_"
+        assert len(child_spans) == 1
+        assert child_spans[0]["name"] == "tests.test_basics.TracingTestClass.class_"
 
 
 def test_functions_to_trace_no_dot_does_not_crash(sentry_init):
@@ -1023,41 +1078,12 @@ def test_last_event_id(sentry_init):
     assert last_event_id() is not None
 
 
-def test_last_event_id_transaction(sentry_init):
-    sentry_init(traces_sample_rate=1.0)
-
-    assert last_event_id() is None
-
-    with start_transaction(name="test"):
-        pass
-
-    assert last_event_id() is None, "Transaction should not set last_event_id"
-
-
 def test_last_event_id_scope(sentry_init):
     sentry_init(traces_sample_rate=1.0)
 
     # Should not crash
     with isolation_scope() as scope:
         assert scope.last_event_id() is None
-
-
-def test_hub_constructor_deprecation_warning():
-    with pytest.warns(sentry_sdk.hub.SentryHubDeprecationWarning):
-        Hub()
-
-
-def test_hub_current_deprecation_warning():
-    with pytest.warns(sentry_sdk.hub.SentryHubDeprecationWarning) as warning_records:
-        Hub.current
-
-    # Make sure we only issue one deprecation warning
-    assert len(warning_records) == 1
-
-
-def test_hub_main_deprecation_warnings():
-    with pytest.warns(sentry_sdk.hub.SentryHubDeprecationWarning):
-        Hub.main
 
 
 @pytest.mark.skipif(sys.version_info < (3, 11), reason="add_note() not supported")

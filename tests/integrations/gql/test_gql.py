@@ -1,13 +1,17 @@
+import re
+
 import pytest
 import responses
 from gql import Client, __version__, gql
 from gql.transport.exceptions import TransportQueryError
 from gql.transport.requests import RequestsHTTPTransport
 
+import sentry_sdk
 from sentry_sdk.integrations.gql import GQLIntegration
 from sentry_sdk.utils import parse_version
 
 GQL_VERSION = parse_version(__version__)
+assert GQL_VERSION is not None
 
 
 @responses.activate
@@ -107,7 +111,7 @@ def _make_erroneous_query(capture_events, execute_query):
     (exception,) = event["exception"]["values"]
 
     assert exception["type"] == "TransportQueryError", (
-        "%s was captured, but we expected a TransportQueryError" % exception(type)
+        "%s was captured, but we expected a TransportQueryError" % exception["type"]
     )
 
     assert "request" in event
@@ -144,71 +148,23 @@ def test_real_gql_request_no_error(sentry_init, capture_events, execute_query):
 
 
 @pytest.mark.parametrize("execute_query", _execute_query_funcs)
-def test_real_gql_request_with_error_no_pii(sentry_init, capture_events, execute_query):
-    """
-    Integration test verifying that the GQLIntegration works as expected with query resulting
-    in a GraphQL error, and that PII is not sent.
-    """
-    sentry_init(integrations=[GQLIntegration()])
-
-    event = _make_erroneous_query(capture_events, execute_query)
-
-    assert "data" not in event["request"]
-    assert "response" not in event["contexts"]
-
-
-@pytest.mark.parametrize("execute_query", _execute_query_funcs)
-def test_real_gql_request_with_error_with_pii(
-    sentry_init, capture_events, execute_query
-):
-    """
-    Integration test verifying that the GQLIntegration works as expected with query resulting
-    in a GraphQL error, and that PII is not sent.
-    """
-    sentry_init(integrations=[GQLIntegration()], send_default_pii=True)
-
-    event = _make_erroneous_query(capture_events, execute_query)
-
-    assert "data" in event["request"]
-    assert "response" in event["contexts"]
-
-
-@pytest.mark.parametrize("execute_query", _execute_query_funcs)
 @pytest.mark.parametrize(
     "init_kwargs,expect_data",
     [
-        pytest.param({}, False, id="no_pii_no_data_collection"),
-        pytest.param({"send_default_pii": True}, True, id="legacy_pii_on"),
         pytest.param(
-            {"_experiments": {"data_collection": {}}},
+            {"data_collection": {}},
             True,
             id="data_collection_defaults",
         ),
         pytest.param(
-            {"_experiments": {"data_collection": {"graphql": {"document": True}}}},
+            {"data_collection": {"graphql": {"document": True}}},
             True,
             id="data_collection_document_on",
         ),
         pytest.param(
-            {"_experiments": {"data_collection": {"graphql": {"document": False}}}},
+            {"data_collection": {"graphql": {"document": False}}},
             False,
             id="data_collection_document_off",
-        ),
-        pytest.param(
-            {
-                "send_default_pii": True,
-                "_experiments": {"data_collection": {"graphql": {"document": False}}},
-            },
-            False,
-            id="data_collection_takes_precedence_over_send_default_pii_on",
-        ),
-        pytest.param(
-            {
-                "send_default_pii": False,
-                "_experiments": {"data_collection": {"graphql": {"document": True}}},
-            },
-            True,
-            id="data_collection_takes_precedence_over_send_default_pii_off",
         ),
     ],
 )
@@ -228,6 +184,7 @@ def test_real_gql_request_with_error_data_collection(
         assert "data" in event["request"]
         assert "query" in event["request"]["data"]
         assert "response" in event["contexts"]
+        assert event["contexts"]["response"]["type"] == "response"
     else:
         assert "data" not in event["request"]
         assert "response" not in event["contexts"]
@@ -236,19 +193,18 @@ def test_real_gql_request_with_error_data_collection(
 @pytest.mark.parametrize(
     "init_kwargs,expect_variables",
     [
-        pytest.param({"send_default_pii": True}, True, id="legacy_pii_on"),
         pytest.param(
-            {"_experiments": {"data_collection": {}}},
+            {"data_collection": {}},
             True,
             id="data_collection_defaults",
         ),
         pytest.param(
-            {"_experiments": {"data_collection": {"graphql": {"variables": True}}}},
+            {"data_collection": {"graphql": {"variables": True}}},
             True,
             id="data_collection_variables_on",
         ),
         pytest.param(
-            {"_experiments": {"data_collection": {"graphql": {"variables": False}}}},
+            {"data_collection": {"graphql": {"variables": False}}},
             False,
             id="data_collection_variables_off",
         ),
@@ -273,3 +229,82 @@ def test_real_gql_request_with_error_data_collection_variables(
         assert event["request"]["data"].get("variables")
     else:
         assert not event["request"]["data"].get("variables")
+
+
+@pytest.mark.parametrize(
+    "init_kwargs,expected_query_string",
+    [
+        pytest.param(
+            {"data_collection": {}},
+            "access_token=%5BFiltered%5D&v=1&page=2",
+            id="data_collection_defaults",
+        ),
+        pytest.param(
+            {"data_collection": {"url_query_params": {"mode": "off"}}},
+            None,
+            id="data_collection_query_params_off",
+        ),
+        pytest.param(
+            {
+                "data_collection": {
+                    "url_query_params": {"mode": "denylist", "terms": ["page"]}
+                }
+            },
+            "access_token=%5BFiltered%5D&v=1&page=%5BFiltered%5D",
+            id="data_collection_denylist",
+        ),
+        pytest.param(
+            {
+                "data_collection": {
+                    "url_query_params": {"mode": "allowlist", "terms": ["page"]}
+                }
+            },
+            "access_token=%5BFiltered%5D&v=%5BFiltered%5D&page=2",
+            id="data_collection_allowlist",
+        ),
+    ],
+)
+@responses.activate
+def test_transport_url_is_sanitized(
+    sentry_init, capture_events, init_kwargs, expected_query_string
+):
+    sentry_init(integrations=[GQLIntegration()], **init_kwargs)
+    events = capture_events()
+
+    responses.add(
+        method=responses.POST,
+        url=re.compile(r"https://.*api\.example\.com/graphql.*"),
+        json={"errors": [{"message": "some error"}]},
+        status=200,
+    )
+    transport = RequestsHTTPTransport(
+        url="https://user:password@api.example.com/graphql?access_token=secret&v=1&page=2#frag"
+    )
+    client = Client(transport=transport)
+
+    with pytest.raises(TransportQueryError):
+        client.execute(gql("query Example { example }"))
+
+    (event,) = events
+    assert event["request"]["url"] == (
+        "https://[Filtered]:[Filtered]@api.example.com/graphql"
+    )
+    assert event["request"].get("query_string") == expected_query_string
+    assert "password" not in str(event["request"])
+    assert "secret" not in str(event["request"])
+
+
+def test_event_processor_does_not_outlive_query(sentry_init, capture_events):
+    """
+    Events captured after a query has finished must not get the query's
+    request data.
+    """
+    sentry_init(integrations=[GQLIntegration()])
+    events = capture_events()
+
+    _execute_mock_query({"data": {"example": "This is the example"}})
+    sentry_sdk.capture_message("unrelated")
+
+    (event,) = events
+    assert "request" not in event
+    assert "response" not in event.get("contexts", {})

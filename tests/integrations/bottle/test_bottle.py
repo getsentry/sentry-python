@@ -10,6 +10,7 @@ from werkzeug.wrappers import Response
 
 import sentry_sdk
 from sentry_sdk import capture_message
+from sentry_sdk.consts import SPANDATA
 from sentry_sdk.integrations.bottle import BottleIntegration
 from sentry_sdk.integrations.logging import LoggingIntegration
 from sentry_sdk.serializer import MAX_DATABAG_BREADTH
@@ -59,69 +60,6 @@ def test_has_context(sentry_init, app, capture_events, get_client):
     assert event["request"]["url"] == "http://localhost/message"
 
 
-@pytest.mark.parametrize(
-    "url,transaction_style,expected_transaction,expected_source",
-    [
-        ("/message", "endpoint", "hi", "component"),
-        ("/message", "url", "/message", "route"),
-        ("/message/123456", "url", "/message/<message_id>", "route"),
-        ("/message-named-route", "endpoint", "hi", "component"),
-    ],
-)
-def test_transaction_style(
-    sentry_init,
-    url,
-    transaction_style,
-    expected_transaction,
-    expected_source,
-    capture_events,
-    get_client,
-):
-    sentry_init(integrations=[BottleIntegration(transaction_style=transaction_style)])
-    events = capture_events()
-
-    client = get_client()
-    response = client.get(url)
-    assert response[1] == "200 OK"
-
-    (event,) = events
-    # We use endswith() because in Python 2.7 it is "test_bottle.hi"
-    # and in later Pythons "test_bottle.app.<locals>.hi"
-    assert event["transaction"].endswith(expected_transaction)
-    assert event["transaction_info"] == {"source": expected_source}
-
-
-@pytest.mark.parametrize("debug", (True, False), ids=["debug", "nodebug"])
-@pytest.mark.parametrize("catchall", (True, False), ids=["catchall", "nocatchall"])
-def test_errors(
-    sentry_init, capture_exceptions, capture_events, app, debug, catchall, get_client
-):
-    sentry_init(integrations=[BottleIntegration()])
-
-    app.catchall = catchall
-    set_debug(mode=debug)
-
-    exceptions = capture_exceptions()
-    events = capture_events()
-
-    @app.route("/")
-    def index():
-        1 / 0
-
-    client = get_client()
-    try:
-        client.get("/")
-    except ZeroDivisionError:
-        pass
-
-    (exc,) = exceptions
-    assert isinstance(exc, ZeroDivisionError)
-
-    (event,) = events
-    assert event["exception"]["values"][0]["mechanism"]["type"] == "bottle"
-    assert event["exception"]["values"][0]["mechanism"]["handled"] is False
-
-
 @pytest.mark.parametrize("max_value_length", [1024, None])
 def test_large_json_request(
     sentry_init, capture_events, app, get_client, max_value_length
@@ -163,6 +101,39 @@ def test_large_json_request(
         assert len(event["request"]["data"]["foo"]["bar"]) == 1024
     else:
         assert len(event["request"]["data"]["foo"]["bar"]) == 1034
+
+
+def test_attach_stacktrace_doesnt_hang(sentry_init, capture_events, app, get_client):
+    sentry_init(
+        integrations=[BottleIntegration()],
+        max_request_body_size="always",
+        attach_stacktrace=True,
+    )
+
+    data = {"foo": {"bar": "a" * (1024)}}
+
+    @app.route("/", method="POST")
+    def index():
+        import bottle
+
+        assert bottle.request.json == data
+        assert bottle.request.body.read() == json.dumps(data).encode("ascii")
+        capture_message("hi")
+        return "ok"
+
+    events = capture_events()
+
+    client = get_client()
+    response = client.get("/")
+
+    response = client.post("/", content_type="application/json", data=json.dumps(data))
+    assert response[1] == "200 OK"
+
+    (event,) = events
+
+    # As long as this test finishes, we're good. It's just making sure we don't
+    # hang.
+    assert event["request"]["data"]
 
 
 @pytest.mark.parametrize("data", [{}, []], ids=["empty-dict", "empty-list"])
@@ -342,7 +313,7 @@ def test_json_not_truncated_if_max_request_body_size_is_always(
     "integrations",
     [
         [BottleIntegration()],
-        [BottleIntegration(), LoggingIntegration(event_level="ERROR")],
+        [BottleIntegration(), LoggingIntegration(event_level=logging.ERROR)],
     ],
 )
 def test_errors_not_reported_twice(
@@ -372,7 +343,7 @@ def test_errors_not_reported_twice(
     assert len(events) == 1
 
 
-def test_mount(app, capture_exceptions, capture_events, sentry_init, get_client):
+def test_mount(app, capture_exceptions, capture_events, sentry_init):
     sentry_init(integrations=[BottleIntegration()])
 
     app.catchall = False
@@ -463,121 +434,32 @@ def test_no_exception_on_redirect(sentry_init, capture_events, app, get_client):
     assert not events
 
 
-@pytest.mark.parametrize("span_streaming", [True, False])
 def test_span_origin(
     sentry_init,
     get_client,
-    capture_events,
     capture_items,
-    span_streaming,
 ):
     sentry_init(
         integrations=[BottleIntegration()],
         traces_sample_rate=1.0,
-        trace_lifecycle="stream" if span_streaming else "static",
     )
 
-    if span_streaming:
-        items = capture_items("span")
-    else:
-        events = capture_events()
+    items = capture_items("span")
 
     client = get_client()
     client.get("/message")
 
-    if span_streaming:
-        sentry_sdk.flush()
-        spans = [item.payload for item in items]
-        segment = spans[-1]
-        assert segment["is_segment"] is True
-        assert segment["attributes"]["sentry.origin"] == "auto.http.bottle"
-    else:
-        (_, event) = events
-        assert event["contexts"]["trace"]["origin"] == "auto.http.bottle"
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+    segment = spans[-1]
+    assert segment["is_segment"] is True
+    assert segment["attributes"]["sentry.origin"] == "auto.http.bottle"
 
 
-@pytest.mark.parametrize("raise_error", [True, False])
-@pytest.mark.parametrize(
-    ("integration_kwargs", "status_code", "should_capture"),
-    (
-        ({}, None, False),
-        ({}, 400, False),
-        ({}, 451, False),  # Highest 4xx status code
-        ({}, 500, True),
-        ({}, 511, True),  # Highest 5xx status code
-        ({"failed_request_status_codes": set()}, 500, False),
-        ({"failed_request_status_codes": set()}, 511, False),
-        ({"failed_request_status_codes": {404, *range(500, 600)}}, 404, True),
-        ({"failed_request_status_codes": {404, *range(500, 600)}}, 500, True),
-        ({"failed_request_status_codes": {404, *range(500, 600)}}, 400, False),
-    ),
-)
-def test_failed_request_status_codes(
-    sentry_init,
-    capture_events,
-    integration_kwargs,
-    status_code,
-    should_capture,
-    raise_error,
-):
-    sentry_init(integrations=[BottleIntegration(**integration_kwargs)])
-    events = capture_events()
-
-    app = Bottle()
-
-    @app.route("/")
-    def handle():
-        if status_code is not None:
-            response = HTTPResponse(status=status_code)
-            if raise_error:
-                raise response
-            else:
-                return response
-        return "OK"
-
-    client = Client(app, Response)
-    response = client.get("/")
-
-    expected_status = 200 if status_code is None else status_code
-    assert response.status_code == expected_status
-
-    if should_capture:
-        (event,) = events
-        assert event["exception"]["values"][0]["type"] == "HTTPResponse"
-    else:
-        assert not events
-
-
-def test_failed_request_status_codes_non_http_exception(sentry_init, capture_events):
-    """
-    If an exception, which is not an instance of HTTPResponse, is raised, it should be captured, even if
-    failed_request_status_codes is empty.
-    """
-    sentry_init(integrations=[BottleIntegration(failed_request_status_codes=set())])
-    events = capture_events()
-
-    app = Bottle()
-
-    @app.route("/")
-    def handle():
-        1 / 0
-
-    client = Client(app, Response)
-
-    try:
-        client.get("/")
-    except ZeroDivisionError:
-        pass
-
-    (event,) = events
-    assert event["exception"]["values"][0]["type"] == "ZeroDivisionError"
-
-
-def test_span_streaming_basic(sentry_init, capture_items):
+def test_basic(sentry_init, capture_items):
     sentry_init(
         integrations=[BottleIntegration()],
         traces_sample_rate=1.0,
-        trace_lifecycle="stream",
     )
     items = capture_items("span")
 
@@ -605,30 +487,26 @@ def test_span_streaming_basic(sentry_init, capture_items):
     assert segment["attributes"]["sentry.origin"] == "auto.http.bottle"
     assert segment["attributes"]["http.request.method"] == "GET"
     assert segment["attributes"]["http.response.status_code"] == 200
-    assert segment["name"].endswith("hi")
+    assert segment["name"] == "/message"
 
 
 @pytest.mark.parametrize(
-    "url,transaction_style,expected_name,expected_source",
+    "url,expected_name,expected_source",
     [
-        ("/message", "endpoint", "hi", "component"),
-        ("/message", "url", "/message", "route"),
-        ("/message/123456", "url", "/message/<message_id>", "route"),
-        ("/message-named-route", "endpoint", "hi", "component"),
+        ("/message", "/message", "route"),
+        ("/message/123456", "/message/<message_id>", "route"),
     ],
 )
-def test_span_streaming_transaction_style(
+def test_segment_name_and_source(
     sentry_init,
     capture_items,
     url,
-    transaction_style,
     expected_name,
     expected_source,
 ):
     sentry_init(
-        integrations=[BottleIntegration(transaction_style=transaction_style)],
+        integrations=[BottleIntegration()],
         traces_sample_rate=1.0,
-        trace_lifecycle="stream",
     )
     items = capture_items("span")
 
@@ -662,15 +540,44 @@ def test_span_streaming_transaction_style(
     assert segment["attributes"]["sentry.segment.name.source"] == expected_source
 
 
-def test_span_streaming_with_error(sentry_init, capture_items):
+def test_http_route(
+    sentry_init,
+    capture_items,
+):
     sentry_init(
         integrations=[BottleIntegration()],
         traces_sample_rate=1.0,
-        trace_lifecycle="stream",
     )
-    items = capture_items("event", "span")
+    items = capture_items("span")
 
     app = Bottle()
+
+    @app.route("/message/<message_id>")
+    def hi_with_id(message_id):
+        return "ok"
+
+    client = Client(app)
+    client.get("/message/123456")
+
+    sentry_sdk.flush()
+
+    (segment,) = (item.payload for item in items if item.payload.get("is_segment"))
+    assert segment["attributes"][SPANDATA.HTTP_ROUTE] == "/message/<message_id>"
+
+
+@pytest.mark.parametrize("debug", (True, False), ids=["debug", "nodebug"])
+@pytest.mark.parametrize("catchall", (True, False), ids=["catchall", "nocatchall"])
+def test_errors(sentry_init, capture_items, debug, catchall):
+    sentry_init(
+        integrations=[BottleIntegration()],
+        traces_sample_rate=1.0,
+    )
+
+    app = Bottle()
+    app.catchall = catchall
+    set_debug(mode=debug)
+
+    items = capture_items("event", "span")
 
     @app.route("/error")
     def error():
@@ -718,7 +625,7 @@ def test_span_streaming_with_error(sentry_init, capture_items):
         (500, "error"),
     ],
 )
-def test_span_streaming_http_error_status(
+def test_http_error_status(
     sentry_init,
     capture_items,
     status_code,
@@ -727,7 +634,6 @@ def test_span_streaming_http_error_status(
     sentry_init(
         integrations=[BottleIntegration()],
         traces_sample_rate=1.0,
-        trace_lifecycle="stream",
     )
     items = capture_items("span")
 
@@ -764,7 +670,7 @@ def test_span_streaming_http_error_status(
         ({"failed_request_status_codes": {404, *range(500, 600)}}, 400, False),
     ),
 )
-def test_span_streaming_failed_request_status_codes(
+def test_failed_request_status_codes(
     sentry_init,
     capture_items,
     integration_kwargs,
@@ -775,7 +681,6 @@ def test_span_streaming_failed_request_status_codes(
     sentry_init(
         integrations=[BottleIntegration(**integration_kwargs)],
         traces_sample_rate=1.0,
-        trace_lifecycle="stream",
     )
     items = capture_items("event", "span")
 
@@ -807,3 +712,168 @@ def test_span_streaming_failed_request_status_codes(
         assert events[0]["exception"]["values"][0]["mechanism"]["handled"] is True
     else:
         assert len(events) == 0
+
+
+def test_failed_request_status_codes_non_http_exception(sentry_init, capture_events):
+    """
+    If an exception, which is not an instance of HTTPResponse, is raised, it should be captured, even if
+    failed_request_status_codes is empty.
+    """
+    sentry_init(integrations=[BottleIntegration(failed_request_status_codes=set())])
+    events = capture_events()
+
+    app = Bottle()
+
+    @app.route("/")
+    def handle():
+        1 / 0
+
+    client = Client(app, Response)
+
+    try:
+        client.get("/")
+    except ZeroDivisionError:
+        pass
+
+    (event,) = events
+    assert event["exception"]["values"][0]["type"] == "ZeroDivisionError"
+
+
+@pytest.mark.parametrize(
+    "data_collection, expect_body",
+    [
+        pytest.param({}, True, id="data_collection_http_bodies_default"),
+        pytest.param(
+            {"http_bodies": ["incoming_request"]},
+            True,
+            id="data_collection_http_bodies_incoming_request",
+        ),
+        pytest.param(
+            {"http_bodies": ["outgoing_request"]},
+            False,
+            id="data_collection_http_bodies_outgoing_request_only",
+        ),
+        pytest.param(
+            {"http_bodies": []}, False, id="data_collection_http_bodies_empty"
+        ),
+    ],
+)
+def test_request_body_data_collection(
+    sentry_init, capture_events, app, get_client, data_collection, expect_body
+):
+    sentry_init(
+        integrations=[BottleIntegration()],
+        data_collection=data_collection,
+    )
+
+    data = {"foo": "bar"}
+
+    @app.route("/", method="POST")
+    def index():
+        capture_message("hi")
+        return "ok"
+
+    events = capture_events()
+
+    client = get_client()
+    response = client.post("/", content_type="application/json", data=json.dumps(data))
+    assert response[1] == "200 OK"
+
+    (event,) = events
+    if expect_body:
+        assert event["request"]["data"] == data
+    else:
+        assert "data" not in event["request"]
+
+
+def test_request_body_dropped_with_form_and_files_data_collection(
+    sentry_init, capture_events, app, get_client
+):
+    sentry_init(
+        integrations=[BottleIntegration()],
+        max_request_body_size="always",
+        data_collection={"http_bodies": []},
+    )
+
+    data = {
+        "foo": "bar",
+        "file": (BytesIO(b"hello"), "hello.txt"),
+    }
+
+    @app.route("/", method="POST")
+    def index():
+        import bottle
+
+        assert list(bottle.request.forms) == ["foo"]
+        assert list(bottle.request.files) == ["file"]
+        capture_message("hi")
+        return "ok"
+
+    events = capture_events()
+
+    client = get_client()
+    response = client.post("/", data=data)
+    assert response[1] == "200 OK"
+
+    (event,) = events
+    assert "data" not in event["request"]
+    assert "data" not in event.get("_meta", {}).get("request", {})
+
+
+def test_error_event_has_transaction_name(sentry_init, capture_events):
+    """
+    Error events captured during request handling should have the correct
+    transaction name set by the event processor, even though the inline
+    set_transaction_name call happens after the handler returns.
+    """
+    sentry_init(integrations=[BottleIntegration()])
+    events = capture_events()
+
+    app = Bottle()
+
+    @app.route("/error/<error_id>")
+    def error_handler(error_id):
+        1 / 0
+
+    client = Client(app)
+
+    try:
+        client.get("/error/123")
+    except ZeroDivisionError:
+        pass
+
+    (event,) = events
+    assert event["exception"]["values"][0]["type"] == "ZeroDivisionError"
+    assert event["transaction"] == "/error/<error_id>"
+    assert event["transaction_info"] == {"source": "route"}
+
+
+def test_oversized_request_body_not_annotated_data_collection(
+    sentry_init, capture_events, app, get_client
+):
+    """
+    The gating happens before the size check, so an oversized body is dropped
+    outright instead of being reported as removed because of the size limit.
+    """
+    sentry_init(
+        integrations=[BottleIntegration()],
+        max_request_body_size="small",
+        data_collection={"http_bodies": []},
+    )
+
+    data = "a" * 2000
+
+    @app.route("/", method="POST")
+    def index():
+        capture_message("hi")
+        return "ok"
+
+    events = capture_events()
+
+    client = get_client()
+    response = client.post("/", data=data)
+    assert response[1] == "200 OK"
+
+    (event,) = events
+    assert "data" not in event["request"]
+    assert "data" not in event.get("_meta", {}).get("request", {})

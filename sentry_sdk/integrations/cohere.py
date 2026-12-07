@@ -3,26 +3,30 @@ from functools import wraps
 from typing import TYPE_CHECKING
 
 from sentry_sdk import consts
-from sentry_sdk.ai.monitoring import record_token_usage
-from sentry_sdk.ai.utils import get_start_span_function, set_data_normalized
+from sentry_sdk.ai.utils import set_data_normalized
 from sentry_sdk.consts import SPANDATA
-from sentry_sdk.traces import StreamedSpan
-from sentry_sdk.tracing_utils import has_span_streaming_enabled
+from sentry_sdk.traces import Span
 
 if TYPE_CHECKING:
-    from typing import Any, Callable, Iterator, Union
+    from typing import Any, Callable, Iterator
 
-    from sentry_sdk.tracing import Span
 
 import sentry_sdk
-from sentry_sdk.integrations import DidNotEnable, Integration
-from sentry_sdk.scope import should_send_default_pii
-from sentry_sdk.utils import capture_internal_exceptions, event_from_exception, reraise
+from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
+from sentry_sdk.utils import (
+    capture_internal_exceptions,
+    event_from_exception,
+    parse_version,
+    reraise,
+)
 
 try:
     from cohere import (
         ChatStreamEndEvent,
         NonStreamedChatResponse,
+    )
+    from cohere import (
+        __version__ as COHERE_VERSION,
     )
     from cohere.base_client import BaseCohere
     from cohere.client import Client
@@ -30,7 +34,7 @@ try:
     if TYPE_CHECKING:
         from cohere import StreamedChatResponse
 except ImportError:
-    raise DidNotEnable("Cohere not installed")
+    raise DidNotEnable("Cohere not installed or incompatible")
 
 try:
     # cohere 5.9.3+
@@ -73,11 +77,11 @@ class CohereIntegration(Integration):
     identifier = "cohere"
     origin = f"auto.ai.{identifier}"
 
-    def __init__(self: "CohereIntegration", include_prompts: bool = True) -> None:
-        self.include_prompts = include_prompts
-
     @staticmethod
     def setup_once() -> None:
+        version = parse_version(COHERE_VERSION)
+        _check_minimum_version(CohereIntegration, version)
+
         BaseCohere.chat = _wrap_chat(BaseCohere.chat, streaming=False)
         Client.embed = _wrap_embed(Client.embed)
         BaseCohere.chat_stream = _wrap_chat(BaseCohere.chat_stream, streaming=True)
@@ -86,22 +90,14 @@ class CohereIntegration(Integration):
 def _capture_exception(exc: "Any") -> None:
     event, hint = event_from_exception(
         exc,
-        client_options=sentry_sdk.get_client().options,
         mechanism={"type": "cohere", "handled": False},
     )
     sentry_sdk.capture_event(event, hint=hint)
 
 
-def _end_span(span: "Any") -> None:
-    if isinstance(span, StreamedSpan):
-        span.end()
-    else:
-        span.__exit__(None, None, None)
-
-
 def _wrap_chat(f: "Callable[..., Any]", streaming: bool) -> "Callable[..., Any]":
     def collect_chat_response_fields(
-        span: "Union[Span, StreamedSpan]",
+        span: "Span",
         res: "NonStreamedChatResponse",
         include_pii: bool,
     ) -> None:
@@ -122,17 +118,47 @@ def _wrap_chat(f: "Callable[..., Any]", streaming: bool) -> "Callable[..., Any]"
 
         if hasattr(res, "meta"):
             if hasattr(res.meta, "billed_units"):
-                record_token_usage(
-                    span,
-                    input_tokens=res.meta.billed_units.input_tokens,
-                    output_tokens=res.meta.billed_units.output_tokens,
-                )
+                if res.meta.billed_units.input_tokens is not None:
+                    span.set_attribute(
+                        SPANDATA.GEN_AI_USAGE_INPUT_TOKENS,
+                        res.meta.billed_units.input_tokens,
+                    )
+
+                if res.meta.billed_units.output_tokens is not None:
+                    span.set_attribute(
+                        SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS,
+                        res.meta.billed_units.output_tokens,
+                    )
+
+                if (
+                    res.meta.billed_units.input_tokens is not None
+                    and res.meta.billed_units.output_tokens is not None
+                ):
+                    span.set_attribute(
+                        SPANDATA.GEN_AI_USAGE_TOTAL_TOKENS,
+                        res.meta.billed_units.input_tokens
+                        + res.meta.billed_units.output_tokens,
+                    )
             elif hasattr(res.meta, "tokens"):
-                record_token_usage(
-                    span,
-                    input_tokens=res.meta.tokens.input_tokens,
-                    output_tokens=res.meta.tokens.output_tokens,
-                )
+                if res.meta.tokens.input_tokens is not None:
+                    span.set_attribute(
+                        SPANDATA.GEN_AI_USAGE_INPUT_TOKENS, res.meta.tokens.input_tokens
+                    )
+
+                if res.meta.tokens.output_tokens is not None:
+                    span.set_attribute(
+                        SPANDATA.GEN_AI_USAGE_OUTPUT_TOKENS,
+                        res.meta.tokens.output_tokens,
+                    )
+
+                if (
+                    res.meta.tokens.input_tokens is not None
+                    and res.meta.tokens.output_tokens is not None
+                ):
+                    span.set_attribute(
+                        SPANDATA.GEN_AI_USAGE_TOTAL_TOKENS,
+                        res.meta.tokens.input_tokens + res.meta.tokens.output_tokens,
+                    )
 
             if hasattr(res.meta, "warnings"):
                 set_data_normalized(span, SPANDATA.AI_WARNINGS, res.meta.warnings)
@@ -140,9 +166,6 @@ def _wrap_chat(f: "Callable[..., Any]", streaming: bool) -> "Callable[..., Any]"
     @wraps(f)
     def new_chat(*args: "Any", **kwargs: "Any") -> "Any":
         integration = sentry_sdk.get_client().get_integration(CohereIntegration)
-        is_span_streaming_enabled = has_span_streaming_enabled(
-            sentry_sdk.get_client().options
-        )
 
         if (
             integration is None
@@ -153,21 +176,15 @@ def _wrap_chat(f: "Callable[..., Any]", streaming: bool) -> "Callable[..., Any]"
 
         message = kwargs.get("message")
 
-        if is_span_streaming_enabled:
-            span = sentry_sdk.traces.start_span(
-                name="cohere.client.Chat",
-                attributes={
-                    "sentry.op": consts.OP.COHERE_CHAT_COMPLETIONS_CREATE,
-                    "sentry.origin": CohereIntegration.origin,
-                },
-            )
-        else:
-            span = get_start_span_function()(
-                op=consts.OP.COHERE_CHAT_COMPLETIONS_CREATE,
-                name="cohere.client.Chat",
-                origin=CohereIntegration.origin,
-            )
-            span.__enter__()
+        span = sentry_sdk.start_span(
+            name="cohere.client.Chat",
+            attributes={
+                "sentry.op": consts.OP.GEN_AI_CHAT,
+                SPANDATA.GEN_AI_OPERATION_NAME: "chat",
+                "sentry.origin": CohereIntegration.origin,
+            },
+        )
+
         try:
             res = f(*args, **kwargs)
         except Exception as e:
@@ -179,7 +196,7 @@ def _wrap_chat(f: "Callable[..., Any]", streaming: bool) -> "Callable[..., Any]"
             reraise(*exc_info)
 
         with capture_internal_exceptions():
-            if should_send_default_pii() and integration.include_prompts:
+            if sentry_sdk.get_client().options["data_collection"]["gen_ai"]["inputs"]:
                 set_data_normalized(
                     span,
                     SPANDATA.AI_INPUT_MESSAGES,
@@ -207,32 +224,41 @@ def _wrap_chat(f: "Callable[..., Any]", streaming: bool) -> "Callable[..., Any]"
                 old_iterator = res
 
                 def new_iterator() -> "Iterator[StreamedChatResponse]":
-                    with capture_internal_exceptions():
+                    try:
                         for x in old_iterator:
-                            if isinstance(x, ChatStreamEndEvent) or isinstance(
-                                x, StreamEndStreamedChatResponse
-                            ):
-                                collect_chat_response_fields(
-                                    span,
-                                    x.response,
-                                    include_pii=should_send_default_pii()
-                                    and integration.include_prompts,
-                                )
+                            with capture_internal_exceptions():
+                                if isinstance(x, ChatStreamEndEvent) or isinstance(
+                                    x, StreamEndStreamedChatResponse
+                                ):
+                                    collect_chat_response_fields(
+                                        span,
+                                        x.response,
+                                        include_pii=sentry_sdk.get_client().options[
+                                            "data_collection"
+                                        ]["gen_ai"]["outputs"],
+                                    )
                             yield x
-                    _end_span(span)
+                    except Exception:
+                        exc_info = sys.exc_info()
+                        with capture_internal_exceptions():
+                            span.__exit__(*exc_info)
+                        reraise(*exc_info)
+
+                    span.end()
 
                 return new_iterator()
             elif isinstance(res, NonStreamedChatResponse):
                 collect_chat_response_fields(
                     span,
                     res,
-                    include_pii=should_send_default_pii()
-                    and integration.include_prompts,
+                    include_pii=sentry_sdk.get_client().options["data_collection"][
+                        "gen_ai"
+                    ]["outputs"],
                 )
-                _end_span(span)
+                span.end()
             else:
                 set_data_normalized(span, "unknown_response", True)
-                _end_span(span)
+                span.end()
         return res
 
     return new_chat
@@ -245,28 +271,19 @@ def _wrap_embed(f: "Callable[..., Any]") -> "Callable[..., Any]":
         if integration is None:
             return f(*args, **kwargs)
 
-        is_span_streaming_enabled = has_span_streaming_enabled(
-            sentry_sdk.get_client().options
-        )
-
-        if is_span_streaming_enabled:
-            span_ctx = sentry_sdk.traces.start_span(
-                name="Cohere Embedding Creation",
-                attributes={
-                    "sentry.op": consts.OP.COHERE_EMBEDDINGS_CREATE,
-                    "sentry.origin": CohereIntegration.origin,
-                },
-            )
-        else:
-            span_ctx = get_start_span_function()(
-                op=consts.OP.COHERE_EMBEDDINGS_CREATE,
-                name="Cohere Embedding Creation",
-                origin=CohereIntegration.origin,
-            )
-
-        with span_ctx as span:
-            if "texts" in kwargs and (
-                should_send_default_pii() and integration.include_prompts
+        with sentry_sdk.start_span(
+            name="Cohere Embedding Creation",
+            attributes={
+                "sentry.op": consts.OP.GEN_AI_EMBEDDINGS,
+                SPANDATA.GEN_AI_OPERATION_NAME: "embeddings",
+                "sentry.origin": CohereIntegration.origin,
+            },
+        ) as span:
+            if (
+                "texts" in kwargs
+                and sentry_sdk.get_client().options["data_collection"]["gen_ai"][
+                    "inputs"
+                ]
             ):
                 if isinstance(kwargs["texts"], str):
                     set_data_normalized(span, SPANDATA.AI_TEXTS, [kwargs["texts"]])
@@ -293,11 +310,16 @@ def _wrap_embed(f: "Callable[..., Any]") -> "Callable[..., Any]":
                 and hasattr(res.meta, "billed_units")
                 and hasattr(res.meta.billed_units, "input_tokens")
             ):
-                record_token_usage(
-                    span,
-                    input_tokens=res.meta.billed_units.input_tokens,
-                    total_tokens=res.meta.billed_units.input_tokens,
-                )
+                if res.meta.billed_units.input_tokens is not None:
+                    span.set_attribute(
+                        SPANDATA.GEN_AI_USAGE_INPUT_TOKENS,
+                        res.meta.billed_units.input_tokens,
+                    )
+
+                    span.set_attribute(
+                        SPANDATA.GEN_AI_USAGE_TOTAL_TOKENS,
+                        res.meta.billed_units.input_tokens,
+                    )
             return res
 
     return new_embed
