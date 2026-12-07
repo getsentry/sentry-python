@@ -5,11 +5,7 @@ import re
 from sentry_conventions.attributes import ATTRIBUTE_METADATA
 
 KNOWN_NON_CONVENTIONS_ATTRIBUTES = {
-    "sentry.severity_number": "logs; in sentry-conventions after 0.37.0",
-    "sentry.severity_text": "logs; in sentry-conventions after 0.37.0",
     "unknown_response": "cohere; not in sentry-conventions",
-    "messaging.message.system": "huey; added by getsentry/sentry-conventions#841",
-    "SPANDATA.SERVER_SOCKET_ADDRESS": "django; added by getsentry/sentry-conventions#840",
 }
 
 # Session attributes are release health data, not span, log or metric attributes.
