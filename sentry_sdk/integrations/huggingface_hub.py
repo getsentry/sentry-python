@@ -3,7 +3,7 @@ import sys
 from functools import wraps
 from typing import TYPE_CHECKING, cast
 
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.ai.utils import set_data_normalized
@@ -91,30 +91,30 @@ def _wrap_huggingface_task(f: "Callable[..., Any]", op: str) -> "Callable[..., A
         span = sentry_sdk.start_span(
             name=f"{operation_name} {model}",
             attributes={
-                ATTRIBUTE_NAMES.SENTRY_OP: op,
-                ATTRIBUTE_NAMES.SENTRY_ORIGIN: HuggingfaceHubIntegration.origin,
+                ATTRIBUTE.SENTRY_OP: op,
+                ATTRIBUTE.SENTRY_ORIGIN: HuggingfaceHubIntegration.origin,
             },
         )
 
-        span.set_attribute(ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME, operation_name)
+        span.set_attribute(ATTRIBUTE.GEN_AI_OPERATION_NAME, operation_name)
 
         if model:
-            span.set_attribute(ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL, model)
+            span.set_attribute(ATTRIBUTE.GEN_AI_REQUEST_MODEL, model)
 
         attribute_mapping = {
-            "frequency_penalty": ATTRIBUTE_NAMES.GEN_AI_REQUEST_FREQUENCY_PENALTY,
-            "max_tokens": ATTRIBUTE_NAMES.GEN_AI_REQUEST_MAX_TOKENS,
-            "presence_penalty": ATTRIBUTE_NAMES.GEN_AI_REQUEST_PRESENCE_PENALTY,
-            "temperature": ATTRIBUTE_NAMES.GEN_AI_REQUEST_TEMPERATURE,
-            "top_p": ATTRIBUTE_NAMES.GEN_AI_REQUEST_TOP_P,
-            "top_k": ATTRIBUTE_NAMES.GEN_AI_REQUEST_TOP_K,
-            "stream": ATTRIBUTE_NAMES.GEN_AI_RESPONSE_STREAMING,
+            "frequency_penalty": ATTRIBUTE.GEN_AI_REQUEST_FREQUENCY_PENALTY,
+            "max_tokens": ATTRIBUTE.GEN_AI_REQUEST_MAX_TOKENS,
+            "presence_penalty": ATTRIBUTE.GEN_AI_REQUEST_PRESENCE_PENALTY,
+            "temperature": ATTRIBUTE.GEN_AI_REQUEST_TEMPERATURE,
+            "top_p": ATTRIBUTE.GEN_AI_REQUEST_TOP_P,
+            "top_k": ATTRIBUTE.GEN_AI_REQUEST_TOP_K,
+            "stream": ATTRIBUTE.GEN_AI_RESPONSE_STREAMING,
         }
 
         if client.options["data_collection"]["gen_ai"]["inputs"]:
-            attribute_mapping["tools"] = ATTRIBUTE_NAMES.GEN_AI_REQUEST_AVAILABLE_TOOLS
+            attribute_mapping["tools"] = ATTRIBUTE.GEN_AI_REQUEST_AVAILABLE_TOOLS
             set_data_normalized(
-                span, ATTRIBUTE_NAMES.GEN_AI_REQUEST_MESSAGES, prompt, unpack=False
+                span, ATTRIBUTE.GEN_AI_REQUEST_MESSAGES, prompt, unpack=False
             )
 
         for attribute, span_attribute in attribute_mapping.items():
@@ -182,14 +182,12 @@ def _wrap_huggingface_task(f: "Callable[..., Any]", op: str) -> "Callable[..., A
                         response_text_buffer.append(choice.message.content)
 
             if response_model is not None:
-                span.set_attribute(
-                    ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL, response_model
-                )
+                span.set_attribute(ATTRIBUTE.GEN_AI_RESPONSE_MODEL, response_model)
 
             if finish_reason is not None:
                 set_data_normalized(
                     span,
-                    ATTRIBUTE_NAMES.GEN_AI_RESPONSE_FINISH_REASONS,
+                    ATTRIBUTE.GEN_AI_RESPONSE_FINISH_REASONS,
                     finish_reason,
                 )
 
@@ -197,7 +195,7 @@ def _wrap_huggingface_task(f: "Callable[..., Any]", op: str) -> "Callable[..., A
                 if client.options["data_collection"]["gen_ai"]["outputs"]:
                     set_data_normalized(
                         span,
-                        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS,
+                        ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS,
                         tool_calls,
                         unpack=False,
                     )
@@ -208,25 +206,25 @@ def _wrap_huggingface_task(f: "Callable[..., Any]", op: str) -> "Callable[..., A
                     if client.options["data_collection"]["gen_ai"]["outputs"]:
                         set_data_normalized(
                             span,
-                            ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT,
+                            ATTRIBUTE.GEN_AI_RESPONSE_TEXT,
                             text_response,
                         )
 
             if usage is not None:
                 if usage is not None and usage.prompt_tokens is not None:
                     span.set_attribute(
-                        ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS, usage.prompt_tokens
+                        ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS, usage.prompt_tokens
                     )
 
                 if usage is not None and usage.completion_tokens is not None:
                     span.set_attribute(
-                        ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS,
+                        ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS,
                         usage.completion_tokens,
                     )
 
                 if usage is not None and usage.total_tokens is not None:
                     span.set_attribute(
-                        ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS, usage.total_tokens
+                        ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS, usage.total_tokens
                     )
 
                 elif (
@@ -235,12 +233,12 @@ def _wrap_huggingface_task(f: "Callable[..., Any]", op: str) -> "Callable[..., A
                     and usage.completion_tokens is not None
                 ):
                     span.set_attribute(
-                        ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS,
+                        ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS,
                         usage.prompt_tokens + usage.completion_tokens,
                     )
             elif tokens_used > 0:
                 span.set_attribute(
-                    ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS,
+                    ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS,
                     tokens_used,
                 )
 
@@ -290,7 +288,7 @@ def _wrap_huggingface_task(f: "Callable[..., Any]", op: str) -> "Callable[..., A
                         if finish_reason is not None:
                             set_data_normalized(
                                 span,
-                                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_FINISH_REASONS,
+                                ATTRIBUTE.GEN_AI_RESPONSE_FINISH_REASONS,
                                 finish_reason,
                             )
 
@@ -300,13 +298,13 @@ def _wrap_huggingface_task(f: "Callable[..., Any]", op: str) -> "Callable[..., A
                                 if text_response:
                                     set_data_normalized(
                                         span,
-                                        ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT,
+                                        ATTRIBUTE.GEN_AI_RESPONSE_TEXT,
                                         text_response,
                                     )
 
                         if tokens_used > 0:
                             span.set_attribute(
-                                ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS, tokens_used
+                                ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS, tokens_used
                             )
 
                     span.__exit__(None, None, None)
@@ -372,13 +370,13 @@ def _wrap_huggingface_task(f: "Callable[..., Any]", op: str) -> "Callable[..., A
                     with capture_internal_exceptions():
                         if response_model is not None:
                             span.set_attribute(
-                                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_MODEL, response_model
+                                ATTRIBUTE.GEN_AI_RESPONSE_MODEL, response_model
                             )
 
                         if finish_reason is not None:
                             set_data_normalized(
                                 span,
-                                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_FINISH_REASONS,
+                                ATTRIBUTE.GEN_AI_RESPONSE_FINISH_REASONS,
                                 finish_reason,
                             )
 
@@ -389,7 +387,7 @@ def _wrap_huggingface_task(f: "Callable[..., Any]", op: str) -> "Callable[..., A
                         ):
                             set_data_normalized(
                                 span,
-                                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TOOL_CALLS,
+                                ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS,
                                 tool_calls,
                                 unpack=False,
                             )
@@ -402,7 +400,7 @@ def _wrap_huggingface_task(f: "Callable[..., Any]", op: str) -> "Callable[..., A
                             if text_response:
                                 set_data_normalized(
                                     span,
-                                    ATTRIBUTE_NAMES.GEN_AI_RESPONSE_TEXT,
+                                    ATTRIBUTE.GEN_AI_RESPONSE_TEXT,
                                     text_response,
                                 )
 
@@ -412,19 +410,19 @@ def _wrap_huggingface_task(f: "Callable[..., Any]", op: str) -> "Callable[..., A
 
                         if usage.prompt_tokens is not None:
                             span.set_attribute(
-                                ATTRIBUTE_NAMES.GEN_AI_USAGE_INPUT_TOKENS,
+                                ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS,
                                 usage.prompt_tokens,
                             )
 
                         if usage.completion_tokens is not None:
                             span.set_attribute(
-                                ATTRIBUTE_NAMES.GEN_AI_USAGE_OUTPUT_TOKENS,
+                                ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS,
                                 usage.completion_tokens,
                             )
 
                         if usage.total_tokens is not None:
                             span.set_attribute(
-                                ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS,
+                                ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS,
                                 usage.total_tokens,
                             )
                         elif (
@@ -432,7 +430,7 @@ def _wrap_huggingface_task(f: "Callable[..., Any]", op: str) -> "Callable[..., A
                             and usage.completion_tokens is not None
                         ):
                             span.set_attribute(
-                                ATTRIBUTE_NAMES.GEN_AI_USAGE_TOTAL_TOKENS,
+                                ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS,
                                 usage.prompt_tokens + usage.completion_tokens,
                             )
 

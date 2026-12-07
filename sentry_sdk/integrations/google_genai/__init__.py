@@ -7,7 +7,7 @@ from typing import (
     List,
 )
 
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.consts import OP
@@ -82,12 +82,12 @@ def _wrap_generate_content_stream(f: "Callable[..., Any]") -> "Callable[..., Any
         chat_span = sentry_sdk.start_span(
             name=f"chat {model_name}",
             attributes={
-                ATTRIBUTE_NAMES.SENTRY_OP: OP.GEN_AI_CHAT,
-                ATTRIBUTE_NAMES.SENTRY_ORIGIN: ORIGIN,
-                ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME: "chat",
-                ATTRIBUTE_NAMES.GEN_AI_PROVIDER_NAME: GEN_AI_SYSTEM,
-                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL: model_name,
-                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_STREAMING: True,
+                ATTRIBUTE.SENTRY_OP: OP.GEN_AI_CHAT,
+                ATTRIBUTE.SENTRY_ORIGIN: ORIGIN,
+                ATTRIBUTE.GEN_AI_OPERATION_NAME: "chat",
+                ATTRIBUTE.GEN_AI_PROVIDER_NAME: GEN_AI_SYSTEM,
+                ATTRIBUTE.GEN_AI_REQUEST_MODEL: model_name,
+                ATTRIBUTE.GEN_AI_RESPONSE_STREAMING: True,
             },
         )
 
@@ -146,12 +146,12 @@ def _wrap_async_generate_content_stream(
         chat_span = sentry_sdk.start_span(
             name=f"chat {model_name}",
             attributes={
-                ATTRIBUTE_NAMES.SENTRY_OP: OP.GEN_AI_CHAT,
-                ATTRIBUTE_NAMES.SENTRY_ORIGIN: ORIGIN,
-                ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME: "chat",
-                ATTRIBUTE_NAMES.GEN_AI_PROVIDER_NAME: GEN_AI_SYSTEM,
-                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL: model_name,
-                ATTRIBUTE_NAMES.GEN_AI_RESPONSE_STREAMING: True,
+                ATTRIBUTE.SENTRY_OP: OP.GEN_AI_CHAT,
+                ATTRIBUTE.SENTRY_ORIGIN: ORIGIN,
+                ATTRIBUTE.GEN_AI_OPERATION_NAME: "chat",
+                ATTRIBUTE.GEN_AI_PROVIDER_NAME: GEN_AI_SYSTEM,
+                ATTRIBUTE.GEN_AI_REQUEST_MODEL: model_name,
+                ATTRIBUTE.GEN_AI_RESPONSE_STREAMING: True,
             },
         )
 
@@ -206,11 +206,11 @@ def _wrap_generate_content(f: "Callable[..., Any]") -> "Callable[..., Any]":
         with sentry_sdk.start_span(
             name=f"chat {model_name}",
             attributes={
-                ATTRIBUTE_NAMES.SENTRY_OP: OP.GEN_AI_CHAT,
-                ATTRIBUTE_NAMES.SENTRY_ORIGIN: ORIGIN,
-                ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME: "chat",
-                ATTRIBUTE_NAMES.GEN_AI_PROVIDER_NAME: GEN_AI_SYSTEM,
-                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL: model_name,
+                ATTRIBUTE.SENTRY_OP: OP.GEN_AI_CHAT,
+                ATTRIBUTE.SENTRY_ORIGIN: ORIGIN,
+                ATTRIBUTE.GEN_AI_OPERATION_NAME: "chat",
+                ATTRIBUTE.GEN_AI_PROVIDER_NAME: GEN_AI_SYSTEM,
+                ATTRIBUTE.GEN_AI_REQUEST_MODEL: model_name,
             },
         ) as chat_span:
             set_span_data_for_request(
@@ -249,11 +249,11 @@ def _wrap_async_generate_content(f: "Callable[..., Any]") -> "Callable[..., Any]
         with sentry_sdk.start_span(
             name=f"chat {model_name}",
             attributes={
-                ATTRIBUTE_NAMES.SENTRY_OP: OP.GEN_AI_CHAT,
-                ATTRIBUTE_NAMES.SENTRY_ORIGIN: ORIGIN,
-                ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME: "chat",
-                ATTRIBUTE_NAMES.GEN_AI_PROVIDER_NAME: GEN_AI_SYSTEM,
-                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL: model_name,
+                ATTRIBUTE.SENTRY_OP: OP.GEN_AI_CHAT,
+                ATTRIBUTE.SENTRY_ORIGIN: ORIGIN,
+                ATTRIBUTE.GEN_AI_OPERATION_NAME: "chat",
+                ATTRIBUTE.GEN_AI_PROVIDER_NAME: GEN_AI_SYSTEM,
+                ATTRIBUTE.GEN_AI_REQUEST_MODEL: model_name,
             },
         ) as chat_span:
             set_span_data_for_request(
@@ -286,11 +286,11 @@ def _wrap_embed_content(f: "Callable[..., Any]") -> "Callable[..., Any]":
         with sentry_sdk.start_span(
             name=f"embeddings {model_name}",
             attributes={
-                ATTRIBUTE_NAMES.SENTRY_OP: OP.GEN_AI_EMBEDDINGS,
-                ATTRIBUTE_NAMES.SENTRY_ORIGIN: ORIGIN,
-                ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME: "embeddings",
-                ATTRIBUTE_NAMES.GEN_AI_PROVIDER_NAME: GEN_AI_SYSTEM,
-                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL: model_name,
+                ATTRIBUTE.SENTRY_OP: OP.GEN_AI_EMBEDDINGS,
+                ATTRIBUTE.SENTRY_ORIGIN: ORIGIN,
+                ATTRIBUTE.GEN_AI_OPERATION_NAME: "embeddings",
+                ATTRIBUTE.GEN_AI_PROVIDER_NAME: GEN_AI_SYSTEM,
+                ATTRIBUTE.GEN_AI_REQUEST_MODEL: model_name,
             },
         ) as span:
             set_span_data_for_embed_request(span, integration, contents, kwargs)
@@ -324,11 +324,11 @@ def _wrap_async_embed_content(f: "Callable[..., Any]") -> "Callable[..., Any]":
         with sentry_sdk.start_span(
             name=f"embeddings {model_name}",
             attributes={
-                ATTRIBUTE_NAMES.SENTRY_OP: OP.GEN_AI_EMBEDDINGS,
-                ATTRIBUTE_NAMES.SENTRY_ORIGIN: ORIGIN,
-                ATTRIBUTE_NAMES.GEN_AI_OPERATION_NAME: "embeddings",
-                ATTRIBUTE_NAMES.GEN_AI_PROVIDER_NAME: GEN_AI_SYSTEM,
-                ATTRIBUTE_NAMES.GEN_AI_REQUEST_MODEL: model_name,
+                ATTRIBUTE.SENTRY_OP: OP.GEN_AI_EMBEDDINGS,
+                ATTRIBUTE.SENTRY_ORIGIN: ORIGIN,
+                ATTRIBUTE.GEN_AI_OPERATION_NAME: "embeddings",
+                ATTRIBUTE.GEN_AI_PROVIDER_NAME: GEN_AI_SYSTEM,
+                ATTRIBUTE.GEN_AI_REQUEST_MODEL: model_name,
             },
         ) as span:
             set_span_data_for_embed_request(span, integration, contents, kwargs)
