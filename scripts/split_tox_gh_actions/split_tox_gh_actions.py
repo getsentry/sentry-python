@@ -20,9 +20,11 @@ import hashlib
 import re
 import sys
 from collections import defaultdict
+from collections.abc import Iterable
 from functools import reduce
 from glob import glob
 from pathlib import Path
+from typing import overload
 
 from jinja2 import Environment, FileSystemLoader
 
@@ -182,8 +184,9 @@ ENV = Environment(
 )
 
 
-def main(fail_on_changes):
+def main(fail_on_changes: bool) -> None:
     """Create one CI workflow for each framework defined in tox.ini."""
+    old_hash = None
     if fail_on_changes:
         old_hash = get_files_hash()
 
@@ -225,7 +228,7 @@ def main(fail_on_changes):
     print("All done. Have a nice day!")
 
 
-def parse_tox():
+def parse_tox() -> dict[str, list[str]]:
     config = configparser.ConfigParser()
     config.read(TOX_FILE)
     lines = [
@@ -234,7 +237,7 @@ def parse_tox():
         if line.strip() and not line.strip().startswith("#")
     ]
 
-    py_versions = defaultdict(set)
+    py_versions: defaultdict[str, set[str]] = defaultdict(set)
 
     parsed_correctly = True
 
@@ -269,18 +272,16 @@ def parse_tox():
     if not parsed_correctly:
         raise RuntimeError("Failed to parse tox.ini")
 
-    py_versions = _normalize_py_versions(py_versions)
-
-    return py_versions
+    return _normalize_py_versions(py_versions)
 
 
-def find_frameworks_missing_from_groups(py_versions):
+def find_frameworks_missing_from_groups(py_versions: dict[str, list[str]]) -> set[str]:
     frameworks_in_a_group = _union(GROUPS.values())
     all_frameworks = set(py_versions)
     return all_frameworks - frameworks_in_a_group
 
 
-def _version_key(v):
+def _version_key(v: str) -> tuple[int, int, int]:
     major_version, minor_version_and_suffix = v.split(".")
     if minor_version_and_suffix.endswith("t"):
         return int(major_version), int(minor_version_and_suffix.rstrip("t")), 1
@@ -288,15 +289,24 @@ def _version_key(v):
     return int(major_version), int(minor_version_and_suffix), 0
 
 
-def _normalize_py_versions(py_versions):
-    def replace_and_sort(versions):
+@overload
+def _normalize_py_versions(
+    py_versions: dict[str, set[str]],
+) -> dict[str, list[str]]: ...
+@overload
+def _normalize_py_versions(py_versions: set[str]) -> list[str]: ...
+def _normalize_py_versions(
+    py_versions: dict[str, set[str]] | set[str],
+) -> dict[str, list[str]] | list[str]:
+    def replace_and_sort(versions: set[str]) -> list[str]:
         return sorted(
             [py.replace("py", "") for py in versions],
             key=_version_key,
         )
 
+    normalized: dict[str, list[str]] | list[str]
     if isinstance(py_versions, dict):
-        normalized = defaultdict(set)
+        normalized = defaultdict(list)
         normalized |= {
             framework: replace_and_sort(versions)
             for framework, versions in py_versions.items()
@@ -308,7 +318,7 @@ def _normalize_py_versions(py_versions):
     return normalized
 
 
-def get_files_hash():
+def get_files_hash() -> str:
     """Calculate a hash of all the yaml configuration files"""
     hasher = hashlib.md5()
     files = sorted(glob((OUT_DIR / "test-integrations-*.yml").as_posix()))
@@ -321,14 +331,16 @@ def get_files_hash():
     return hasher.hexdigest()
 
 
-def _union(seq):
-    return reduce(lambda x, y: set(x) | set(y), seq)
+def _union(seq: Iterable[list[str]]) -> set[str]:
+    return reduce(lambda x, y: set(x) | set(y), seq, set())
 
 
-def render_template(group, frameworks, py_versions):
+def render_template(
+    group: str, frameworks: list[str], py_versions: dict[str, list[str]]
+) -> str:
     template = ENV.get_template("base.jinja")
 
-    py_versions_final = set()
+    py_versions_final: set[str] = set()
     for framework in frameworks:
         py_versions_final |= set(py_versions[framework])
 
@@ -351,7 +363,7 @@ def render_template(group, frameworks, py_versions):
     return rendered
 
 
-def render_orchestrator():
+def render_orchestrator() -> str:
     template = ENV.get_template("test_orchestrator.jinja")
     context = {
         "orchestrated_groups": [
@@ -368,11 +380,11 @@ def render_orchestrator():
     return rendered
 
 
-def postprocess_template(rendered):
+def postprocess_template(rendered: str) -> str:
     return "\n".join([line for line in rendered.split("\n") if line.strip()]) + "\n"
 
 
-def write_file(contents, group):
+def write_file(contents: str, group: str) -> Path:
     group = group.lower().replace(" ", "-")
     outfile = OUT_DIR / f"test-integrations-{group}.yml"
 
@@ -382,7 +394,7 @@ def write_file(contents, group):
     return outfile
 
 
-def write_orchestrator(contents):
+def write_orchestrator(contents: str) -> Path:
     outfile = OUT_DIR / "test.yml"
 
     with open(outfile, "w") as file:
