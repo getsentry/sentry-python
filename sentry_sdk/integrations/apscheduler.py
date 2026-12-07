@@ -31,7 +31,7 @@ try:
     from apscheduler.triggers.cron.expressions import AllExpression, RangeExpression
     from apscheduler.triggers.interval import IntervalTrigger
 except ImportError:
-    raise DidNotEnable("APScheduler is not installed, or is not version 3.x")
+    raise DidNotEnable("APScheduler is not installed or incompatible")
 
 
 _GENERATED_JOB_ID = re.compile(r"[0-9a-f]{32}")

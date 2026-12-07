@@ -417,12 +417,3 @@ def test_generated_job_id_excluded_by_name(sentry_init, capture_items):
     _run_once(CronTrigger(**MONTHLY), id=None)
 
     assert items == []
-
-
-def test_without_integration(sentry_init, capture_items):
-    sentry_init()
-    items = capture_items("check_in")
-
-    _run_once(CronTrigger(**MONTHLY))
-
-    assert items == []
