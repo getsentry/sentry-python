@@ -859,3 +859,42 @@ async def test_db_data_on_spans(sentry_init, capture_items):
     assert data.get(SPANDATA.SERVER_PORT) == MYSQL_PORT
     assert data.get(SPANDATA.DB_NAMESPACE) == MYSQL_DB
     assert data.get(SPANDATA.DB_USER) == MYSQL_USER
+
+
+@pytest.mark.asyncio
+async def test_ignore_spans_db_attributes(sentry_init, capture_items):
+    insert_query = "INSERT INTO users(name, password, dob) VALUES (%s, %s, %s)"
+    sentry_init(
+        integrations=[AioMySQLIntegration()],
+        traces_sample_rate=1.0,
+        ignore_spans=[
+            {"name": "SELECT 1", "attributes": {"db.system.name": "mysql"}},
+            {"name": insert_query, "attributes": {"db.system.name": "mysql"}},
+        ],
+    )
+
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name="test_segment"):
+        conn = await aiomysql.connect(**_connect_args())
+
+        async with conn.cursor() as cur:
+            await cur.execute("SELECT 1")
+            await cur.execute("SELECT 2")
+            await cur.executemany(
+                insert_query,
+                [("Bob", "secret_pw", "1984-03-01"), ("Alice", "pw", "1990-12-25")],
+            )
+
+        conn.close()
+
+    sentry_sdk.flush()
+
+    db_span_names = {
+        item.payload["name"]
+        for item in items
+        if item.payload["attributes"].get("sentry.origin") == "auto.db.aiomysql"
+    }
+    assert "SELECT 2" in db_span_names
+    assert "SELECT 1" not in db_span_names
+    assert insert_query not in db_span_names

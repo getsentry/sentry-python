@@ -23,6 +23,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from typing import Any, ContextManager, Optional
 
+    from sentry_sdk._types import Attributes
+
 
 class SqlalchemyIntegration(Integration):
     identifier = "sqlalchemy"
@@ -47,6 +49,10 @@ def _before_cursor_execute(
     executemany: bool,
     *args: "Any",
 ) -> None:
+    db_attributes: "Attributes" = {}
+    with capture_internal_exceptions():
+        db_attributes = _get_db_attributes(conn)
+
     ctx_mgr = record_sql_queries(
         cursor,
         statement,
@@ -54,13 +60,13 @@ def _before_cursor_execute(
         paramstyle=context and context.dialect and context.dialect.paramstyle or None,
         executemany=executemany,
         span_origin=SqlalchemyIntegration.origin,
+        attributes=db_attributes,
     )
     context._sentry_sql_span_manager = ctx_mgr
 
     span = ctx_mgr.__enter__()
 
     if span is not None:
-        _set_db_data(span, conn)
         context._sentry_sql_span = span
 
 
@@ -144,30 +150,33 @@ def _get_db_system(name: str) -> "Optional[str]":
     return None
 
 
-def _set_db_data(span: "Span", conn: "Any") -> None:
-    db_system = _get_db_system(conn.engine.name)
+def _get_db_attributes(conn: "Any") -> "Attributes":
+    attributes: "Attributes" = {}
 
+    db_system = _get_db_system(conn.engine.name)
     if db_system is not None:
-        span.set_attribute(SPANDATA.DB_SYSTEM_NAME, db_system)
+        attributes[SPANDATA.DB_SYSTEM_NAME] = db_system
 
     try:
         driver = conn.dialect.driver
         if driver:
-            span.set_attribute(SPANDATA.DB_DRIVER_NAME, driver)
+            attributes[SPANDATA.DB_DRIVER_NAME] = driver
     except Exception:
         pass
 
     if conn.engine.url is None:
-        return
+        return attributes
 
     db_name = conn.engine.url.database
     if db_name is not None:
-        span.set_attribute(SPANDATA.DB_NAMESPACE, db_name)
+        attributes[SPANDATA.DB_NAMESPACE] = db_name
 
     server_address = conn.engine.url.host
     if server_address is not None:
-        span.set_attribute(SPANDATA.SERVER_ADDRESS, server_address)
+        attributes[SPANDATA.SERVER_ADDRESS] = server_address
 
     server_port = conn.engine.url.port
     if server_port is not None:
-        span.set_attribute(SPANDATA.SERVER_PORT, server_port)
+        attributes[SPANDATA.SERVER_PORT] = server_port
+
+    return attributes

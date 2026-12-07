@@ -723,3 +723,33 @@ def test_span_origin(
 
     assert spans[0]["attributes"]["sentry.origin"] == "auto.db.sqlalchemy"
     assert spans[1]["attributes"]["sentry.origin"] == "manual"
+
+
+def test_ignore_spans_db_attributes(sentry_init, capture_items, tmp_path):
+    sentry_init(
+        integrations=[SqlalchemyIntegration()],
+        traces_sample_rate=1.0,
+        ignore_spans=[{"attributes": {"db.namespace": ":memory:"}}],
+    )
+
+    ignored_engine = create_engine("sqlite:///:memory:")
+    db_path = str(tmp_path / "test.db")
+    kept_engine = create_engine(f"sqlite:///{db_path}")
+
+    items = capture_items("span")
+    with sentry_sdk.start_span(name="custom parent"):
+        with ignored_engine.connect() as con:
+            con.execute(text("SELECT 0"))
+        with kept_engine.connect() as con:
+            con.execute(text("SELECT 1"))
+
+    sentry_sdk.flush()
+
+    db_spans = [
+        item.payload
+        for item in items
+        if item.payload["attributes"].get("sentry.op") == "db"
+    ]
+    assert len(db_spans) == 1
+    assert db_spans[0]["name"] == "SELECT 1"
+    assert db_spans[0]["attributes"]["db.namespace"] == db_path

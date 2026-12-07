@@ -4,13 +4,15 @@ from typing import TYPE_CHECKING, TypeVar
 import sentry_sdk
 from sentry_sdk.consts import OP, SPANDATA
 from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
-from sentry_sdk.traces import Span
+from sentry_sdk.utils import capture_internal_exceptions
 
 # Hack to get new Python features working in older versions
 # without introducing a hard dependency on `typing_extensions`
 # from: https://stackoverflow.com/a/71944042/300572
 if TYPE_CHECKING:
     from typing import Any, Callable, Optional, ParamSpec
+
+    from sentry_sdk._types import Attributes
 else:
     # Fake ParamSpec
     class ParamSpec:
@@ -49,9 +51,6 @@ class ClickhouseDriverIntegration(Integration):
         # Every query is done using the Connection's `send_query` function
         Connection.send_query = _wrap_start(Connection.send_query)
 
-        # If the query contains parameters then the send_data function is used to send those parameters to clickhouse
-        _wrap_send_data()
-
         # Every query ends either with the Client's `receive_end_of_query` (no result expected)
         # or its `receive_result` (result expected)
         Client.receive_end_of_query = _wrap_end(Client.receive_end_of_query)
@@ -79,9 +78,14 @@ def _wrap_start(f: "Callable[P, T]") -> "Callable[P, T]":
 
         span = None
         if sentry_sdk.get_current_span() is not None:
+            db_attributes: "Attributes" = {}
+            with capture_internal_exceptions():
+                db_attributes = _get_db_attributes(connection)
+
             span = sentry_sdk.start_span(
                 name=query,
                 attributes={
+                    **db_attributes,
                     "sentry.op": OP.DB,
                     "sentry.origin": ClickhouseDriverIntegration.origin,
                     SPANDATA.DB_QUERY_TEXT: str(query),
@@ -99,9 +103,6 @@ def _wrap_start(f: "Callable[P, T]") -> "Callable[P, T]":
         }
 
         connection._sentry_span = span
-
-        if span is not None:
-            _set_db_data(span, connection)
 
         # run the original code
         ret = f(*args, **kwargs)
@@ -144,29 +145,12 @@ def _wrap_end(f: "Callable[P, T]") -> "Callable[P, T]":
     return _inner_end
 
 
-def _wrap_send_data() -> None:
-    original_send_data = Client.send_data
-
-    def _inner_send_data(  # type: ignore[no-untyped-def] # clickhouse-driver does not type send_data
-        self, sample_block, data, types_check=False, columnar=False, *args, **kwargs
-    ):
-        span: "Optional[Span]" = getattr(self.connection, "_sentry_span", None)
-
-        _set_db_data(span, self.connection)
-        return original_send_data(
-            self, sample_block, data, types_check, columnar, *args, **kwargs
-        )
-
-    Client.send_data = _inner_send_data
-
-
-def _set_db_data(span: "Optional[Span]", connection: "Connection") -> None:
-    if span is None:
-        return
-
-    span.set_attribute(SPANDATA.DB_SYSTEM_NAME, "clickhouse")
-    span.set_attribute(SPANDATA.DB_NAMESPACE, connection.database)
-    span.set_attribute(SPANDATA.DB_DRIVER_NAME, "clickhouse-driver")
-    span.set_attribute(SPANDATA.SERVER_ADDRESS, connection.host)
-    span.set_attribute(SPANDATA.SERVER_PORT, connection.port)
-    span.set_attribute(SPANDATA.DB_USER, connection.user)
+def _get_db_attributes(connection: "Connection") -> "Attributes":
+    return {
+        SPANDATA.DB_SYSTEM_NAME: "clickhouse",
+        SPANDATA.DB_NAMESPACE: connection.database,
+        SPANDATA.DB_DRIVER_NAME: "clickhouse-driver",
+        SPANDATA.SERVER_ADDRESS: connection.host,
+        SPANDATA.SERVER_PORT: connection.port,
+        SPANDATA.DB_USER: connection.user,
+    }

@@ -1073,3 +1073,39 @@ async def test_cursor_fetch_methods_create_spans(
             span,
             "test_cursor_fetch_methods_create_spans",
         )
+
+
+@pytest.mark.asyncio
+async def test_ignore_spans_db_attributes(sentry_init, capture_items) -> None:
+    sentry_init(
+        integrations=[AsyncPGIntegration()],
+        traces_sample_rate=1.0,
+        ignore_spans=[
+            {"name": "SELECT 1", "attributes": {"db.namespace": PG_NAME}},
+            {"name": "SELECT 2", "attributes": {"db.namespace": PG_NAME}},
+        ],
+    )
+
+    items = capture_items("span")
+    with sentry_sdk.start_span(name="test_segment"):
+        conn: Connection = await connect(PG_CONNECTION_URI)
+
+        await conn.fetch("SELECT 1")
+        await conn.fetch("SELECT 3")
+
+        async with conn.transaction():
+            async for _ in conn.cursor("SELECT 2"):
+                pass
+
+        await conn.close()
+
+    sentry_sdk.flush()
+
+    db_span_names = {
+        item.payload["name"]
+        for item in items
+        if item.payload["attributes"].get("sentry.origin") == "auto.db.asyncpg"
+    }
+    assert "SELECT 3" in db_span_names
+    assert "SELECT 1" not in db_span_names
+    assert "SELECT 2" not in db_span_names

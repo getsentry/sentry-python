@@ -3,7 +3,7 @@ from datetime import datetime
 
 import pytest
 from django.contrib.auth.models import User
-from django.db import connections
+from django.db import connections, transaction
 
 try:
     from django.urls import reverse
@@ -1014,3 +1014,35 @@ VALUES ('password', false, %s, %s, %s, %s, false, true, %s);"""
     # Verify queries and rollback statements are siblings
     for insert_span in insert_spans:
         assert rollback_span["parent_span_id"] == insert_span["parent_span_id"]
+
+
+@pytest.mark.forked
+@pytest_mark_django_db_decorator(transaction=True)
+def test_ignore_spans_db_attributes(sentry_init, capture_items):
+    sentry_init(
+        integrations=[DjangoIntegration(db_transaction_spans=True)],
+        traces_sample_rate=1.0,
+        ignore_spans=[
+            {"name": "SELECT 1", "attributes": {SPANDATA.DB_SYSTEM_NAME: "sqlite"}},
+            {"attributes": {SPANDATA.DB_OPERATION_NAME: SPANNAME.DB_COMMIT}},
+        ],
+    )
+
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name="custom parent"):
+        with transaction.atomic():
+            with connections["default"].cursor() as cursor:
+                cursor.execute("SELECT 1")
+                cursor.execute("SELECT 2")
+
+    sentry_sdk.flush()
+
+    db_span_names = [
+        item.payload["name"]
+        for item in items
+        if item.payload["attributes"].get("sentry.origin") == "auto.db.django"
+    ]
+    assert "SELECT 2" in db_span_names
+    assert "SELECT 1" not in db_span_names
+    assert SPANNAME.DB_COMMIT not in db_span_names
