@@ -4,7 +4,19 @@
 #
 # See scripts/populate_tox/README.md for more info on the format and examples.
 
-TEST_SUITE_CONFIG = {
+from typing import NotRequired, TypedDict
+
+
+class SuiteConfig(TypedDict):
+    package: str
+    deps: NotRequired[dict[str, list[str]]]
+    python: NotRequired[str | dict[str, str]]
+    include: NotRequired[str]
+    integration_name: NotRequired[str]
+    num_versions: NotRequired[int]
+
+
+TEST_SUITE_CONFIG: dict[str, SuiteConfig] = {
     "aiohttp": {
         "package": "aiohttp",
         "deps": {

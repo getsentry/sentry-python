@@ -96,7 +96,7 @@ uv run ruff format tests sentry_sdk
 We use `mypy` for typing our codebase. Use the following command to typecheck the source and the tests:
 
 ```
-uv run --group typing mypy sentry_sdk tests
+uv run --group typing mypy sentry_sdk tests scripts/populate_tox/populate_tox.py scripts/split_tox_gh_actions/split_tox_gh_actions.py scripts/update_integration_support.py
 ```
 
 ##### Install Coding Style Prek Hooks
