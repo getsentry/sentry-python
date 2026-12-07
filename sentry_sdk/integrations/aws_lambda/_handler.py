@@ -9,7 +9,7 @@ from urllib.parse import urlencode
 from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
-from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.consts import OP
 from sentry_sdk.data_collection import _apply_key_value_collection_filtering
 from sentry_sdk.integrations._wsgi_common import _filter_headers
 from sentry_sdk.integrations.aws_lambda._request import (
@@ -191,9 +191,9 @@ def _wrap_handler(handler: "F") -> "F":
                 filtered_headers = _filter_headers(headers)
             for header, header_value in filtered_headers.items():
                 with capture_internal_exceptions():
-                    header_attributes[
-                        f"{SPANDATA.HTTP_REQUEST_HEADER}.{header.lower()}"
-                    ] = [header_value]
+                    header_attributes[f"http.request.header.{header.lower()}"] = [
+                        header_value
+                    ]
 
             additional_attributes: "dict[str, Any]" = {}
             if "httpMethod" in request_data:

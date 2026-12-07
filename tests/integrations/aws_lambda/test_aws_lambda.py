@@ -10,7 +10,7 @@ import yaml
 from aws_cdk import App
 from sentry_conventions.attributes import ATTRIBUTE
 
-from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.consts import OP
 from sentry_sdk.integrations.aws_lambda.consts import (
     CLOUD_PLATFORM,
     CLOUD_PROVIDER,
@@ -424,27 +424,17 @@ def test_request_data_with_data_collection_allowlist(lambda_client, test_environ
 
     assert _get_span_attr(attrs, ATTRIBUTE.HTTP_REQUEST_METHOD) == "GET"
     # Allowlisted, non-sensitive headers pass through.
-    assert _get_span_attr(attrs, f"{SPANDATA.HTTP_REQUEST_HEADER}.user-agent") == [
-        "custom"
-    ]
-    assert _get_span_attr(attrs, f"{SPANDATA.HTTP_REQUEST_HEADER}.x-allow-me") == [
-        "yes"
-    ]
+    assert _get_span_attr(attrs, "http.request.header.user-agent") == ["custom"]
+    assert _get_span_attr(attrs, "http.request.header.x-allow-me") == ["yes"]
     # Not allowlisted -> filtered.
-    assert _get_span_attr(attrs, f"{SPANDATA.HTTP_REQUEST_HEADER}.host") == [
+    assert _get_span_attr(attrs, "http.request.header.host") == ["[Filtered]"]
+    assert _get_span_attr(attrs, "http.request.header.x-forwarded-proto") == [
         "[Filtered]"
     ]
-    assert _get_span_attr(
-        attrs, f"{SPANDATA.HTTP_REQUEST_HEADER}.x-forwarded-proto"
-    ) == ["[Filtered]"]
     # Allowlisted but sensitive -> still filtered.
-    assert _get_span_attr(attrs, f"{SPANDATA.HTTP_REQUEST_HEADER}.authorization") == [
-        "[Filtered]"
-    ]
+    assert _get_span_attr(attrs, "http.request.header.authorization") == ["[Filtered]"]
     # Not allowlisted, and cookies are always filtered.
-    assert _get_span_attr(attrs, f"{SPANDATA.HTTP_REQUEST_HEADER}.cookie") == [
-        "[Filtered]"
-    ]
+    assert _get_span_attr(attrs, "http.request.header.cookie") == ["[Filtered]"]
 
 
 def test_request_data_with_data_collection_denylist(lambda_client, test_environment):
@@ -489,27 +479,19 @@ def test_request_data_with_data_collection_denylist(lambda_client, test_environm
 
     assert _get_span_attr(attrs, ATTRIBUTE.HTTP_REQUEST_METHOD) == "GET"
     # Not denied by any term -> pass through.
-    assert _get_span_attr(attrs, f"{SPANDATA.HTTP_REQUEST_HEADER}.host") == [
+    assert _get_span_attr(attrs, "http.request.header.host") == [
         "iwsz2c7uwi.execute-api.us-east-1.amazonaws.com"
     ]
-    assert _get_span_attr(attrs, f"{SPANDATA.HTTP_REQUEST_HEADER}.x-custom") == [
-        "keep-me"
-    ]
+    assert _get_span_attr(attrs, "http.request.header.x-custom") == ["keep-me"]
     # Denied by custom terms.
-    assert _get_span_attr(attrs, f"{SPANDATA.HTTP_REQUEST_HEADER}.user-agent") == [
+    assert _get_span_attr(attrs, "http.request.header.user-agent") == ["[Filtered]"]
+    assert _get_span_attr(attrs, "http.request.header.x-forwarded-proto") == [
         "[Filtered]"
     ]
-    assert _get_span_attr(
-        attrs, f"{SPANDATA.HTTP_REQUEST_HEADER}.x-forwarded-proto"
-    ) == ["[Filtered]"]
     # Denied by the built-in sensitive denylist.
-    assert _get_span_attr(attrs, f"{SPANDATA.HTTP_REQUEST_HEADER}.authorization") == [
-        "[Filtered]"
-    ]
+    assert _get_span_attr(attrs, "http.request.header.authorization") == ["[Filtered]"]
     # Cookies are always filtered.
-    assert _get_span_attr(attrs, f"{SPANDATA.HTTP_REQUEST_HEADER}.cookie") == [
-        "[Filtered]"
-    ]
+    assert _get_span_attr(attrs, "http.request.header.cookie") == ["[Filtered]"]
 
 
 def test_request_data_with_data_collection_off(lambda_client, test_environment):
@@ -553,9 +535,7 @@ def test_request_data_with_data_collection_off(lambda_client, test_environment):
 
     assert _get_span_attr(attrs, ATTRIBUTE.HTTP_REQUEST_METHOD) == "GET"
     # With request headers collection turned off, no header attributes are collected.
-    header_attrs = [
-        k for k in attrs if k.startswith(f"{SPANDATA.HTTP_REQUEST_HEADER}.")
-    ]
+    header_attrs = [k for k in attrs if k.startswith("http.request.header.")]
     assert header_attrs == []
 
 
@@ -1252,12 +1232,10 @@ def test_request_attributes(lambda_client, test_environment):
         _get_span_attr(attrs, ATTRIBUTE.URL_QUERY)
         == "foo=bar&a-complicated-value=a%3Db%26c%3Dd"
     )
-    assert _get_span_attr(attrs, f"{SPANDATA.HTTP_REQUEST_HEADER}.content-type") == [
+    assert _get_span_attr(attrs, "http.request.header.content-type") == [
         "application/json"
     ]
-    assert _get_span_attr(attrs, f"{SPANDATA.HTTP_REQUEST_HEADER}.accept") == [
-        "text/html"
-    ]
+    assert _get_span_attr(attrs, "http.request.header.accept") == ["text/html"]
     assert (
         _get_span_attr(attrs, ATTRIBUTE.FAAS_NAME)
         == "BasicOkSpanStreamingDataCollection"
