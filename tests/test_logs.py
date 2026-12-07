@@ -1,5 +1,6 @@
 import os
 import sys
+import threading
 import time
 from unittest import mock
 
@@ -795,12 +796,12 @@ def test_reentrant_add_does_not_deadlock(sentry_init, capture_envelopes):
     reentrant_add_called = False
     original_add_to_envelope = batcher._add_to_envelope
 
-    def add_to_envelope_with_reentrant_add(envelope):
+    def add_to_envelope_with_reentrant_add(envelope, items):
         nonlocal reentrant_add_called
         # Simulate a GC warning routing back into add() during flush
         batcher.add({"fake": "log"})
         reentrant_add_called = True
-        original_add_to_envelope(envelope)
+        original_add_to_envelope(envelope, items)
 
     batcher._add_to_envelope = add_to_envelope_with_reentrant_add
 
@@ -810,6 +811,87 @@ def test_reentrant_add_does_not_deadlock(sentry_init, capture_envelopes):
     assert reentrant_add_called
     # If the re-entrancy guard didn't work, this test would hang and it'd
     # eventually be timed out by pytest-timeout
+
+
+def test_flush_serializes_outside_the_batcher_lock(
+    sentry_init, capture_envelopes, monkeypatch
+):
+    """The batcher lock must not be held while the items are serialized.
+
+    Serializing allocates, which can run a garbage collection, and a finalizer
+    that logs comes back through the logging integration into this batcher. If
+    the lock is still held at that point the flush thread waits for the logging
+    handler lock while a logging thread holds the handler lock and waits for
+    this lock in add(), which freezes every later log call in the process.
+    See https://github.com/getsentry/sentry-python/issues/7775
+    """
+    sentry_init()
+    capture_envelopes()
+
+    client = sentry_sdk.get_client()
+    batcher = client.log_batcher
+
+    lock_held_during_serialization = []
+    original_to_transport_format = type(batcher)._to_transport_format
+
+    def to_transport_format(item):
+        # A non-reentrant lock that this thread already holds refuses a
+        # non-blocking acquire, so this records whether _flush holds it.
+        acquired = batcher._lock.acquire(blocking=False)
+        lock_held_during_serialization.append(not acquired)
+        if acquired:
+            batcher._lock.release()
+        return original_to_transport_format(item)
+
+    # _to_envelope_item serializes through the class, so patch it there.
+    monkeypatch.setattr(
+        type(batcher), "_to_transport_format", staticmethod(to_transport_format)
+    )
+
+    sentry_sdk.logger.warning("test log")
+    client.flush()
+
+    assert lock_held_during_serialization
+    assert not any(lock_held_during_serialization)
+
+
+def test_flush_lets_another_thread_add_while_serializing(
+    sentry_init, capture_envelopes, monkeypatch
+):
+    """add() from another thread must not wait for the whole serialization.
+
+    This is the logging-thread half of the lock-order inversion in #7775: the
+    logging integration calls add() while it holds the handler lock, which the
+    flush thread then wants during serialization. Without the fix add() blocks
+    for as long as the serialization runs, so the two threads wait on each
+    other forever.
+    """
+    sentry_init()
+    capture_envelopes()
+
+    client = sentry_sdk.get_client()
+    batcher = client.log_batcher
+
+    add_still_waiting = []
+    original_to_transport_format = type(batcher)._to_transport_format
+
+    def to_transport_format(item):
+        thread = threading.Thread(target=batcher.add, args=({"fake": "log"},))
+        thread.start()
+        thread.join(timeout=2.0)
+        add_still_waiting.append(thread.is_alive())
+        return original_to_transport_format(item)
+
+    # _to_envelope_item serializes through the class, so patch it there.
+    monkeypatch.setattr(
+        type(batcher), "_to_transport_format", staticmethod(to_transport_format)
+    )
+
+    sentry_sdk.logger.warning("test log")
+    client.flush()
+
+    assert add_still_waiting
+    assert not any(add_still_waiting)
 
 
 @pytest.mark.skipif(

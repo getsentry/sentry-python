@@ -169,20 +169,32 @@ class Batcher(Generic[T]):
             ),
         )
 
-    def _add_to_envelope(self, envelope: "Envelope") -> None:
-        envelope.add_item(self._to_envelope_item(self._buffer))
+    def _add_to_envelope(self, envelope: "Envelope", items: "list[T]") -> None:
+        envelope.add_item(self._to_envelope_item(items))
 
     def _flush(self) -> "Optional[Envelope]":
-        envelope = Envelope(
-            headers={"sent_at": format_timestamp(datetime.now(timezone.utc))}
-        )
+        # The buffered items are swapped out while the lock is held and
+        # serialized only after it is released. Serializing can allocate, which
+        # can run a garbage collection, and a finalizer that logs re-enters the
+        # batcher through the logging integration. With the lock held across
+        # serialization the flush thread holds this lock and waits for the
+        # logging handler lock, while a logging thread holds the handler lock
+        # and waits for this lock in add(). Neither side can make progress and
+        # every later log call in the process blocks (#7775).
+        #
+        # The replacement buffer is allocated before the lock is taken, because
+        # the allocation itself can trigger a collection too.
+        replacement: "list[T]" = []
         with self._lock:
             if len(self._buffer) == 0:
                 return None
 
-            self._add_to_envelope(envelope)
-            self._buffer.clear()
+            items, self._buffer = self._buffer, replacement
 
+        envelope = Envelope(
+            headers={"sent_at": format_timestamp(datetime.now(timezone.utc))}
+        )
+        self._add_to_envelope(envelope, items)
         self._capture_func(envelope)
         return envelope
 

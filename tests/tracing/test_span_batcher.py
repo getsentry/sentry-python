@@ -1,5 +1,6 @@
 import os
 import sys
+import threading
 import time
 from unittest import mock
 
@@ -554,3 +555,79 @@ def test_flush_loop_swallows_flush_exception():
     batcher._flush_loop()
 
     assert calls == [1]
+
+
+def test_flush_serializes_outside_the_batcher_lock(sentry_init, capture_envelopes):
+    """The span batcher must not hold its lock while spans are serialized.
+
+    The flush held the lock across the serialization of every span, and across
+    the capture call. Serializing allocates, which can run a garbage
+    collection, and a finalizer that logs comes back through the logging
+    integration into the log batcher. That is the lock-order inversion from
+    https://github.com/getsentry/sentry-python/issues/7775
+    """
+    sentry_init(traces_sample_rate=1.0)
+    capture_envelopes()
+
+    client = sentry_sdk.get_client()
+    batcher = client.span_batcher
+
+    lock_held_during_serialization = []
+    original_to_transport_format = batcher._to_transport_format
+
+    def to_transport_format(item):
+        # A non-reentrant lock that this thread already holds refuses a
+        # non-blocking acquire, so this records whether _flush holds it.
+        acquired = batcher._lock.acquire(blocking=False)
+        lock_held_during_serialization.append(not acquired)
+        if acquired:
+            batcher._lock.release()
+        return original_to_transport_format(item)
+
+    batcher._to_transport_format = to_transport_format
+
+    with sentry_sdk.new_scope():
+        sentry_sdk.new_trace()
+        # Keep the parent open so the bucket is still buffered when we flush.
+        parent = sentry_sdk.start_span(name="parent")
+        with sentry_sdk.start_span(name="child", parent_span=parent):
+            pass
+
+    client.flush()
+
+    assert lock_held_during_serialization
+    assert not any(lock_held_during_serialization)
+
+
+def test_flush_lets_another_thread_add_while_serializing(
+    sentry_init, capture_envelopes
+):
+    """add() from another thread must not wait for the whole serialization."""
+    sentry_init(traces_sample_rate=1.0)
+    capture_envelopes()
+
+    client = sentry_sdk.get_client()
+    batcher = client.span_batcher
+
+    add_still_waiting = []
+    original_to_transport_format = batcher._to_transport_format
+
+    def to_transport_format(item):
+        thread = threading.Thread(target=batcher.add, args=(item,))
+        thread.start()
+        thread.join(timeout=2.0)
+        add_still_waiting.append(thread.is_alive())
+        return original_to_transport_format(item)
+
+    batcher._to_transport_format = to_transport_format
+
+    with sentry_sdk.new_scope():
+        sentry_sdk.new_trace()
+        parent = sentry_sdk.start_span(name="parent")
+        with sentry_sdk.start_span(name="child", parent_span=parent):
+            pass
+
+    client.flush()
+
+    assert add_still_waiting
+    assert not any(add_still_waiting)

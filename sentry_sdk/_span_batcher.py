@@ -204,6 +204,16 @@ class SpanBatcher(Batcher["SpanJSON"]):
         return res
 
     def _flush(self, only_pending: bool = False) -> None:
+        # The spans are taken out of the buffer while the lock is held, but the
+        # envelopes are built and captured after it is released. Building an
+        # envelope serializes every span, which can allocate and run a garbage
+        # collection, and a finalizer that logs re-enters the batcher through
+        # the logging integration. With the lock held across serialization the
+        # flush thread holds this lock and waits for the logging handler lock,
+        # while a logging thread holds the handler lock and waits for this lock
+        # in add(): the lock-order inversion from #7775, which this batcher had
+        # in full because it also sent the envelopes under the lock.
+        drained: "list[list[SpanJSON]]" = []
         with self._lock:
             if only_pending:
                 buckets = list(self._pending_flush)
@@ -216,50 +226,53 @@ class SpanBatcher(Batcher["SpanJSON"]):
             if not buckets:
                 return
 
-            envelopes = []
-
             for bucket_id in buckets:
                 spans = self._span_buffer.get(bucket_id)
                 if not spans:
                     continue
 
-                dsc = spans[0]["_segment_span"]._dynamic_sampling_context()
-
-                # Max per envelope is 1000, so if we happen to have more than
-                # 1000 spans in one bucket, we'll need to separate them.
-                for start in range(0, len(spans), self.MAX_ENVELOPE_SIZE):
-                    end = min(start + self.MAX_ENVELOPE_SIZE, len(spans))
-
-                    envelope = Envelope(
-                        headers={
-                            "sent_at": format_timestamp(datetime.now(timezone.utc)),
-                            "trace": dsc,
-                        }
-                    )
-
-                    envelope.add_item(
-                        Item(
-                            type=self.TYPE,
-                            content_type=self.CONTENT_TYPE,
-                            headers={
-                                "item_count": end - start,
-                            },
-                            payload=PayloadRef(
-                                json={
-                                    "version": 2,
-                                    "items": [
-                                        self._to_transport_format(spans[j])
-                                        for j in range(start, end)
-                                    ],
-                                }
-                            ),
-                        )
-                    )
-
-                    envelopes.append(envelope)
+                drained.append(spans)
 
                 del self._span_buffer[bucket_id]
                 del self._running_size[bucket_id]
+
+        envelopes = []
+
+        for spans in drained:
+            dsc = spans[0]["_segment_span"]._dynamic_sampling_context()
+
+            # Max per envelope is 1000, so if we happen to have more than
+            # 1000 spans in one bucket, we'll need to separate them.
+            for start in range(0, len(spans), self.MAX_ENVELOPE_SIZE):
+                end = min(start + self.MAX_ENVELOPE_SIZE, len(spans))
+
+                envelope = Envelope(
+                    headers={
+                        "sent_at": format_timestamp(datetime.now(timezone.utc)),
+                        "trace": dsc,
+                    }
+                )
+
+                envelope.add_item(
+                    Item(
+                        type=self.TYPE,
+                        content_type=self.CONTENT_TYPE,
+                        headers={
+                            "item_count": end - start,
+                        },
+                        payload=PayloadRef(
+                            json={
+                                "version": 2,
+                                "items": [
+                                    self._to_transport_format(spans[j])
+                                    for j in range(start, end)
+                                ],
+                            }
+                        ),
+                    )
+                )
+
+                envelopes.append(envelope)
 
         for envelope in envelopes:
             self._capture_func(envelope)
