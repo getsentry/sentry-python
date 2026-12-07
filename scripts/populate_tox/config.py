@@ -443,7 +443,8 @@ TEST_SUITE_CONFIG = {
         },
         "python": {
             ">0.0,<2.52.0": ">=3.9",
-            ">=2.52.0": ">=3.10",
+            ">=2.52.0,<2.61.0": ">=3.10",
+            ">=2.61.0": ">=3.11",  # Ray dropped 3.10 wheels in https://github.com/ray-project/ray/commit/9121337fd5118a316c35520d849af13e23db21ca
         },
         "num_versions": 2,
     },
@@ -501,6 +502,11 @@ TEST_SUITE_CONFIG = {
     },
     "sqlalchemy": {
         "package": "sqlalchemy",
+        "deps": {
+            # Needed to test the asyncio extension. SQLAlchemy 1.4 installs
+            # greenlet only on some platforms, 2.x only with an extra.
+            "*": ["greenlet"],
+        },
     },
     "starlette": {
         "package": "starlette",
