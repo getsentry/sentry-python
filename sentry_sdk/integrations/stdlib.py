@@ -288,19 +288,15 @@ def _install_httplib() -> None:
         span: "Optional[Span]" = None
         breadcrumb: "dict[str, Any]" = {}
 
-        url_attributes = get_url_attributes(client, parsed_url)
+        attributes = get_url_attributes(client, parsed_url)
 
         # for proxies, these point to the proxy host/port
-        peer_attributes: "dict[str, Any]" = {}
         if tunnel_host:
-            peer_attributes = {
-                SPANDATA.NETWORK_PEER_ADDRESS: self.host,
-                SPANDATA.NETWORK_PEER_PORT: self.port,
-            }
+            attributes[SPANDATA.NETWORK_PEER_ADDRESS] = self.host
+            attributes[SPANDATA.NETWORK_PEER_PORT] = self.port
 
         breadcrumb[SPANDATA.HTTP_REQUEST_METHOD] = method
-        breadcrumb.update(url_attributes)
-        breadcrumb.update(peer_attributes)
+        breadcrumb.update(attributes)
 
         parent_span = sentry_sdk.get_current_span()
         if parent_span is not None:
@@ -318,8 +314,7 @@ def _install_httplib() -> None:
                     parsed_url.url if parsed_url else SENSITIVE_DATA_SUBSTITUTE,
                 ),
                 attributes={
-                    **url_attributes,
-                    **peer_attributes,
+                    **attributes,
                     "sentry.origin": "auto.http.stdlib.httplib",
                     "sentry.op": OP.HTTP_CLIENT,
                     SPANDATA.HTTP_REQUEST_METHOD: method,
