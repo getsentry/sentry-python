@@ -1044,3 +1044,28 @@ def test_crumb_url_query_data_collection(
     else:
         assert crumb["data"][SPANDATA.URL_QUERY] == expected_query
         assert crumb["data"][SPANDATA.URL_FULL] == f"{base_url}?{expected_query}#frag"
+
+
+def test_ignore_spans_url_attributes(sentry_init, capture_items):
+    sentry_init(
+        traces_sample_rate=1.0,
+        ignore_spans=[{"attributes": {"url.full": f"http://localhost:{PORT}/health"}}],
+    )
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name="custom parent"):
+        conn = HTTPConnection("localhost", port=PORT)
+        conn.request("GET", "/health")
+        conn.getresponse().read()
+        conn.request("GET", "/foo")
+        conn.getresponse().read()
+
+    sentry_sdk.flush()
+
+    http_spans = [
+        item.payload
+        for item in items
+        if item.payload["attributes"].get("sentry.op") == "http.client"
+    ]
+    assert len(http_spans) == 1
+    assert http_spans[0]["attributes"]["url.full"] == f"http://localhost:{PORT}/foo"
