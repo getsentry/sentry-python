@@ -1,6 +1,6 @@
 import pytest
 from fakeredis.aioredis import FakeRedis
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk import capture_message
@@ -61,14 +61,14 @@ async def test_async_redis_pipeline(sentry_init, capture_items):
     assert parent_span["name"] == "custom parent"
     assert pipeline_span["name"] == "redis.pipeline.execute"
     attrs = pipeline_span["attributes"]
-    assert attrs[ATTRIBUTE_NAMES.SENTRY_OP] == OP.DB_QUERY
-    assert attrs[ATTRIBUTE_NAMES.DB_SYSTEM_NAME] == "redis"
-    assert attrs[ATTRIBUTE_NAMES.DB_DRIVER_NAME] == "redis-py"
-    assert attrs[ATTRIBUTE_NAMES.DB_NAMESPACE] == "0"
-    assert attrs[ATTRIBUTE_NAMES.SERVER_ADDRESS] == (
+    assert attrs[ATTRIBUTE.SENTRY_OP] == OP.DB_QUERY
+    assert attrs[ATTRIBUTE.DB_SYSTEM_NAME] == "redis"
+    assert attrs[ATTRIBUTE.DB_DRIVER_NAME] == "redis-py"
+    assert attrs[ATTRIBUTE.DB_NAMESPACE] == "0"
+    assert attrs[ATTRIBUTE.SERVER_ADDRESS] == (
         connection.connection_pool.connection_kwargs.get("host")
     )
-    assert attrs[ATTRIBUTE_NAMES.SERVER_PORT] == 6379
+    assert attrs[ATTRIBUTE.SERVER_PORT] == 6379
 
 
 @pytest.mark.asyncio
@@ -96,6 +96,6 @@ async def test_async_span_origin(sentry_init, capture_items):
     set_span, pipeline_span, parent_span = [item.payload for item in items]
 
     assert parent_span["name"] == "custom parent"
-    assert parent_span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "manual"
-    assert set_span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "auto.db.redis"
-    assert pipeline_span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "auto.db.redis"
+    assert parent_span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "manual"
+    assert set_span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.db.redis"
+    assert pipeline_span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.db.redis"

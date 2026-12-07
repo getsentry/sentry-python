@@ -18,7 +18,7 @@ from unittest import mock
 import aiomysql
 import pytest
 import pytest_asyncio
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk import capture_message
@@ -528,10 +528,10 @@ async def test_query_source_disabled(sentry_init, capture_items):
 
     data = insert_span.get("attributes", {})
 
-    assert ATTRIBUTE_NAMES.CODE_LINE_NUMBER not in data
-    assert ATTRIBUTE_NAMES.CODE_NAMESPACE not in data
-    assert ATTRIBUTE_NAMES.CODE_FILE_PATH not in data
-    assert ATTRIBUTE_NAMES.CODE_FUNCTION not in data
+    assert ATTRIBUTE.CODE_LINE_NUMBER not in data
+    assert ATTRIBUTE.CODE_NAMESPACE not in data
+    assert ATTRIBUTE.CODE_FILE_PATH not in data
+    assert ATTRIBUTE.CODE_FUNCTION not in data
 
 
 @pytest.mark.asyncio
@@ -575,10 +575,10 @@ async def test_query_source_enabled(sentry_init, capture_items, enable_db_query_
 
     data = insert_span.get("attributes", {})
 
-    assert ATTRIBUTE_NAMES.CODE_LINE_NUMBER in data
-    assert ATTRIBUTE_NAMES.CODE_NAMESPACE in data
-    assert ATTRIBUTE_NAMES.CODE_FILE_PATH in data
-    assert ATTRIBUTE_NAMES.CODE_FUNCTION in data
+    assert ATTRIBUTE.CODE_LINE_NUMBER in data
+    assert ATTRIBUTE.CODE_NAMESPACE in data
+    assert ATTRIBUTE.CODE_FILE_PATH in data
+    assert ATTRIBUTE.CODE_FUNCTION in data
 
 
 @pytest.mark.asyncio
@@ -618,25 +618,25 @@ async def test_query_source(sentry_init, capture_items):
 
     data = insert_span.get("attributes", {})
 
-    assert ATTRIBUTE_NAMES.CODE_LINE_NUMBER in data
-    assert ATTRIBUTE_NAMES.CODE_NAMESPACE in data
-    assert ATTRIBUTE_NAMES.CODE_FILE_PATH in data
-    assert ATTRIBUTE_NAMES.CODE_FUNCTION in data
+    assert ATTRIBUTE.CODE_LINE_NUMBER in data
+    assert ATTRIBUTE.CODE_NAMESPACE in data
+    assert ATTRIBUTE.CODE_FILE_PATH in data
+    assert ATTRIBUTE.CODE_FUNCTION in data
 
-    assert type(data.get(ATTRIBUTE_NAMES.CODE_LINE_NUMBER)) == int
-    assert data.get(ATTRIBUTE_NAMES.CODE_LINE_NUMBER) > 0
+    assert type(data.get(ATTRIBUTE.CODE_LINE_NUMBER)) == int
+    assert data.get(ATTRIBUTE.CODE_LINE_NUMBER) > 0
     assert (
-        data.get(ATTRIBUTE_NAMES.CODE_NAMESPACE)
+        data.get(ATTRIBUTE.CODE_NAMESPACE)
         == "tests.integrations.aiomysql.test_aiomysql"
     )
-    assert data.get(ATTRIBUTE_NAMES.CODE_FILE_PATH).endswith(
+    assert data.get(ATTRIBUTE.CODE_FILE_PATH).endswith(
         "tests/integrations/aiomysql/test_aiomysql.py"
     )
 
-    is_relative_path = data.get(ATTRIBUTE_NAMES.CODE_FILE_PATH)[0] != os.sep
+    is_relative_path = data.get(ATTRIBUTE.CODE_FILE_PATH)[0] != os.sep
     assert is_relative_path
 
-    assert data.get(ATTRIBUTE_NAMES.CODE_FUNCTION) == "test_query_source"
+    assert data.get(ATTRIBUTE.CODE_FUNCTION) == "test_query_source"
 
 
 @pytest.mark.asyncio
@@ -687,10 +687,10 @@ async def test_no_query_source_if_duration_too_short(sentry_init, capture_items)
     assert connect_span["name"] == "connect"
     data = insert_span.get("attributes", {})
 
-    assert ATTRIBUTE_NAMES.CODE_LINE_NUMBER not in data
-    assert ATTRIBUTE_NAMES.CODE_NAMESPACE not in data
-    assert ATTRIBUTE_NAMES.CODE_FILE_PATH not in data
-    assert ATTRIBUTE_NAMES.CODE_FUNCTION not in data
+    assert ATTRIBUTE.CODE_LINE_NUMBER not in data
+    assert ATTRIBUTE.CODE_NAMESPACE not in data
+    assert ATTRIBUTE.CODE_FILE_PATH not in data
+    assert ATTRIBUTE.CODE_FUNCTION not in data
 
 
 @pytest.mark.asyncio
@@ -742,26 +742,26 @@ async def test_query_source_if_duration_over_threshold(sentry_init, capture_item
 
     data = insert_span.get("attributes", {})
 
-    assert ATTRIBUTE_NAMES.CODE_LINE_NUMBER in data
-    assert ATTRIBUTE_NAMES.CODE_NAMESPACE in data
-    assert ATTRIBUTE_NAMES.CODE_FILE_PATH in data
-    assert ATTRIBUTE_NAMES.CODE_FUNCTION in data
+    assert ATTRIBUTE.CODE_LINE_NUMBER in data
+    assert ATTRIBUTE.CODE_NAMESPACE in data
+    assert ATTRIBUTE.CODE_FILE_PATH in data
+    assert ATTRIBUTE.CODE_FUNCTION in data
 
-    assert type(data.get(ATTRIBUTE_NAMES.CODE_LINE_NUMBER)) == int
-    assert data.get(ATTRIBUTE_NAMES.CODE_LINE_NUMBER) > 0
+    assert type(data.get(ATTRIBUTE.CODE_LINE_NUMBER)) == int
+    assert data.get(ATTRIBUTE.CODE_LINE_NUMBER) > 0
     assert (
-        data.get(ATTRIBUTE_NAMES.CODE_NAMESPACE)
+        data.get(ATTRIBUTE.CODE_NAMESPACE)
         == "tests.integrations.aiomysql.test_aiomysql"
     )
-    assert data.get(ATTRIBUTE_NAMES.CODE_FILE_PATH).endswith(
+    assert data.get(ATTRIBUTE.CODE_FILE_PATH).endswith(
         "tests/integrations/aiomysql/test_aiomysql.py"
     )
 
-    is_relative_path = data.get(ATTRIBUTE_NAMES.CODE_FILE_PATH)[0] != os.sep
+    is_relative_path = data.get(ATTRIBUTE.CODE_FILE_PATH)[0] != os.sep
     assert is_relative_path
 
     assert (
-        data.get(ATTRIBUTE_NAMES.CODE_FUNCTION)
+        data.get(ATTRIBUTE.CODE_FUNCTION)
         == "test_query_source_if_duration_over_threshold"
     )
 
@@ -792,11 +792,11 @@ async def test_span_origin(sentry_init, capture_items):
     segment_spans = [s for s in spans if s.get("is_segment")]
 
     assert len(segment_spans) == 1
-    assert segment_spans[0]["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "manual"
+    assert segment_spans[0]["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "manual"
 
     assert len(non_segment_spans) == 3
     for span in non_segment_spans:
-        assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "auto.db.aiomysql"
+        assert span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.db.aiomysql"
 
 
 @pytest.mark.asyncio
@@ -863,8 +863,8 @@ async def test_db_data_on_spans(sentry_init, capture_items):
         s for s in spans if not s.get("is_segment") and "SELECT" in s.get("name", "")
     ][0]
     data = query_span.get("attributes", {})
-    assert data.get(ATTRIBUTE_NAMES.DB_SYSTEM_NAME) == "mysql"
-    assert data.get(ATTRIBUTE_NAMES.SERVER_ADDRESS) == MYSQL_HOST
-    assert data.get(ATTRIBUTE_NAMES.SERVER_PORT) == MYSQL_PORT
-    assert data.get(ATTRIBUTE_NAMES.DB_NAMESPACE) == MYSQL_DB
-    assert data.get(ATTRIBUTE_NAMES.DB_USER) == MYSQL_USER
+    assert data.get(ATTRIBUTE.DB_SYSTEM_NAME) == "mysql"
+    assert data.get(ATTRIBUTE.SERVER_ADDRESS) == MYSQL_HOST
+    assert data.get(ATTRIBUTE.SERVER_PORT) == MYSQL_PORT
+    assert data.get(ATTRIBUTE.DB_NAMESPACE) == MYSQL_DB
+    assert data.get(ATTRIBUTE.DB_USER) == MYSQL_USER

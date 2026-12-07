@@ -1,7 +1,7 @@
 import copy
 import json
 
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.consts import OP
@@ -94,21 +94,21 @@ def _strip_pii(command: "Dict[str, Any]") -> "Dict[str, Any]":
 def _get_db_data(event: "Any") -> "Dict[str, Any]":
     data = {}
 
-    data[ATTRIBUTE_NAMES.DB_DRIVER_NAME] = "pymongo"
+    data[ATTRIBUTE.DB_DRIVER_NAME] = "pymongo"
     db_name = event.database_name
 
     server_address = event.connection_id[0]
     if server_address is not None:
-        data[ATTRIBUTE_NAMES.SERVER_ADDRESS] = server_address
+        data[ATTRIBUTE.SERVER_ADDRESS] = server_address
 
     server_port = event.connection_id[1]
     if server_port is not None:
-        data[ATTRIBUTE_NAMES.SERVER_PORT] = server_port
+        data[ATTRIBUTE.SERVER_PORT] = server_port
 
-    data[ATTRIBUTE_NAMES.DB_SYSTEM_NAME] = "mongodb"
+    data[ATTRIBUTE.DB_SYSTEM_NAME] = "mongodb"
 
     if db_name is not None:
-        data[ATTRIBUTE_NAMES.DB_NAMESPACE] = db_name
+        data[ATTRIBUTE.DB_NAMESPACE] = db_name
 
     return data
 
@@ -147,11 +147,11 @@ class CommandTracer(monitoring.CommandListener):
             query = json.dumps(command, default=str)
 
             data = {
-                ATTRIBUTE_NAMES.DB_OPERATION_NAME: operation_name,
-                ATTRIBUTE_NAMES.DB_COLLECTION_NAME: collection_name,
-                ATTRIBUTE_NAMES.DB_QUERY_TEXT: query,
-                ATTRIBUTE_NAMES.SENTRY_OP: OP.DB,
-                ATTRIBUTE_NAMES.SENTRY_ORIGIN: PyMongoIntegration.origin,
+                ATTRIBUTE.DB_OPERATION_NAME: operation_name,
+                ATTRIBUTE.DB_COLLECTION_NAME: collection_name,
+                ATTRIBUTE.DB_QUERY_TEXT: query,
+                ATTRIBUTE.SENTRY_OP: OP.DB,
+                ATTRIBUTE.SENTRY_ORIGIN: PyMongoIntegration.origin,
                 **db_data,
             }
 

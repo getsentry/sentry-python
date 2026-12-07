@@ -2,7 +2,7 @@ from unittest import mock
 
 import pytest
 import rediscluster
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk import capture_message
@@ -77,14 +77,14 @@ def test_rediscluster_basic(sentry_init, capture_items, data_collection, descrip
     assert span["name"] == description
 
     attrs = span["attributes"]
-    assert attrs[ATTRIBUTE_NAMES.SENTRY_OP] == OP.DB_QUERY
-    assert attrs[ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "auto.db.redis"
-    assert attrs[ATTRIBUTE_NAMES.DB_SYSTEM_NAME] == "redis"
-    assert attrs[ATTRIBUTE_NAMES.DB_NAMESPACE] == "1"
-    assert attrs[ATTRIBUTE_NAMES.SERVER_ADDRESS] == "localhost"
-    assert attrs[ATTRIBUTE_NAMES.SERVER_PORT] == 63791
-    assert attrs[ATTRIBUTE_NAMES.DB_OPERATION_NAME] == "SET"
-    assert attrs[ATTRIBUTE_NAMES.DB_REDIS_KEY] == "bar"
+    assert attrs[ATTRIBUTE.SENTRY_OP] == OP.DB_QUERY
+    assert attrs[ATTRIBUTE.SENTRY_ORIGIN] == "auto.db.redis"
+    assert attrs[ATTRIBUTE.DB_SYSTEM_NAME] == "redis"
+    assert attrs[ATTRIBUTE.DB_NAMESPACE] == "1"
+    assert attrs[ATTRIBUTE.SERVER_ADDRESS] == "localhost"
+    assert attrs[ATTRIBUTE.SERVER_PORT] == 63791
+    assert attrs[ATTRIBUTE.DB_OPERATION_NAME] == "SET"
+    assert attrs[ATTRIBUTE.DB_REDIS_KEY] == "bar"
 
 
 def test_rediscluster_pipeline(sentry_init, capture_items):
@@ -108,9 +108,9 @@ def test_rediscluster_pipeline(sentry_init, capture_items):
     assert span["name"] == "redis.pipeline.execute"
 
     attrs = span["attributes"]
-    assert attrs[ATTRIBUTE_NAMES.SENTRY_OP] == OP.DB_QUERY
-    assert attrs[ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "auto.db.redis"
-    assert attrs[ATTRIBUTE_NAMES.DB_SYSTEM_NAME] == "redis"
-    assert attrs[ATTRIBUTE_NAMES.DB_NAMESPACE] == "1"
-    assert attrs[ATTRIBUTE_NAMES.SERVER_ADDRESS] == "localhost"
-    assert attrs[ATTRIBUTE_NAMES.SERVER_PORT] == 63791
+    assert attrs[ATTRIBUTE.SENTRY_OP] == OP.DB_QUERY
+    assert attrs[ATTRIBUTE.SENTRY_ORIGIN] == "auto.db.redis"
+    assert attrs[ATTRIBUTE.DB_SYSTEM_NAME] == "redis"
+    assert attrs[ATTRIBUTE.DB_NAMESPACE] == "1"
+    assert attrs[ATTRIBUTE.SERVER_ADDRESS] == "localhost"
+    assert attrs[ATTRIBUTE.SERVER_PORT] == 63791

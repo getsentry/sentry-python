@@ -1,6 +1,6 @@
 from typing import TYPE_CHECKING
 
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.consts import OP
@@ -60,8 +60,8 @@ def patch_redis_async_pipeline(
         span = sentry_sdk.start_span(
             name="redis.pipeline.execute",
             attributes={
-                ATTRIBUTE_NAMES.SENTRY_ORIGIN: SPAN_ORIGIN,
-                ATTRIBUTE_NAMES.SENTRY_OP: OP.DB_QUERY,
+                ATTRIBUTE.SENTRY_ORIGIN: SPAN_ORIGIN,
+                ATTRIBUTE.SENTRY_OP: OP.DB_QUERY,
             },
         )
 
@@ -121,7 +121,7 @@ def patch_redis_async_client(
 
         additional_cache_span_attributes = {}
         with capture_internal_exceptions():
-            additional_cache_span_attributes[ATTRIBUTE_NAMES.DB_QUERY_TEXT] = (
+            additional_cache_span_attributes[ATTRIBUTE.DB_QUERY_TEXT] = (
                 _get_safe_command(name, args)
             )
 
@@ -130,23 +130,23 @@ def patch_redis_async_client(
             cache_span = sentry_sdk.start_span(
                 name=cache_properties["description"],
                 attributes={
-                    ATTRIBUTE_NAMES.SENTRY_OP: cache_properties["op"],
-                    ATTRIBUTE_NAMES.SENTRY_ORIGIN: SPAN_ORIGIN,
+                    ATTRIBUTE.SENTRY_OP: cache_properties["op"],
+                    ATTRIBUTE.SENTRY_ORIGIN: SPAN_ORIGIN,
                     **additional_cache_span_attributes,
                 },
             )
 
         additional_db_span_attributes = {}
         with capture_internal_exceptions():
-            additional_db_span_attributes[ATTRIBUTE_NAMES.DB_QUERY_TEXT] = (
-                _get_safe_command(name, args)
+            additional_db_span_attributes[ATTRIBUTE.DB_QUERY_TEXT] = _get_safe_command(
+                name, args
             )
 
         db_span = sentry_sdk.start_span(
             name=db_properties["description"],
             attributes={
-                ATTRIBUTE_NAMES.SENTRY_OP: db_properties["op"],
-                ATTRIBUTE_NAMES.SENTRY_ORIGIN: SPAN_ORIGIN,
+                ATTRIBUTE.SENTRY_OP: db_properties["op"],
+                ATTRIBUTE.SENTRY_ORIGIN: SPAN_ORIGIN,
                 **additional_db_span_attributes,
             },
         )
