@@ -17,6 +17,7 @@ dev = [
     { name = "coverage", extras = ["toml"] },
     { name = "pre-commit" },
     { name = "ruff" },
+    { name = "sentry-conventions", specifier = ">=0.38.0" },
     { name = "tox" },
     { name = "tox-uv" },
     { name = "typos" },
