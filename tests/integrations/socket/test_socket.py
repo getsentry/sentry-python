@@ -1,6 +1,6 @@
 import socket
 
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.integrations.socket import SocketIntegration
@@ -25,11 +25,11 @@ def test_getaddrinfo_trace(sentry_init, capture_items):
     spans = [item.payload for item in items]
     dns_span, _root = spans
 
-    assert dns_span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "socket.dns"
-    assert dns_span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "auto.socket.socket"
+    assert dns_span["attributes"][ATTRIBUTE.SENTRY_OP] == "socket.dns"
+    assert dns_span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.socket.socket"
     assert dns_span["name"] == f"localhost:{PORT}"
-    assert dns_span["attributes"][ATTRIBUTE_NAMES.SERVER_ADDRESS] == "localhost"
-    assert dns_span["attributes"][ATTRIBUTE_NAMES.SERVER_PORT] == PORT
+    assert dns_span["attributes"][ATTRIBUTE.SERVER_ADDRESS] == "localhost"
+    assert dns_span["attributes"][ATTRIBUTE.SERVER_PORT] == PORT
 
 
 def test_create_connection_trace(sentry_init, capture_items):
@@ -52,15 +52,15 @@ def test_create_connection_trace(sentry_init, capture_items):
     # spans finish in order: dns (inner) ends first, connect ends, then root
     dns_span, connect_span, _root = spans
 
-    assert connect_span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "socket.connection"
+    assert connect_span["attributes"][ATTRIBUTE.SENTRY_OP] == "socket.connection"
     assert connect_span["name"] == f"localhost:{PORT}"
-    assert connect_span["attributes"][ATTRIBUTE_NAMES.SERVER_ADDRESS] == "localhost"
-    assert connect_span["attributes"][ATTRIBUTE_NAMES.SERVER_PORT] == PORT
+    assert connect_span["attributes"][ATTRIBUTE.SERVER_ADDRESS] == "localhost"
+    assert connect_span["attributes"][ATTRIBUTE.SERVER_PORT] == PORT
 
-    assert dns_span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "socket.dns"
+    assert dns_span["attributes"][ATTRIBUTE.SENTRY_OP] == "socket.dns"
     assert dns_span["name"] == f"localhost:{PORT}"
-    assert dns_span["attributes"][ATTRIBUTE_NAMES.SERVER_ADDRESS] == "localhost"
-    assert dns_span["attributes"][ATTRIBUTE_NAMES.SERVER_PORT] == PORT
+    assert dns_span["attributes"][ATTRIBUTE.SERVER_ADDRESS] == "localhost"
+    assert dns_span["attributes"][ATTRIBUTE.SERVER_PORT] == PORT
 
 
 def test_span_origin(sentry_init, capture_items):
@@ -79,11 +79,8 @@ def test_span_origin(sentry_init, capture_items):
     spans = [item.payload for item in items]
     dns_span, connect_span, _root = spans
 
-    assert connect_span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "socket.connection"
-    assert (
-        connect_span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN]
-        == "auto.socket.socket"
-    )
+    assert connect_span["attributes"][ATTRIBUTE.SENTRY_OP] == "socket.connection"
+    assert connect_span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.socket.socket"
 
-    assert dns_span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "socket.dns"
-    assert dns_span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "auto.socket.socket"
+    assert dns_span["attributes"][ATTRIBUTE.SENTRY_OP] == "socket.dns"
+    assert dns_span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.socket.socket"

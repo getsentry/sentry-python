@@ -5,7 +5,7 @@ import sys
 from typing import Any, Mapping
 
 import pytest
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk import capture_message
@@ -132,9 +132,9 @@ def test_subprocess_basic(
     ) = (item.payload for item in items if item.type == "span")
 
     assert (
-        subprocess_init_span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP],
-        subprocess_wait_span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP],
-        subprocess_communicate_span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP],
+        subprocess_init_span["attributes"][ATTRIBUTE.SENTRY_OP],
+        subprocess_wait_span["attributes"][ATTRIBUTE.SENTRY_OP],
+        subprocess_communicate_span["attributes"][ATTRIBUTE.SENTRY_OP],
     ) == ("subprocess", "subprocess.wait", "subprocess.communicate")
 
     # span hierarchy
@@ -149,9 +149,9 @@ def test_subprocess_basic(
     )
 
     assert (
-        subprocess_init_span["attributes"][ATTRIBUTE_NAMES.PROCESS_PID]
-        == subprocess_wait_span["attributes"][ATTRIBUTE_NAMES.PROCESS_PID]
-        == subprocess_communicate_span["attributes"][ATTRIBUTE_NAMES.PROCESS_PID]
+        subprocess_init_span["attributes"][ATTRIBUTE.PROCESS_PID]
+        == subprocess_wait_span["attributes"][ATTRIBUTE.PROCESS_PID]
+        == subprocess_communicate_span["attributes"][ATTRIBUTE.PROCESS_PID]
     )
 
     # data of init span
@@ -221,22 +221,22 @@ def test_subprocess_span_origin(
     sentry_sdk.flush()
     spans = [item.payload for item in items]
 
-    assert spans[3]["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "manual"
+    assert spans[3]["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "manual"
 
-    assert spans[0]["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "subprocess"
+    assert spans[0]["attributes"][ATTRIBUTE.SENTRY_OP] == "subprocess"
     assert (
-        spans[0]["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN]
+        spans[0]["attributes"][ATTRIBUTE.SENTRY_ORIGIN]
         == "auto.subprocess.stdlib.subprocess"
     )
 
-    assert spans[1]["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "subprocess.wait"
+    assert spans[1]["attributes"][ATTRIBUTE.SENTRY_OP] == "subprocess.wait"
     assert (
-        spans[1]["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN]
+        spans[1]["attributes"][ATTRIBUTE.SENTRY_ORIGIN]
         == "auto.subprocess.stdlib.subprocess"
     )
 
-    assert spans[2]["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "subprocess.communicate"
+    assert spans[2]["attributes"][ATTRIBUTE.SENTRY_OP] == "subprocess.communicate"
     assert (
-        spans[2]["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN]
+        spans[2]["attributes"][ATTRIBUTE.SENTRY_ORIGIN]
         == "auto.subprocess.stdlib.subprocess"
     )

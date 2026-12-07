@@ -1,7 +1,7 @@
 from contextlib import nullcontext
 from typing import TYPE_CHECKING
 
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.consts import OP, SPANDATA
@@ -73,9 +73,9 @@ def _install_httpx_client() -> None:
                     parsed_url.url if parsed_url else SENSITIVE_DATA_SUBSTITUTE,
                 ),
                 attributes={
-                    ATTRIBUTE_NAMES.SENTRY_OP: OP.HTTP_CLIENT,
-                    ATTRIBUTE_NAMES.SENTRY_ORIGIN: HttpxIntegration.origin,
-                    ATTRIBUTE_NAMES.HTTP_REQUEST_METHOD: request.method,
+                    ATTRIBUTE.SENTRY_OP: OP.HTTP_CLIENT,
+                    ATTRIBUTE.SENTRY_ORIGIN: HttpxIntegration.origin,
+                    ATTRIBUTE.HTTP_REQUEST_METHOD: request.method,
                 },
             )
 
@@ -88,7 +88,7 @@ def _install_httpx_client() -> None:
                 if span is not None:
                     span.status = "error" if rv.status_code >= 400 else "ok"
                     span.set_attribute(
-                        ATTRIBUTE_NAMES.HTTP_RESPONSE_STATUS_CODE, rv.status_code
+                        ATTRIBUTE.HTTP_RESPONSE_STATUS_CODE, rv.status_code
                     )
             finally:
                 if span is not None:
@@ -146,9 +146,9 @@ def _install_httpx_async_client() -> None:
                     parsed_url.url if parsed_url else SENSITIVE_DATA_SUBSTITUTE,
                 ),
                 attributes={
-                    ATTRIBUTE_NAMES.SENTRY_OP: OP.HTTP_CLIENT,
-                    ATTRIBUTE_NAMES.SENTRY_ORIGIN: HttpxIntegration.origin,
-                    ATTRIBUTE_NAMES.HTTP_REQUEST_METHOD: request.method,
+                    ATTRIBUTE.SENTRY_OP: OP.HTTP_CLIENT,
+                    ATTRIBUTE.SENTRY_ORIGIN: HttpxIntegration.origin,
+                    ATTRIBUTE.HTTP_REQUEST_METHOD: request.method,
                 },
             )
 
@@ -163,7 +163,7 @@ def _install_httpx_async_client() -> None:
                 if span is not None:
                     span.status = "error" if rv.status_code >= 400 else "ok"
                     span.set_attribute(
-                        ATTRIBUTE_NAMES.HTTP_RESPONSE_STATUS_CODE, rv.status_code
+                        ATTRIBUTE.HTTP_RESPONSE_STATUS_CODE, rv.status_code
                     )
             finally:
                 if span is not None:

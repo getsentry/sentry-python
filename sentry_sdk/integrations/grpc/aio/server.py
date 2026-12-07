@@ -1,6 +1,6 @@
 from typing import TYPE_CHECKING
 
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.consts import OP
@@ -60,9 +60,9 @@ class ServerInterceptor(grpc.aio.ServerInterceptor):  # type: ignore
                     with sentry_sdk.start_span(
                         name=name,
                         attributes={
-                            ATTRIBUTE_NAMES.SENTRY_OP: OP.GRPC_SERVER,
-                            ATTRIBUTE_NAMES.SENTRY_SEGMENT_NAME_SOURCE: SegmentNameSource.CUSTOM.value,
-                            ATTRIBUTE_NAMES.SENTRY_ORIGIN: SPAN_ORIGIN,
+                            ATTRIBUTE.SENTRY_OP: OP.GRPC_SERVER,
+                            ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE: SegmentNameSource.CUSTOM.value,
+                            ATTRIBUTE.SENTRY_ORIGIN: SPAN_ORIGIN,
                         },
                         parent_span=None,
                     ):
