@@ -4,7 +4,7 @@ from http import HTTPStatus
 import falcon
 import falcon.testing
 import pytest
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.integrations.falcon import FalconIntegration
@@ -123,8 +123,7 @@ def test_segment_name_and_source(
     spans = [span for span in spans if span["name"] == expected_transaction]
     assert len(spans) == 1
     assert (
-        spans[0]["attributes"][ATTRIBUTE_NAMES.SENTRY_SEGMENT_NAME_SOURCE]
-        == expected_source
+        spans[0]["attributes"][ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE] == expected_source
     )
 
     assert event["transaction"] == expected_transaction
@@ -148,9 +147,7 @@ def test_http_route(
 
     sentry_sdk.flush()
     (segment,) = [item.payload for item in items if item.payload.get("is_segment")]
-    assert (
-        segment["attributes"][ATTRIBUTE_NAMES.HTTP_ROUTE] == "/message/{message_id:int}"
-    )
+    assert segment["attributes"][ATTRIBUTE.HTTP_ROUTE] == "/message/{message_id:int}"
 
 
 def test_unhandled_errors(
@@ -714,7 +711,7 @@ def test_span_origin(
     sentry_sdk.flush()
     spans = [item.payload for item in items]
 
-    assert spans[0]["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "auto.http.falcon"
+    assert spans[0]["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.http.falcon"
 
 
 def test_falcon_request_media(sentry_init):

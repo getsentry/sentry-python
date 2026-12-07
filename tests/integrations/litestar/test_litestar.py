@@ -12,7 +12,7 @@ from litestar.middleware.logging import LoggingMiddlewareConfig
 from litestar.middleware.rate_limit import RateLimitConfig
 from litestar.middleware.session.server_side import ServerSideSessionConfig
 from litestar.testing import TestClient
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk import capture_message
@@ -171,10 +171,7 @@ def test_segment_name_and_source(
 
     spans = [span for span in spans if expected_tx_name in span["name"]]
     assert len(spans) == 1
-    assert (
-        spans[0]["attributes"][ATTRIBUTE_NAMES.SENTRY_SEGMENT_NAME_SOURCE]
-        == "component"
-    )
+    assert spans[0]["attributes"][ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE] == "component"
 
 
 def test_middleware_spans(
@@ -213,14 +210,14 @@ def test_middleware_spans(
     litestar_spans = (
         span
         for span in spans
-        if span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == OP.MIDDLEWARE
+        if span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.MIDDLEWARE
         and span["name"] in expected
     )
 
     for span in litestar_spans:
         assert span["name"] not in found
         found.add(span["name"])
-        assert span["name"] == span["attributes"][ATTRIBUTE_NAMES.MIDDLEWARE_NAME]
+        assert span["name"] == span["attributes"][ATTRIBUTE.MIDDLEWARE_NAME]
 
 
 def test_middleware_callback_spans(
@@ -255,8 +252,8 @@ def test_middleware_callback_spans(
             "name": "SampleMiddleware",
             "attributes": ApproxDict(
                 {
-                    ATTRIBUTE_NAMES.MIDDLEWARE_NAME: "SampleMiddleware",
-                    ATTRIBUTE_NAMES.SENTRY_OP: OP.MIDDLEWARE,
+                    ATTRIBUTE.MIDDLEWARE_NAME: "SampleMiddleware",
+                    ATTRIBUTE.SENTRY_OP: OP.MIDDLEWARE,
                 },
             ),
         },
@@ -264,8 +261,8 @@ def test_middleware_callback_spans(
             "name": "SentryAsgiMiddleware._run_app.<locals>._sentry_wrapped_send",
             "attributes": ApproxDict(
                 {
-                    ATTRIBUTE_NAMES.MIDDLEWARE_NAME: "SampleMiddleware",
-                    ATTRIBUTE_NAMES.SENTRY_OP: OP.MIDDLEWARE,
+                    ATTRIBUTE.MIDDLEWARE_NAME: "SampleMiddleware",
+                    ATTRIBUTE.SENTRY_OP: OP.MIDDLEWARE,
                 }
             ),
         },
@@ -273,8 +270,8 @@ def test_middleware_callback_spans(
             "name": "SentryAsgiMiddleware._run_app.<locals>._sentry_wrapped_send",
             "attributes": ApproxDict(
                 {
-                    ATTRIBUTE_NAMES.MIDDLEWARE_NAME: "SampleMiddleware",
-                    ATTRIBUTE_NAMES.SENTRY_OP: OP.MIDDLEWARE,
+                    ATTRIBUTE.MIDDLEWARE_NAME: "SampleMiddleware",
+                    ATTRIBUTE.SENTRY_OP: OP.MIDDLEWARE,
                 }
             ),
         },
@@ -291,7 +288,7 @@ def test_middleware_callback_spans(
     actual_litestar_spans = list(
         span
         for span in spans
-        if OP.MIDDLEWARE in span["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP)
+        if OP.MIDDLEWARE in span["attributes"].get(ATTRIBUTE.SENTRY_OP)
     )
 
     assert len(actual_litestar_spans) == 3
@@ -372,8 +369,8 @@ def test_middleware_partial_receive_send(
             "name": "SamplePartialReceiveSendMiddleware",
             "attributes": ApproxDict(
                 {
-                    ATTRIBUTE_NAMES.MIDDLEWARE_NAME: "SamplePartialReceiveSendMiddleware",
-                    ATTRIBUTE_NAMES.SENTRY_OP: OP.MIDDLEWARE,
+                    ATTRIBUTE.MIDDLEWARE_NAME: "SamplePartialReceiveSendMiddleware",
+                    ATTRIBUTE.SENTRY_OP: OP.MIDDLEWARE,
                 }
             ),
         },
@@ -381,8 +378,8 @@ def test_middleware_partial_receive_send(
             "name": "TestClientTransport.create_receive.<locals>.receive",
             "attributes": ApproxDict(
                 {
-                    ATTRIBUTE_NAMES.MIDDLEWARE_NAME: "SamplePartialReceiveSendMiddleware",
-                    ATTRIBUTE_NAMES.SENTRY_OP: OP.MIDDLEWARE,
+                    ATTRIBUTE.MIDDLEWARE_NAME: "SamplePartialReceiveSendMiddleware",
+                    ATTRIBUTE.SENTRY_OP: OP.MIDDLEWARE,
                 }
             ),
         },
@@ -390,8 +387,8 @@ def test_middleware_partial_receive_send(
             "name": "SentryAsgiMiddleware._run_app.<locals>._sentry_wrapped_send",
             "attributes": ApproxDict(
                 {
-                    ATTRIBUTE_NAMES.MIDDLEWARE_NAME: "SamplePartialReceiveSendMiddleware",
-                    ATTRIBUTE_NAMES.SENTRY_OP: OP.MIDDLEWARE,
+                    ATTRIBUTE.MIDDLEWARE_NAME: "SamplePartialReceiveSendMiddleware",
+                    ATTRIBUTE.SENTRY_OP: OP.MIDDLEWARE,
                 }
             ),
         },
@@ -406,7 +403,7 @@ def test_middleware_partial_receive_send(
     actual_litestar_spans = list(
         span
         for span in spans
-        if OP.MIDDLEWARE in span["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP)
+        if OP.MIDDLEWARE in span["attributes"].get(ATTRIBUTE.SENTRY_OP)
     )
     assert len(actual_litestar_spans) == 3
 
@@ -448,9 +445,9 @@ def test_span_origin(
     spans = [item.payload for item in items]
 
     for span in spans:
-        if span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "auto.http.httpx":
+        if span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.http.httpx":
             continue
-        assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "auto.http.litestar"
+        assert span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.http.litestar"
 
 
 @pytest.mark.parametrize(

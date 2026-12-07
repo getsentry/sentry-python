@@ -7,7 +7,7 @@ from functools import wraps
 from typing import TYPE_CHECKING
 
 from django import VERSION as DJANGO_VERSION
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.consts import OP
@@ -83,9 +83,9 @@ def _wrap_middleware(middleware: "Any", middleware_name: str) -> "Any":
         middleware_span = sentry_sdk.start_span(
             name=description,
             attributes={
-                ATTRIBUTE_NAMES.SENTRY_OP: OP.MIDDLEWARE,
-                ATTRIBUTE_NAMES.SENTRY_ORIGIN: DjangoIntegration.origin,
-                ATTRIBUTE_NAMES.MIDDLEWARE_NAME: middleware_name,
+                ATTRIBUTE.SENTRY_OP: OP.MIDDLEWARE,
+                ATTRIBUTE.SENTRY_ORIGIN: DjangoIntegration.origin,
+                ATTRIBUTE.MIDDLEWARE_NAME: middleware_name,
             },
         )
 

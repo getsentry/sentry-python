@@ -4,7 +4,7 @@ import sys
 import threading
 
 import pytest
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 import sentry_sdk.integrations.quart as quart_sentry
@@ -168,7 +168,7 @@ async def test_http_route(
     sentry_sdk.flush()
 
     (segment,) = [item.payload for item in items if item.payload.get("is_segment")]
-    assert segment["attributes"][ATTRIBUTE_NAMES.HTTP_ROUTE] == "/message/<message_id>"
+    assert segment["attributes"][ATTRIBUTE.HTTP_ROUTE] == "/message/<message_id>"
 
 
 @pytest.mark.asyncio
@@ -626,7 +626,7 @@ async def test_span_origin(sentry_init, capture_items):
 
     (span,) = [item.payload for item in items]
 
-    assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "auto.http.quart"
+    assert span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.http.quart"
 
 
 @pytest.mark.asyncio
@@ -651,9 +651,9 @@ async def test_basic(sentry_init, capture_items):
     assert segment["is_segment"] is True
     assert "parent_span_id" not in segment
     assert segment["status"] == "ok"
-    assert segment["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "http.server"
-    assert segment["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "auto.http.quart"
-    assert segment["attributes"][ATTRIBUTE_NAMES.HTTP_REQUEST_METHOD] == "GET"
+    assert segment["attributes"][ATTRIBUTE.SENTRY_OP] == "http.server"
+    assert segment["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.http.quart"
+    assert segment["attributes"][ATTRIBUTE.HTTP_REQUEST_METHOD] == "GET"
     assert segment["name"] == "/message"
 
 
@@ -692,8 +692,7 @@ async def test_segment_name_and_source(
     assert segment["is_segment"] is True
     assert segment["name"] == expected_name
     assert (
-        segment["attributes"][ATTRIBUTE_NAMES.SENTRY_SEGMENT_NAME_SOURCE]
-        == expected_source
+        segment["attributes"][ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE] == expected_source
     )
 
 
@@ -762,22 +761,22 @@ async def test_request_attributes(
     assert len(spans) == 1
 
     segment = spans[0]
-    assert segment["attributes"][ATTRIBUTE_NAMES.HTTP_REQUEST_METHOD] == "GET"
+    assert segment["attributes"][ATTRIBUTE.HTTP_REQUEST_METHOD] == "GET"
     assert "http.request.header.host" in segment["attributes"]
 
     assert (
-        segment["attributes"][ATTRIBUTE_NAMES.URL_FULL]
+        segment["attributes"][ATTRIBUTE.URL_FULL]
         == "http://localhost/message?foo=bar&baz=qux"
     )
-    assert segment["attributes"][ATTRIBUTE_NAMES.URL_PATH] == "/message"
-    assert segment["attributes"][ATTRIBUTE_NAMES.URL_QUERY] == "foo=bar&baz=qux"
+    assert segment["attributes"][ATTRIBUTE.URL_PATH] == "/message"
+    assert segment["attributes"][ATTRIBUTE.URL_QUERY] == "foo=bar&baz=qux"
 
     if expect_user_info:
-        assert ATTRIBUTE_NAMES.CLIENT_ADDRESS in segment["attributes"]
-        assert ATTRIBUTE_NAMES.USER_IP_ADDRESS in segment["attributes"]
+        assert ATTRIBUTE.CLIENT_ADDRESS in segment["attributes"]
+        assert ATTRIBUTE.USER_IP_ADDRESS in segment["attributes"]
     else:
-        assert ATTRIBUTE_NAMES.CLIENT_ADDRESS not in segment["attributes"]
-        assert ATTRIBUTE_NAMES.USER_IP_ADDRESS not in segment["attributes"]
+        assert ATTRIBUTE.CLIENT_ADDRESS not in segment["attributes"]
+        assert ATTRIBUTE.USER_IP_ADDRESS not in segment["attributes"]
 
 
 @pytest.mark.parametrize(
@@ -930,9 +929,9 @@ async def test_quart_auth_user_id(
 
     segment = next(s for s in spans if s["name"] == "/message")
     if expect_user_info and user_id is not None:
-        assert segment["attributes"][ATTRIBUTE_NAMES.USER_ID] == user_id
+        assert segment["attributes"][ATTRIBUTE.USER_ID] == user_id
     else:
-        assert ATTRIBUTE_NAMES.USER_ID not in segment.get("attributes", {})
+        assert ATTRIBUTE.USER_ID not in segment.get("attributes", {})
 
 
 _QUERY_PARAM_DATA_COLLECTION_CASES = [
@@ -989,16 +988,13 @@ async def test_url_query(sentry_init, capture_items, data_collection, expected_q
     segment = spans[0]
 
     if expected_query is None:
-        assert ATTRIBUTE_NAMES.URL_QUERY not in segment["attributes"]
+        assert ATTRIBUTE.URL_QUERY not in segment["attributes"]
         # When the filtered query string is empty, url.full carries the
         # base URL only (no query).
-        assert (
-            segment["attributes"][ATTRIBUTE_NAMES.URL_FULL]
-            == "http://localhost/message"
-        )
+        assert segment["attributes"][ATTRIBUTE.URL_FULL] == "http://localhost/message"
     else:
-        assert segment["attributes"][ATTRIBUTE_NAMES.URL_QUERY] == expected_query
-        assert segment["attributes"][ATTRIBUTE_NAMES.URL_FULL] == (
+        assert segment["attributes"][ATTRIBUTE.URL_QUERY] == expected_query
+        assert segment["attributes"][ATTRIBUTE.URL_FULL] == (
             f"http://localhost/message?{expected_query}"
         )
 
@@ -1022,13 +1018,12 @@ async def test_url_query_multi_and_blank_values(sentry_init, capture_items):
     assert len(spans) == 1
 
     segment = spans[0]
-    query = segment["attributes"][ATTRIBUTE_NAMES.URL_QUERY]
+    query = segment["attributes"][ATTRIBUTE.URL_QUERY]
     # Repeated keys are preserved and blank values are kept.
     assert "foo=1" in query
     assert "foo=2" in query
     assert "empty=" in query
     # url.full carries the same filtered query string.
     assert (
-        segment["attributes"][ATTRIBUTE_NAMES.URL_FULL]
-        == f"http://localhost/message?{query}"
+        segment["attributes"][ATTRIBUTE.URL_FULL] == f"http://localhost/message?{query}"
     )

@@ -8,7 +8,7 @@ import sys
 import django
 import pytest
 from channels.testing import HttpCommunicator
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk import capture_message
@@ -155,7 +155,7 @@ async def test_http_route(
 
     sentry_sdk.flush()
     (segment,) = (item.payload for item in items if item.payload.get("is_segment"))
-    assert segment["attributes"][ATTRIBUTE_NAMES.HTTP_ROUTE] == "/async_message"
+    assert segment["attributes"][ATTRIBUTE.HTTP_ROUTE] == "/async_message"
 
 
 @pytest.mark.asyncio
@@ -273,9 +273,7 @@ async def test_async_middleware_spans(
     # Filter out signal-receiver spans — their ordering depends on Django
     # module import order and is not what this middleware test verifies.
     spans = [
-        s
-        for s in spans
-        if s["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) != OP.FUNCTION
+        s for s in spans if s["attributes"].get(ATTRIBUTE.SENTRY_OP) != OP.FUNCTION
     ]
 
     assert (
@@ -789,7 +787,7 @@ async def test_transaction_http_method_default(
 
     sentry_sdk.flush()
     spans = [item.payload for item in items]
-    assert spans[5]["attributes"][ATTRIBUTE_NAMES.HTTP_REQUEST_METHOD] == "GET"
+    assert spans[5]["attributes"][ATTRIBUTE.HTTP_REQUEST_METHOD] == "GET"
 
 
 @pytest.mark.parametrize("application", APPS)
@@ -830,8 +828,8 @@ async def test_transaction_http_method_custom(
     sentry_sdk.flush()
     spans = [item.payload for item in items]
 
-    assert spans[5]["attributes"][ATTRIBUTE_NAMES.HTTP_REQUEST_METHOD] == "OPTIONS"
-    assert spans[11]["attributes"][ATTRIBUTE_NAMES.HTTP_REQUEST_METHOD] == "HEAD"
+    assert spans[5]["attributes"][ATTRIBUTE.HTTP_REQUEST_METHOD] == "OPTIONS"
+    assert spans[11]["attributes"][ATTRIBUTE.HTTP_REQUEST_METHOD] == "HEAD"
 
 
 @pytest.mark.asyncio

@@ -2,7 +2,7 @@ from functools import wraps
 from typing import TYPE_CHECKING
 
 from django.dispatch import Signal
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.consts import OP
@@ -70,9 +70,9 @@ def patch_signals() -> None:
                 with sentry_sdk.start_span(
                     name=signal_name,
                     attributes={
-                        ATTRIBUTE_NAMES.SENTRY_OP: OP.FUNCTION,
-                        ATTRIBUTE_NAMES.SENTRY_ORIGIN: DjangoIntegration.origin,
-                        ATTRIBUTE_NAMES.CODE_FUNCTION_NAME: signal_name,
+                        ATTRIBUTE.SENTRY_OP: OP.FUNCTION,
+                        ATTRIBUTE.SENTRY_ORIGIN: DjangoIntegration.origin,
+                        ATTRIBUTE.CODE_FUNCTION_NAME: signal_name,
                     },
                 ):
                     return receiver(*args, **kwargs)

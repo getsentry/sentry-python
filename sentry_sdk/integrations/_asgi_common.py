@@ -2,7 +2,7 @@ import urllib
 from enum import Enum
 from typing import TYPE_CHECKING
 
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.data_collection import _apply_data_collection_filtering_to_query_string
@@ -163,9 +163,7 @@ def _get_request_attributes(
     client_options = sentry_sdk.get_client().options
     if ty in ("http", "websocket"):
         if asgi_scope.get("method"):
-            attributes[ATTRIBUTE_NAMES.HTTP_REQUEST_METHOD] = asgi_scope[
-                "method"
-            ].upper()
+            attributes[ATTRIBUTE.HTTP_REQUEST_METHOD] = asgi_scope["method"].upper()
 
         headers = _get_headers(asgi_scope)
 
@@ -182,10 +180,10 @@ def _get_request_attributes(
                 behaviour=client_options["data_collection"]["url_query_params"],
             )
             if filtered_query_string:
-                attributes[ATTRIBUTE_NAMES.HTTP_QUERY] = filtered_query_string
+                attributes[ATTRIBUTE.HTTP_QUERY] = filtered_query_string
 
         path = _get_path(asgi_scope=asgi_scope, root_path_in_path=root_path_in_path)
-        attributes[ATTRIBUTE_NAMES.URL_PATH] = path
+        attributes[ATTRIBUTE.URL_PATH] = path
 
         url_without_query_string = _get_url(
             asgi_scope,
@@ -194,7 +192,7 @@ def _get_request_attributes(
             path=path,
         )
 
-        attributes[ATTRIBUTE_NAMES.URL_FULL] = (
+        attributes[ATTRIBUTE.URL_FULL] = (
             f"{url_without_query_string}?{filtered_query_string}"
             if filtered_query_string is not None
             else url_without_query_string
@@ -204,6 +202,6 @@ def _get_request_attributes(
     if asgi_scope_client:
         if client_options["data_collection"]["user_info"]:
             ip = _get_ip(asgi_scope)
-            attributes[ATTRIBUTE_NAMES.CLIENT_ADDRESS] = ip
+            attributes[ATTRIBUTE.CLIENT_ADDRESS] = ip
 
     return attributes

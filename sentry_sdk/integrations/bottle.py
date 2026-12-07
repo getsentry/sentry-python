@@ -1,7 +1,7 @@
 import functools
 from typing import TYPE_CHECKING
 
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.integrations import (
@@ -113,7 +113,7 @@ class BottleIntegration(Integration):
                     pass
 
                 if route_path is not None:
-                    server_span.set_attribute(ATTRIBUTE_NAMES.HTTP_ROUTE, route_path)
+                    server_span.set_attribute(ATTRIBUTE.HTTP_ROUTE, route_path)
 
             name = _get_transaction_name(bottle_request)
             if name:

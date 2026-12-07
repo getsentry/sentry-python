@@ -1,7 +1,7 @@
 from collections.abc import Set
 from copy import deepcopy
 
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.consts import OP
@@ -172,13 +172,11 @@ def enable_span_for_middleware(middleware: "Middleware") -> "Middleware":
         with sentry_sdk.start_span(
             name=middleware_name,
             attributes={
-                ATTRIBUTE_NAMES.SENTRY_OP: OP.MIDDLEWARE,
-                ATTRIBUTE_NAMES.SENTRY_ORIGIN: LitestarIntegration.origin,
+                ATTRIBUTE.SENTRY_OP: OP.MIDDLEWARE,
+                ATTRIBUTE.SENTRY_ORIGIN: LitestarIntegration.origin,
             },
         ) as middleware_span:
-            middleware_span.set_attribute(
-                ATTRIBUTE_NAMES.MIDDLEWARE_NAME, middleware_name
-            )
+            middleware_span.set_attribute(ATTRIBUTE.MIDDLEWARE_NAME, middleware_name)
 
             # Creating spans for the "receive" callback
             async def _sentry_receive(
@@ -191,11 +189,11 @@ def enable_span_for_middleware(middleware: "Middleware") -> "Middleware":
                 with sentry_sdk.start_span(
                     name=getattr(receive, "__qualname__", str(receive)),
                     attributes={
-                        ATTRIBUTE_NAMES.SENTRY_OP: OP.MIDDLEWARE,
-                        ATTRIBUTE_NAMES.SENTRY_ORIGIN: LitestarIntegration.origin,
+                        ATTRIBUTE.SENTRY_OP: OP.MIDDLEWARE,
+                        ATTRIBUTE.SENTRY_ORIGIN: LitestarIntegration.origin,
                     },
                 ) as span:
-                    span.set_attribute(ATTRIBUTE_NAMES.MIDDLEWARE_NAME, middleware_name)
+                    span.set_attribute(ATTRIBUTE.MIDDLEWARE_NAME, middleware_name)
                     return await receive(*args, **kwargs)
 
             receive_name = getattr(receive, "__name__", str(receive))
@@ -211,11 +209,11 @@ def enable_span_for_middleware(middleware: "Middleware") -> "Middleware":
                 with sentry_sdk.start_span(
                     name=getattr(send, "__qualname__", str(send)),
                     attributes={
-                        ATTRIBUTE_NAMES.SENTRY_OP: OP.MIDDLEWARE,
-                        ATTRIBUTE_NAMES.SENTRY_ORIGIN: LitestarIntegration.origin,
+                        ATTRIBUTE.SENTRY_OP: OP.MIDDLEWARE,
+                        ATTRIBUTE.SENTRY_ORIGIN: LitestarIntegration.origin,
                     },
                 ) as span:
-                    span.set_attribute(ATTRIBUTE_NAMES.MIDDLEWARE_NAME, middleware_name)
+                    span.set_attribute(ATTRIBUTE.MIDDLEWARE_NAME, middleware_name)
                     return await send(message)
 
             send_name = getattr(send, "__name__", str(send))

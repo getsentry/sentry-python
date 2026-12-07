@@ -2,7 +2,7 @@ from collections import Counter
 
 import pytest
 from async_asgi_testclient import TestClient
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk import capture_message
@@ -208,15 +208,15 @@ async def test_capture_transaction(
     assert span["is_segment"] is True
     assert span["name"] == "/some_url"
 
-    assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_SEGMENT_NAME_SOURCE] == "url"
-    assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "http.server"
+    assert span["attributes"][ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE] == "url"
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == "http.server"
 
-    assert span["attributes"][ATTRIBUTE_NAMES.NETWORK_PROTOCOL_NAME] == "http"
-    assert span["attributes"][ATTRIBUTE_NAMES.HTTP_REQUEST_METHOD] == "GET"
+    assert span["attributes"][ATTRIBUTE.NETWORK_PROTOCOL_NAME] == "http"
+    assert span["attributes"][ATTRIBUTE.HTTP_REQUEST_METHOD] == "GET"
     assert span["attributes"]["http.request.header.host"] == ["localhost"]
     assert span["attributes"]["http.request.header.user-agent"] == ["ASGI-Test-Client"]
     assert (
-        span["attributes"][ATTRIBUTE_NAMES.URL_FULL]
+        span["attributes"][ATTRIBUTE.URL_FULL]
         == "http://localhost/some_url?somevalue=123"
     )
 
@@ -437,7 +437,7 @@ async def test_websocket(
     assert span.type == "span"
     span = span.payload
     assert span["name"] == request_url
-    assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_SEGMENT_NAME_SOURCE] == "url"
+    assert span["attributes"][ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE] == "url"
 
 
 @pytest.mark.asyncio
@@ -510,7 +510,7 @@ async def test_fallback_segment_name_and_source(
     span = items[0].payload
 
     assert span["name"] == "generic ASGI request"
-    assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_SEGMENT_NAME_SOURCE] == "route"
+    assert span["attributes"][ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE] == "route"
 
 
 def mock_asgi2_app():
@@ -785,9 +785,7 @@ async def test_get_request_attributes_url_with_filtered_host(
     attributes = items[0].payload["attributes"]
 
     assert attributes["http.request.header.host"] == ["[Filtered]"]
-    assert (
-        attributes[ATTRIBUTE_NAMES.URL_FULL] == "http://example.com/foo?somevalue=123"
-    )
+    assert attributes[ATTRIBUTE.URL_FULL] == "http://example.com/foo?somevalue=123"
 
 
 @pytest.mark.asyncio
@@ -813,9 +811,7 @@ async def test_get_request_attributes_url_with_headers_off(
     attributes = items[0].payload["attributes"]
 
     assert not any(key.startswith("http.request.header.") for key in attributes)
-    assert (
-        attributes[ATTRIBUTE_NAMES.URL_FULL] == "http://example.com/foo?somevalue=123"
-    )
+    assert attributes[ATTRIBUTE.URL_FULL] == "http://example.com/foo?somevalue=123"
 
 
 QUERY_STRING = "token=abc&theme=dark&lang=en&session=xyz"
@@ -888,16 +884,16 @@ async def test_get_request_attributes_query_data_collection(
     attributes = items[0].payload["attributes"]
 
     if expected_query is None:
-        assert ATTRIBUTE_NAMES.HTTP_QUERY not in attributes
+        assert ATTRIBUTE.HTTP_QUERY not in attributes
     else:
-        assert attributes[ATTRIBUTE_NAMES.HTTP_QUERY] == expected_query
+        assert attributes[ATTRIBUTE.HTTP_QUERY] == expected_query
 
     if expected_url_full is None:
-        assert ATTRIBUTE_NAMES.URL_FULL not in attributes
-        assert ATTRIBUTE_NAMES.URL_PATH not in attributes
+        assert ATTRIBUTE.URL_FULL not in attributes
+        assert ATTRIBUTE.URL_PATH not in attributes
     else:
-        assert attributes[ATTRIBUTE_NAMES.URL_FULL] == expected_url_full
-        assert attributes[ATTRIBUTE_NAMES.URL_PATH] == "/foo"
+        assert attributes[ATTRIBUTE.URL_FULL] == expected_url_full
+        assert attributes[ATTRIBUTE.URL_PATH] == "/foo"
 
 
 USER_INFO_CASES = [
@@ -947,9 +943,9 @@ async def test_get_request_attributes_client_address_user_info(
     attributes = items[0].payload["attributes"]
 
     if expect_ip:
-        assert attributes[ATTRIBUTE_NAMES.CLIENT_ADDRESS] == "127.0.0.1"
+        assert attributes[ATTRIBUTE.CLIENT_ADDRESS] == "127.0.0.1"
     else:
-        assert ATTRIBUTE_NAMES.CLIENT_ADDRESS not in attributes
+        assert ATTRIBUTE.CLIENT_ADDRESS not in attributes
 
 
 @pytest.mark.asyncio
@@ -978,7 +974,7 @@ async def test_segment_name_and_source(
     span = items[0].payload
 
     assert span["name"] == "/message/123456"
-    assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_SEGMENT_NAME_SOURCE] == "url"
+    assert span["attributes"][ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE] == "url"
 
 
 @pytest.mark.asyncio
@@ -1028,7 +1024,7 @@ async def test_custom_transaction_name(
 
     assert span["is_segment"] is True
     assert span["name"] == "foobar"
-    assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_SEGMENT_NAME_SOURCE] == "custom"
+    assert span["attributes"][ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE] == "custom"
 
 
 @pytest.mark.asyncio
@@ -1060,11 +1056,11 @@ async def test_user_ip_address_on_all_spans(
     child_span, server_span = [item.payload for item in items]
 
     if expect_ip:
-        assert server_span["attributes"][ATTRIBUTE_NAMES.USER_IP_ADDRESS] == "127.0.0.1"
-        assert child_span["attributes"][ATTRIBUTE_NAMES.USER_IP_ADDRESS] == "127.0.0.1"
+        assert server_span["attributes"][ATTRIBUTE.USER_IP_ADDRESS] == "127.0.0.1"
+        assert child_span["attributes"][ATTRIBUTE.USER_IP_ADDRESS] == "127.0.0.1"
     else:
-        assert ATTRIBUTE_NAMES.USER_IP_ADDRESS not in server_span["attributes"]
-        assert ATTRIBUTE_NAMES.USER_IP_ADDRESS not in child_span["attributes"]
+        assert ATTRIBUTE.USER_IP_ADDRESS not in server_span["attributes"]
+        assert ATTRIBUTE.USER_IP_ADDRESS not in child_span["attributes"]
 
 
 @pytest.mark.parametrize(
@@ -1118,10 +1114,8 @@ async def test_is_localhost_attribute(
 
     child_span, server_span = [item.payload for item in items]
 
-    assert (
-        server_span["attributes"][ATTRIBUTE_NAMES.SENTRY_IS_LOCALHOST] is is_localhost
-    )
-    assert child_span["attributes"][ATTRIBUTE_NAMES.SENTRY_IS_LOCALHOST] is is_localhost
+    assert server_span["attributes"][ATTRIBUTE.SENTRY_IS_LOCALHOST] is is_localhost
+    assert child_span["attributes"][ATTRIBUTE.SENTRY_IS_LOCALHOST] is is_localhost
 
 
 @pytest.mark.asyncio
@@ -1144,11 +1138,5 @@ async def test_user_agent_original_attribute(
 
     child_span, server_span = [item.payload for item in items]
 
-    assert (
-        server_span["attributes"][ATTRIBUTE_NAMES.USER_AGENT_ORIGINAL]
-        == "TestBrowser/1.0"
-    )
-    assert (
-        child_span["attributes"][ATTRIBUTE_NAMES.USER_AGENT_ORIGINAL]
-        == "TestBrowser/1.0"
-    )
+    assert server_span["attributes"][ATTRIBUTE.USER_AGENT_ORIGINAL] == "TestBrowser/1.0"
+    assert child_span["attributes"][ATTRIBUTE.USER_AGENT_ORIGINAL] == "TestBrowser/1.0"

@@ -2,7 +2,7 @@ import sys
 import weakref
 from functools import wraps
 
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.consts import _SENTRY_HEADER_NAMES, OP, SPANDATA
@@ -120,7 +120,7 @@ class AioHttpIntegration(Integration):
                     scope.add_event_processor(_make_request_processor(weak_request))
 
                     scope.set_attribute(
-                        ATTRIBUTE_NAMES.SENTRY_IS_LOCALHOST,
+                        ATTRIBUTE.SENTRY_IS_LOCALHOST,
                         _is_localhost(
                             client_ip=_get_client_ip(request),
                             host_header=request.headers.get("Host"),
@@ -132,9 +132,7 @@ class AioHttpIntegration(Integration):
 
                     user_agent = request.headers.get("User-Agent")
                     if user_agent:
-                        scope.set_attribute(
-                            ATTRIBUTE_NAMES.USER_AGENT_ORIGINAL, user_agent
-                        )
+                        scope.set_attribute(ATTRIBUTE.USER_AGENT_ORIGINAL, user_agent)
 
                     headers = dict(request.headers)
 
@@ -150,12 +148,12 @@ class AioHttpIntegration(Integration):
                     url_attributes = {}
                     client_address_attributes = {}
 
-                    url_attributes[ATTRIBUTE_NAMES.URL_FULL] = "%s://%s%s" % (
+                    url_attributes[ATTRIBUTE.URL_FULL] = "%s://%s%s" % (
                         request.scheme,
                         request.host,
                         request.path,
                     )
-                    url_attributes[ATTRIBUTE_NAMES.URL_PATH] = request.path
+                    url_attributes[ATTRIBUTE.URL_PATH] = request.path
 
                     if request.query_string:
                         filtered_query_string = (
@@ -167,20 +165,18 @@ class AioHttpIntegration(Integration):
                             )
                         )
                         if filtered_query_string:
-                            url_attributes[ATTRIBUTE_NAMES.URL_QUERY] = (
-                                filtered_query_string
-                            )
-                            url_attributes[ATTRIBUTE_NAMES.URL_FULL] += (
+                            url_attributes[ATTRIBUTE.URL_QUERY] = filtered_query_string
+                            url_attributes[ATTRIBUTE.URL_FULL] += (
                                 "?" + filtered_query_string
                             )
 
                     if request.remote:
                         if client.options["data_collection"]["user_info"]:
-                            client_address_attributes[
-                                ATTRIBUTE_NAMES.CLIENT_ADDRESS
-                            ] = request.remote
+                            client_address_attributes[ATTRIBUTE.CLIENT_ADDRESS] = (
+                                request.remote
+                            )
                             scope.set_attribute(
-                                ATTRIBUTE_NAMES.USER_IP_ADDRESS, request.remote
+                                ATTRIBUTE.USER_IP_ADDRESS, request.remote
                             )
 
                     span = sentry_sdk.start_span(
@@ -188,10 +184,10 @@ class AioHttpIntegration(Integration):
                         # resolver did not find a route or died trying.
                         name="generic AIOHTTP request",
                         attributes={
-                            ATTRIBUTE_NAMES.SENTRY_OP: OP.HTTP_SERVER,
-                            ATTRIBUTE_NAMES.SENTRY_ORIGIN: AioHttpIntegration.origin,
-                            ATTRIBUTE_NAMES.SENTRY_SEGMENT_NAME_SOURCE: SegmentNameSource.ROUTE.value,
-                            ATTRIBUTE_NAMES.HTTP_REQUEST_METHOD: request.method,
+                            ATTRIBUTE.SENTRY_OP: OP.HTTP_SERVER,
+                            ATTRIBUTE.SENTRY_ORIGIN: AioHttpIntegration.origin,
+                            ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE: SegmentNameSource.ROUTE.value,
+                            ATTRIBUTE.HTTP_REQUEST_METHOD: request.method,
                             **url_attributes,
                             **client_address_attributes,
                             **header_attributes,
@@ -205,7 +201,7 @@ class AioHttpIntegration(Integration):
                             response = await old_handle(self, request)
                         except HTTPException as e:
                             span.set_attribute(
-                                ATTRIBUTE_NAMES.HTTP_RESPONSE_STATUS_CODE, e.status_code
+                                ATTRIBUTE.HTTP_RESPONSE_STATUS_CODE, e.status_code
                             )
 
                             if e.status_code >= 400:
@@ -237,7 +233,7 @@ class AioHttpIntegration(Integration):
                             pass
                         else:
                             span.set_attribute(
-                                ATTRIBUTE_NAMES.HTTP_RESPONSE_STATUS_CODE,
+                                ATTRIBUTE.HTTP_RESPONSE_STATUS_CODE,
                                 response_status,
                             )
                             span.status = (
@@ -267,7 +263,7 @@ class AioHttpIntegration(Integration):
 
             server_span = sentry_sdk.get_current_scope()._server_segment_span
             if server_span is not None and pattern is not None:
-                server_span.set_attribute(ATTRIBUTE_NAMES.HTTP_ROUTE, pattern)
+                server_span.set_attribute(ATTRIBUTE.HTTP_ROUTE, pattern)
 
             current_scope = sentry_sdk.get_current_scope()
 
@@ -320,13 +316,13 @@ def create_trace_config() -> "TraceConfig":
 
         span: "Optional[Span]" = None
         attributes: "Attributes" = {
-            ATTRIBUTE_NAMES.SENTRY_OP: OP.HTTP_CLIENT,
-            ATTRIBUTE_NAMES.SENTRY_ORIGIN: AioHttpIntegration.origin,
-            ATTRIBUTE_NAMES.HTTP_REQUEST_METHOD: method,
+            ATTRIBUTE.SENTRY_OP: OP.HTTP_CLIENT,
+            ATTRIBUTE.SENTRY_ORIGIN: AioHttpIntegration.origin,
+            ATTRIBUTE.HTTP_REQUEST_METHOD: method,
         }
         if parsed_url is not None:
             url_full = parsed_url.url
-            attributes[ATTRIBUTE_NAMES.URL_PATH] = params.url.path
+            attributes[ATTRIBUTE.URL_PATH] = params.url.path
 
             if parsed_url.query:
                 filtered_query = _apply_data_collection_filtering_to_query_string(
@@ -334,16 +330,16 @@ def create_trace_config() -> "TraceConfig":
                     behaviour=client.options["data_collection"]["url_query_params"],
                 )
                 if filtered_query:
-                    attributes[ATTRIBUTE_NAMES.URL_QUERY] = filtered_query
+                    attributes[ATTRIBUTE.URL_QUERY] = filtered_query
                     url_full += "?" + filtered_query
                     breadcrumb[SPANDATA.HTTP_QUERY] = filtered_query
 
             if parsed_url.fragment:
-                attributes[ATTRIBUTE_NAMES.URL_FRAGMENT] = parsed_url.fragment
+                attributes[ATTRIBUTE.URL_FRAGMENT] = parsed_url.fragment
                 url_full += "#" + parsed_url.fragment
                 breadcrumb[SPANDATA.HTTP_FRAGMENT] = parsed_url.fragment
 
-            attributes[ATTRIBUTE_NAMES.URL_FULL] = url_full
+            attributes[ATTRIBUTE.URL_FULL] = url_full
             breadcrumb["url"] = url_full
 
         if sentry_sdk.get_current_span() is not None:
@@ -449,7 +445,7 @@ def create_trace_config() -> "TraceConfig":
         if span is None:
             return
 
-        span.set_attribute(ATTRIBUTE_NAMES.HTTP_RESPONSE_STATUS_CODE, status)
+        span.set_attribute(ATTRIBUTE.HTTP_RESPONSE_STATUS_CODE, status)
         span.status = SpanStatus.ERROR.value if status >= 400 else SpanStatus.OK.value
 
         with capture_internal_exceptions():

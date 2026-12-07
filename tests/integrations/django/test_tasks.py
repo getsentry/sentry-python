@@ -1,7 +1,7 @@
 import logging
 
 import pytest
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.consts import OP
@@ -74,7 +74,7 @@ def test_task_span_is_created(
     queue_submit_spans = [
         span
         for span in spans
-        if span["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == OP.QUEUE_PUBLISH
+        if span["attributes"].get(ATTRIBUTE.SENTRY_OP) == OP.QUEUE_PUBLISH
     ]
     assert len(queue_submit_spans) == 1
     assert (
@@ -82,7 +82,7 @@ def test_task_span_is_created(
         == "tests.integrations.django.test_tasks.simple_task"
     )
     assert (
-        queue_submit_spans[0]["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN]
+        queue_submit_spans[0]["attributes"][ATTRIBUTE.SENTRY_ORIGIN]
         == "auto.http.django"
     )
 
@@ -123,7 +123,7 @@ def test_task_enqueue_with_kwargs(
     queue_submit_spans = [
         span
         for span in spans
-        if span["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == OP.QUEUE_PUBLISH
+        if span["attributes"].get(ATTRIBUTE.SENTRY_OP) == OP.QUEUE_PUBLISH
     ]
     assert len(queue_submit_spans) == 1
     assert queue_submit_spans[0]["name"] == "tests.integrations.django.test_tasks.greet"
@@ -156,7 +156,7 @@ def test_task_error_reporting(
     queue_submit_spans = [
         span
         for span in spans
-        if span["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == OP.QUEUE_PUBLISH
+        if span["attributes"].get(ATTRIBUTE.SENTRY_OP) == OP.QUEUE_PUBLISH
     ]
 
     assert len(queue_submit_spans) == 1
@@ -189,7 +189,7 @@ def test_multiple_task_enqueues_create_multiple_spans(
     queue_submit_spans = [
         span
         for span in spans
-        if span["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == OP.QUEUE_PUBLISH
+        if span["attributes"].get(ATTRIBUTE.SENTRY_OP) == OP.QUEUE_PUBLISH
     ]
     assert len(queue_submit_spans) == 3
 

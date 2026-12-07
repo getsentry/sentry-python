@@ -1,7 +1,7 @@
 from contextlib import nullcontext
 from copy import deepcopy
 
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.consts import OP
@@ -159,9 +159,9 @@ def enable_span_for_middleware(middleware: "Middleware") -> "Middleware":
             return sentry_sdk.start_span(
                 name=name,
                 attributes={
-                    ATTRIBUTE_NAMES.SENTRY_OP: op,
-                    ATTRIBUTE_NAMES.SENTRY_ORIGIN: StarliteIntegration.origin,
-                    ATTRIBUTE_NAMES.MIDDLEWARE_NAME: middleware_name,
+                    ATTRIBUTE.SENTRY_OP: op,
+                    ATTRIBUTE.SENTRY_ORIGIN: StarliteIntegration.origin,
+                    ATTRIBUTE.MIDDLEWARE_NAME: middleware_name,
                 },
             )
 

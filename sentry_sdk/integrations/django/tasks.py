@@ -1,6 +1,6 @@
 from functools import wraps
 
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.consts import OP
@@ -40,8 +40,8 @@ def patch_tasks() -> None:
         with sentry_sdk.start_span(
             name=name,
             attributes={
-                ATTRIBUTE_NAMES.SENTRY_OP: OP.QUEUE_PUBLISH,
-                ATTRIBUTE_NAMES.SENTRY_ORIGIN: DjangoIntegration.origin,
+                ATTRIBUTE.SENTRY_OP: OP.QUEUE_PUBLISH,
+                ATTRIBUTE.SENTRY_ORIGIN: DjangoIntegration.origin,
             },
         ):
             return old_task_enqueue(self, *args, **kwargs)

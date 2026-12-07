@@ -1,6 +1,6 @@
 from contextlib import contextmanager
 
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.consts import OP
@@ -150,14 +150,14 @@ def graphql_span(
 
     additional_attributes = {}
     if client_options["data_collection"]["graphql"]["document"]:
-        additional_attributes[ATTRIBUTE_NAMES.GRAPHQL_DOCUMENT] = source
+        additional_attributes[ATTRIBUTE.GRAPHQL_DOCUMENT] = source
 
     _graphql_span = sentry_sdk.start_span(
         name=operation_name,
         attributes={
-            ATTRIBUTE_NAMES.SENTRY_OP: op,
-            ATTRIBUTE_NAMES.GRAPHQL_OPERATION_NAME: operation_name,
-            ATTRIBUTE_NAMES.GRAPHQL_OPERATION_TYPE: operation_type,
+            ATTRIBUTE.SENTRY_OP: op,
+            ATTRIBUTE.GRAPHQL_OPERATION_NAME: operation_name,
+            ATTRIBUTE.GRAPHQL_OPERATION_TYPE: operation_type,
             **additional_attributes,
         },
     )

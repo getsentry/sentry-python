@@ -11,7 +11,7 @@ try:
 except ImportError:
     from django.core.urlresolvers import reverse
 
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 from werkzeug.test import Client
 
 import sentry_sdk
@@ -62,14 +62,14 @@ def test_query_source_disabled(
 
     for span in spans:
         if span["attributes"].get(
-            ATTRIBUTE_NAMES.SENTRY_OP
+            ATTRIBUTE.SENTRY_OP
         ) == "db" and "auth_user" in span.get("name"):
             attributes = span.get("attributes", {})
 
-            assert ATTRIBUTE_NAMES.CODE_LINE_NUMBER not in attributes
-            assert ATTRIBUTE_NAMES.CODE_NAMESPACE not in attributes
-            assert ATTRIBUTE_NAMES.CODE_FILE_PATH not in attributes
-            assert ATTRIBUTE_NAMES.CODE_FUNCTION not in attributes
+            assert ATTRIBUTE.CODE_LINE_NUMBER not in attributes
+            assert ATTRIBUTE.CODE_NAMESPACE not in attributes
+            assert ATTRIBUTE.CODE_FILE_PATH not in attributes
+            assert ATTRIBUTE.CODE_FUNCTION not in attributes
             break
     else:
         raise AssertionError("No db span found")
@@ -112,14 +112,14 @@ def test_query_source_enabled(
 
     for span in spans:
         if span["attributes"].get(
-            ATTRIBUTE_NAMES.SENTRY_OP
+            ATTRIBUTE.SENTRY_OP
         ) == "db" and "auth_user" in span.get("name"):
             attributes = span.get("attributes", {})
 
-            assert ATTRIBUTE_NAMES.CODE_LINE_NUMBER in attributes
-            assert ATTRIBUTE_NAMES.CODE_NAMESPACE in attributes
-            assert ATTRIBUTE_NAMES.CODE_FILE_PATH in attributes
-            assert ATTRIBUTE_NAMES.CODE_FUNCTION in attributes
+            assert ATTRIBUTE.CODE_LINE_NUMBER in attributes
+            assert ATTRIBUTE.CODE_NAMESPACE in attributes
+            assert ATTRIBUTE.CODE_FILE_PATH in attributes
+            assert ATTRIBUTE.CODE_FUNCTION in attributes
             break
     else:
         raise AssertionError("No db span found")
@@ -155,34 +155,30 @@ def test_query_source(
 
     for span in spans:
         if span["attributes"].get(
-            ATTRIBUTE_NAMES.SENTRY_OP
+            ATTRIBUTE.SENTRY_OP
         ) == "db" and "auth_user" in span.get("name"):
             attributes = span.get("attributes", {})
 
-            assert ATTRIBUTE_NAMES.CODE_LINE_NUMBER in attributes
-            assert ATTRIBUTE_NAMES.CODE_NAMESPACE in attributes
-            assert ATTRIBUTE_NAMES.CODE_FILE_PATH in attributes
-            assert ATTRIBUTE_NAMES.CODE_FUNCTION in attributes
+            assert ATTRIBUTE.CODE_LINE_NUMBER in attributes
+            assert ATTRIBUTE.CODE_NAMESPACE in attributes
+            assert ATTRIBUTE.CODE_FILE_PATH in attributes
+            assert ATTRIBUTE.CODE_FUNCTION in attributes
 
-            assert type(attributes.get(ATTRIBUTE_NAMES.CODE_LINE_NUMBER)) == int
-            assert attributes.get(ATTRIBUTE_NAMES.CODE_LINE_NUMBER) > 0
+            assert type(attributes.get(ATTRIBUTE.CODE_LINE_NUMBER)) == int
+            assert attributes.get(ATTRIBUTE.CODE_LINE_NUMBER) > 0
 
             assert (
-                attributes.get(ATTRIBUTE_NAMES.CODE_NAMESPACE)
+                attributes.get(ATTRIBUTE.CODE_NAMESPACE)
                 == "tests.integrations.django.myapp.views"
             )
-            assert attributes.get(ATTRIBUTE_NAMES.CODE_FILE_PATH).endswith(
+            assert attributes.get(ATTRIBUTE.CODE_FILE_PATH).endswith(
                 "tests/integrations/django/myapp/views.py"
             )
 
-            is_relative_path = (
-                attributes.get(ATTRIBUTE_NAMES.CODE_FILE_PATH)[0] != os.sep
-            )
+            is_relative_path = attributes.get(ATTRIBUTE.CODE_FILE_PATH)[0] != os.sep
             assert is_relative_path
 
-            assert (
-                attributes.get(ATTRIBUTE_NAMES.CODE_FUNCTION) == "postgres_select_orm"
-            )
+            assert attributes.get(ATTRIBUTE.CODE_FUNCTION) == "postgres_select_orm"
             break
     else:
         raise AssertionError("No db span found")
@@ -225,33 +221,24 @@ def test_query_source_with_module_in_search_path(
 
     for span in spans:
         if span["attributes"].get(
-            ATTRIBUTE_NAMES.SENTRY_OP
+            ATTRIBUTE.SENTRY_OP
         ) == "db" and "auth_user" in span.get("name"):
             attributes = span.get("attributes", {})
 
-            assert ATTRIBUTE_NAMES.CODE_LINE_NUMBER in attributes
-            assert ATTRIBUTE_NAMES.CODE_NAMESPACE in attributes
-            assert ATTRIBUTE_NAMES.CODE_FILE_PATH in attributes
-            assert ATTRIBUTE_NAMES.CODE_FUNCTION in attributes
+            assert ATTRIBUTE.CODE_LINE_NUMBER in attributes
+            assert ATTRIBUTE.CODE_NAMESPACE in attributes
+            assert ATTRIBUTE.CODE_FILE_PATH in attributes
+            assert ATTRIBUTE.CODE_FUNCTION in attributes
 
-            assert type(attributes.get(ATTRIBUTE_NAMES.CODE_LINE_NUMBER)) == int
-            assert attributes.get(ATTRIBUTE_NAMES.CODE_LINE_NUMBER) > 0
-            assert (
-                attributes.get(ATTRIBUTE_NAMES.CODE_NAMESPACE) == "django_helpers.views"
-            )
-            assert (
-                attributes.get(ATTRIBUTE_NAMES.CODE_FILE_PATH)
-                == "django_helpers/views.py"
-            )
+            assert type(attributes.get(ATTRIBUTE.CODE_LINE_NUMBER)) == int
+            assert attributes.get(ATTRIBUTE.CODE_LINE_NUMBER) > 0
+            assert attributes.get(ATTRIBUTE.CODE_NAMESPACE) == "django_helpers.views"
+            assert attributes.get(ATTRIBUTE.CODE_FILE_PATH) == "django_helpers/views.py"
 
-            is_relative_path = (
-                attributes.get(ATTRIBUTE_NAMES.CODE_FILE_PATH)[0] != os.sep
-            )
+            is_relative_path = attributes.get(ATTRIBUTE.CODE_FILE_PATH)[0] != os.sep
             assert is_relative_path
 
-            assert (
-                attributes.get(ATTRIBUTE_NAMES.CODE_FUNCTION) == "postgres_select_orm"
-            )
+            assert attributes.get(ATTRIBUTE.CODE_FUNCTION) == "postgres_select_orm"
             break
     else:
         raise AssertionError("No db span found")
@@ -288,37 +275,37 @@ def test_query_source_with_in_app_exclude(
 
     for span in spans:
         if span["attributes"].get(
-            ATTRIBUTE_NAMES.SENTRY_OP
+            ATTRIBUTE.SENTRY_OP
         ) == "db" and "auth_user" in span.get("name"):
             attributes = span.get("attributes", {})
 
-            assert ATTRIBUTE_NAMES.CODE_LINE_NUMBER in attributes
-            assert ATTRIBUTE_NAMES.CODE_NAMESPACE in attributes
-            assert ATTRIBUTE_NAMES.CODE_FILE_PATH in attributes
-            assert ATTRIBUTE_NAMES.CODE_FUNCTION in attributes
+            assert ATTRIBUTE.CODE_LINE_NUMBER in attributes
+            assert ATTRIBUTE.CODE_NAMESPACE in attributes
+            assert ATTRIBUTE.CODE_FILE_PATH in attributes
+            assert ATTRIBUTE.CODE_FUNCTION in attributes
 
-            assert type(attributes.get(ATTRIBUTE_NAMES.CODE_LINE_NUMBER)) == int
-            assert attributes.get(ATTRIBUTE_NAMES.CODE_LINE_NUMBER) > 0
+            assert type(attributes.get(ATTRIBUTE.CODE_LINE_NUMBER)) == int
+            assert attributes.get(ATTRIBUTE.CODE_LINE_NUMBER) > 0
 
             if DJANGO_VERSION >= (1, 11):
                 assert (
-                    attributes.get(ATTRIBUTE_NAMES.CODE_NAMESPACE)
+                    attributes.get(ATTRIBUTE.CODE_NAMESPACE)
                     == "tests.integrations.django.myapp.settings"
                 )
-                assert attributes.get(ATTRIBUTE_NAMES.CODE_FILE_PATH).endswith(
+                assert attributes.get(ATTRIBUTE.CODE_FILE_PATH).endswith(
                     "tests/integrations/django/myapp/settings.py"
                 )
-                assert attributes.get(ATTRIBUTE_NAMES.CODE_FUNCTION) == "middleware"
+                assert attributes.get(ATTRIBUTE.CODE_FUNCTION) == "middleware"
             else:
                 assert (
-                    attributes.get(ATTRIBUTE_NAMES.CODE_NAMESPACE)
+                    attributes.get(ATTRIBUTE.CODE_NAMESPACE)
                     == "tests.integrations.django.test_db_query_data"
                 )
-                assert attributes.get(ATTRIBUTE_NAMES.CODE_FILE_PATH).endswith(
+                assert attributes.get(ATTRIBUTE.CODE_FILE_PATH).endswith(
                     "tests/integrations/django/test_db_query_data.py"
                 )
                 assert (
-                    attributes.get(ATTRIBUTE_NAMES.CODE_FUNCTION)
+                    attributes.get(ATTRIBUTE.CODE_FUNCTION)
                     == "test_query_source_with_in_app_exclude"
                 )
             break
@@ -357,26 +344,26 @@ def test_query_source_with_in_app_include(
 
     for span in spans:
         if span["attributes"].get(
-            ATTRIBUTE_NAMES.SENTRY_OP
+            ATTRIBUTE.SENTRY_OP
         ) == "db" and "auth_user" in span.get("name"):
             attributes = span.get("attributes", {})
 
-            assert ATTRIBUTE_NAMES.CODE_LINE_NUMBER in attributes
-            assert ATTRIBUTE_NAMES.CODE_NAMESPACE in attributes
-            assert ATTRIBUTE_NAMES.CODE_FILE_PATH in attributes
-            assert ATTRIBUTE_NAMES.CODE_FUNCTION in attributes
+            assert ATTRIBUTE.CODE_LINE_NUMBER in attributes
+            assert ATTRIBUTE.CODE_NAMESPACE in attributes
+            assert ATTRIBUTE.CODE_FILE_PATH in attributes
+            assert ATTRIBUTE.CODE_FUNCTION in attributes
 
-            assert type(attributes.get(ATTRIBUTE_NAMES.CODE_LINE_NUMBER)) == int
-            assert attributes.get(ATTRIBUTE_NAMES.CODE_LINE_NUMBER) > 0
+            assert type(attributes.get(ATTRIBUTE.CODE_LINE_NUMBER)) == int
+            assert attributes.get(ATTRIBUTE.CODE_LINE_NUMBER) > 0
 
             assert (
-                attributes.get(ATTRIBUTE_NAMES.CODE_NAMESPACE)
+                attributes.get(ATTRIBUTE.CODE_NAMESPACE)
                 == "django.db.models.sql.compiler"
             )
-            assert attributes.get(ATTRIBUTE_NAMES.CODE_FILE_PATH).endswith(
+            assert attributes.get(ATTRIBUTE.CODE_FILE_PATH).endswith(
                 "django/db/models/sql/compiler.py"
             )
-            assert attributes.get(ATTRIBUTE_NAMES.CODE_FUNCTION) == "execute_sql"
+            assert attributes.get(ATTRIBUTE.CODE_FUNCTION) == "execute_sql"
             break
     else:
         raise AssertionError("No db span found")
@@ -437,14 +424,14 @@ def test_no_query_source_if_duration_too_short(
 
     for span in spans:
         if span["attributes"].get(
-            ATTRIBUTE_NAMES.SENTRY_OP
+            ATTRIBUTE.SENTRY_OP
         ) == "db" and "auth_user" in span.get("name"):
             attributes = span.get("attributes", {})
 
-            assert ATTRIBUTE_NAMES.CODE_LINE_NUMBER not in attributes
-            assert ATTRIBUTE_NAMES.CODE_NAMESPACE not in attributes
-            assert ATTRIBUTE_NAMES.CODE_FILE_PATH not in attributes
-            assert ATTRIBUTE_NAMES.CODE_FUNCTION not in attributes
+            assert ATTRIBUTE.CODE_LINE_NUMBER not in attributes
+            assert ATTRIBUTE.CODE_NAMESPACE not in attributes
+            assert ATTRIBUTE.CODE_FILE_PATH not in attributes
+            assert ATTRIBUTE.CODE_FUNCTION not in attributes
             break
     else:
         raise AssertionError("No db span found")
@@ -505,34 +492,30 @@ def test_query_source_if_duration_over_threshold(
 
     for span in spans:
         if span["attributes"].get(
-            ATTRIBUTE_NAMES.SENTRY_OP
+            ATTRIBUTE.SENTRY_OP
         ) == "db" and "auth_user" in span.get("name"):
             attributes = span.get("attributes", {})
 
-            assert ATTRIBUTE_NAMES.CODE_LINE_NUMBER in attributes
-            assert ATTRIBUTE_NAMES.CODE_NAMESPACE in attributes
-            assert ATTRIBUTE_NAMES.CODE_FILE_PATH in attributes
-            assert ATTRIBUTE_NAMES.CODE_FUNCTION in attributes
+            assert ATTRIBUTE.CODE_LINE_NUMBER in attributes
+            assert ATTRIBUTE.CODE_NAMESPACE in attributes
+            assert ATTRIBUTE.CODE_FILE_PATH in attributes
+            assert ATTRIBUTE.CODE_FUNCTION in attributes
 
-            assert type(attributes.get(ATTRIBUTE_NAMES.CODE_LINE_NUMBER)) == int
-            assert attributes.get(ATTRIBUTE_NAMES.CODE_LINE_NUMBER) > 0
+            assert type(attributes.get(ATTRIBUTE.CODE_LINE_NUMBER)) == int
+            assert attributes.get(ATTRIBUTE.CODE_LINE_NUMBER) > 0
 
             assert (
-                attributes.get(ATTRIBUTE_NAMES.CODE_NAMESPACE)
+                attributes.get(ATTRIBUTE.CODE_NAMESPACE)
                 == "tests.integrations.django.myapp.views"
             )
-            assert attributes.get(ATTRIBUTE_NAMES.CODE_FILE_PATH).endswith(
+            assert attributes.get(ATTRIBUTE.CODE_FILE_PATH).endswith(
                 "tests/integrations/django/myapp/views.py"
             )
 
-            is_relative_path = (
-                attributes.get(ATTRIBUTE_NAMES.CODE_FILE_PATH)[0] != os.sep
-            )
+            is_relative_path = attributes.get(ATTRIBUTE.CODE_FILE_PATH)[0] != os.sep
             assert is_relative_path
 
-            assert (
-                attributes.get(ATTRIBUTE_NAMES.CODE_FUNCTION) == "postgres_select_orm"
-            )
+            assert attributes.get(ATTRIBUTE.CODE_FUNCTION) == "postgres_select_orm"
             break
     else:
         raise AssertionError("No db span found")
@@ -563,15 +546,13 @@ def test_db_span_origin_execute(
     sentry_sdk.flush()
     spans = [item.payload for item in items]
 
-    assert spans[1]["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "auto.http.django"
+    assert spans[1]["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.http.django"
 
     for span in spans:
-        if span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "db":
-            assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "auto.db.django"
+        if span["attributes"][ATTRIBUTE.SENTRY_OP] == "db":
+            assert span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.db.django"
         else:
-            assert (
-                span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "auto.http.django"
-            )
+            assert span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.http.django"
 
 
 @pytest.mark.forked
@@ -612,5 +593,5 @@ def test_db_span_origin_executemany(
     sentry_sdk.flush()
     spans = [item.payload for item in items]
 
-    assert spans[1]["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "manual"
-    assert spans[0]["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "auto.db.django"
+    assert spans[1]["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "manual"
+    assert spans[0]["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.db.django"

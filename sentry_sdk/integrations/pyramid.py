@@ -3,7 +3,7 @@ import os
 import sys
 import weakref
 
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
@@ -68,7 +68,7 @@ class PyramidIntegration(Integration):
             server_span = sentry_sdk.get_current_scope()._server_segment_span
             if server_span is not None and route_path is not None:
                 server_span.set_attribute(
-                    ATTRIBUTE_NAMES.HTTP_ROUTE, request.matched_route.pattern
+                    ATTRIBUTE.HTTP_ROUTE, request.matched_route.pattern
                 )
 
             try:

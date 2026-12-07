@@ -1,6 +1,6 @@
 from typing import TYPE_CHECKING
 
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
@@ -131,7 +131,7 @@ def _request_started(app: "Flask", **kwargs: "Any") -> None:
 
     server_span = sentry_sdk.get_current_scope()._server_segment_span
     if server_span is not None and route_path is not None:
-        server_span.set_attribute(ATTRIBUTE_NAMES.HTTP_ROUTE, route_path)
+        server_span.set_attribute(ATTRIBUTE.HTTP_ROUTE, route_path)
 
     # Set the transaction name and source here,
     # but rely on WSGI middleware to actually start the transaction

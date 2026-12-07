@@ -2,7 +2,7 @@ from collections import Counter
 from unittest import mock
 
 import pytest
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 from werkzeug.test import Client
 
 import sentry_sdk
@@ -217,25 +217,24 @@ def test_transaction_no_error(
 
     assert span["is_segment"] is True
     assert span["name"] == "generic WSGI request"
-    assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "http.server"
-    assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_SEGMENT_NAME_SOURCE] == "route"
-    assert span["attributes"][ATTRIBUTE_NAMES.HTTP_REQUEST_METHOD] == "GET"
-    assert span["attributes"][ATTRIBUTE_NAMES.HTTP_RESPONSE_STATUS_CODE] == 200
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == "http.server"
+    assert span["attributes"][ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE] == "route"
+    assert span["attributes"][ATTRIBUTE.HTTP_REQUEST_METHOD] == "GET"
+    assert span["attributes"][ATTRIBUTE.HTTP_RESPONSE_STATUS_CODE] == 200
     assert span["status"] == "ok"
 
-    assert span["attributes"][ATTRIBUTE_NAMES.URL_PATH] == "/dogs/are/great"
+    assert span["attributes"][ATTRIBUTE.URL_PATH] == "/dogs/are/great"
     if expect_query:
         assert (
-            span["attributes"][ATTRIBUTE_NAMES.URL_FULL]
+            span["attributes"][ATTRIBUTE.URL_FULL]
             == "http://localhost/dogs/are/great?toy=tennisball"
         )
-        assert span["attributes"][ATTRIBUTE_NAMES.HTTP_QUERY] == "toy=tennisball"
+        assert span["attributes"][ATTRIBUTE.HTTP_QUERY] == "toy=tennisball"
     else:
         assert (
-            span["attributes"][ATTRIBUTE_NAMES.URL_FULL]
-            == "http://localhost/dogs/are/great"
+            span["attributes"][ATTRIBUTE.URL_FULL] == "http://localhost/dogs/are/great"
         )
-        assert ATTRIBUTE_NAMES.HTTP_QUERY not in span["attributes"]
+        assert ATTRIBUTE.HTTP_QUERY not in span["attributes"]
 
 
 def test_has_trace_if_performance_enabled(
@@ -520,7 +519,7 @@ def test_span_origin_manual(sentry_init, capture_items):
     sentry_sdk.flush()
 
     assert len(items) == 1
-    assert items[0].payload["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "manual"
+    assert items[0].payload["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "manual"
 
 
 def test_span_origin_custom(sentry_init, capture_items):
@@ -545,8 +544,7 @@ def test_span_origin_custom(sentry_init, capture_items):
 
     assert len(items) == 1
     assert (
-        items[0].payload["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN]
-        == "auto.dogpark.deluxe"
+        items[0].payload["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.dogpark.deluxe"
     )
 
 
@@ -912,18 +910,17 @@ def test_span_http_query_data_collection(
     (span,) = [item.payload for item in items]
 
     if expected_query is None:
-        assert ATTRIBUTE_NAMES.HTTP_QUERY not in span["attributes"]
+        assert ATTRIBUTE.HTTP_QUERY not in span["attributes"]
         assert (
-            span["attributes"][ATTRIBUTE_NAMES.URL_FULL]
-            == "http://localhost/dogs/are/great"
+            span["attributes"][ATTRIBUTE.URL_FULL] == "http://localhost/dogs/are/great"
         )
     else:
-        assert span["attributes"][ATTRIBUTE_NAMES.HTTP_QUERY] == expected_query
+        assert span["attributes"][ATTRIBUTE.HTTP_QUERY] == expected_query
         assert (
-            span["attributes"][ATTRIBUTE_NAMES.URL_FULL]
+            span["attributes"][ATTRIBUTE.URL_FULL]
             == f"http://localhost/dogs/are/great?{expected_query}"
         )
-    assert span["attributes"][ATTRIBUTE_NAMES.URL_PATH] == "/dogs/are/great"
+    assert span["attributes"][ATTRIBUTE.URL_PATH] == "/dogs/are/great"
 
 
 @pytest.mark.parametrize("data_collection, expect_ip", DATA_COLLECTION_USER_INFO_CASES)
@@ -952,13 +949,13 @@ def test_user_info_span_attributes_data_collection(
     child_span, server_span = [item.payload for item in items]
 
     if expect_ip:
-        assert server_span["attributes"][ATTRIBUTE_NAMES.USER_IP_ADDRESS] == "127.0.0.1"
-        assert child_span["attributes"][ATTRIBUTE_NAMES.USER_IP_ADDRESS] == "127.0.0.1"
-        assert server_span["attributes"][ATTRIBUTE_NAMES.CLIENT_ADDRESS] == "127.0.0.1"
+        assert server_span["attributes"][ATTRIBUTE.USER_IP_ADDRESS] == "127.0.0.1"
+        assert child_span["attributes"][ATTRIBUTE.USER_IP_ADDRESS] == "127.0.0.1"
+        assert server_span["attributes"][ATTRIBUTE.CLIENT_ADDRESS] == "127.0.0.1"
     else:
-        assert ATTRIBUTE_NAMES.USER_IP_ADDRESS not in server_span["attributes"]
-        assert ATTRIBUTE_NAMES.USER_IP_ADDRESS not in child_span["attributes"]
-        assert ATTRIBUTE_NAMES.CLIENT_ADDRESS not in server_span["attributes"]
+        assert ATTRIBUTE.USER_IP_ADDRESS not in server_span["attributes"]
+        assert ATTRIBUTE.USER_IP_ADDRESS not in child_span["attributes"]
+        assert ATTRIBUTE.CLIENT_ADDRESS not in server_span["attributes"]
 
 
 @pytest.mark.parametrize("data_collection, expect_ip", DATA_COLLECTION_USER_INFO_CASES)
@@ -1047,10 +1044,8 @@ def test_is_localhost_attribute(
 
     child_span, server_span = [item.payload for item in items]
 
-    assert (
-        server_span["attributes"][ATTRIBUTE_NAMES.SENTRY_IS_LOCALHOST] is is_localhost
-    )
-    assert child_span["attributes"][ATTRIBUTE_NAMES.SENTRY_IS_LOCALHOST] is is_localhost
+    assert server_span["attributes"][ATTRIBUTE.SENTRY_IS_LOCALHOST] is is_localhost
+    assert child_span["attributes"][ATTRIBUTE.SENTRY_IS_LOCALHOST] is is_localhost
 
 
 def test_user_agent_attribute(sentry_init, capture_items):
@@ -1075,11 +1070,5 @@ def test_user_agent_attribute(sentry_init, capture_items):
 
     child_span, server_span = [item.payload for item in items]
 
-    assert (
-        server_span["attributes"][ATTRIBUTE_NAMES.USER_AGENT_ORIGINAL]
-        == "TestBrowser/1.0"
-    )
-    assert (
-        child_span["attributes"][ATTRIBUTE_NAMES.USER_AGENT_ORIGINAL]
-        == "TestBrowser/1.0"
-    )
+    assert server_span["attributes"][ATTRIBUTE.USER_AGENT_ORIGINAL] == "TestBrowser/1.0"
+    assert child_span["attributes"][ATTRIBUTE.USER_AGENT_ORIGINAL] == "TestBrowser/1.0"

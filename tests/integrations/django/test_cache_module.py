@@ -10,7 +10,7 @@ try:
 except ImportError:
     from django.core.urlresolvers import reverse
 
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.integrations.django import DjangoIntegration
@@ -201,46 +201,46 @@ def test_cache_spans_middleware(
     sentry_sdk.flush()
     spans = [item.payload for item in items]
     # first_event - cache.get
-    assert spans[0]["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "cache.get"
+    assert spans[0]["attributes"][ATTRIBUTE.SENTRY_OP] == "cache.get"
     assert spans[0]["name"].startswith("views.decorators.cache.cache_header.")
-    assert spans[0]["attributes"][ATTRIBUTE_NAMES.NETWORK_PEER_ADDRESS] is not None
-    assert spans[0]["attributes"][ATTRIBUTE_NAMES.CACHE_KEY][0].startswith(
+    assert spans[0]["attributes"][ATTRIBUTE.NETWORK_PEER_ADDRESS] is not None
+    assert spans[0]["attributes"][ATTRIBUTE.CACHE_KEY][0].startswith(
         "views.decorators.cache.cache_header."
     )
-    assert not spans[0]["attributes"][ATTRIBUTE_NAMES.CACHE_HIT]
-    assert ATTRIBUTE_NAMES.CACHE_ITEM_SIZE not in spans[0]["attributes"]
+    assert not spans[0]["attributes"][ATTRIBUTE.CACHE_HIT]
+    assert ATTRIBUTE.CACHE_ITEM_SIZE not in spans[0]["attributes"]
     # first_event - cache.put
-    assert spans[1]["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "cache.put"
+    assert spans[1]["attributes"][ATTRIBUTE.SENTRY_OP] == "cache.put"
     assert spans[1]["name"].startswith("views.decorators.cache.cache_header.")
-    assert spans[1]["attributes"][ATTRIBUTE_NAMES.NETWORK_PEER_ADDRESS] is not None
-    assert spans[1]["attributes"][ATTRIBUTE_NAMES.CACHE_KEY][0].startswith(
+    assert spans[1]["attributes"][ATTRIBUTE.NETWORK_PEER_ADDRESS] is not None
+    assert spans[1]["attributes"][ATTRIBUTE.CACHE_KEY][0].startswith(
         "views.decorators.cache.cache_header."
     )
-    assert ATTRIBUTE_NAMES.CACHE_HIT not in spans[1]["attributes"]
-    assert spans[1]["attributes"][ATTRIBUTE_NAMES.CACHE_ITEM_SIZE] == 2
+    assert ATTRIBUTE.CACHE_HIT not in spans[1]["attributes"]
+    assert spans[1]["attributes"][ATTRIBUTE.CACHE_ITEM_SIZE] == 2
 
     client.get(reverse("not_cached_view"))
 
     sentry_sdk.flush()
     spans = [item.payload for item in items]
     # second_event - cache.get
-    assert spans[4]["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "cache.get"
+    assert spans[4]["attributes"][ATTRIBUTE.SENTRY_OP] == "cache.get"
     assert spans[4]["name"].startswith("views.decorators.cache.cache_header.")
-    assert spans[4]["attributes"][ATTRIBUTE_NAMES.NETWORK_PEER_ADDRESS] is not None
-    assert spans[4]["attributes"][ATTRIBUTE_NAMES.CACHE_KEY][0].startswith(
+    assert spans[4]["attributes"][ATTRIBUTE.NETWORK_PEER_ADDRESS] is not None
+    assert spans[4]["attributes"][ATTRIBUTE.CACHE_KEY][0].startswith(
         "views.decorators.cache.cache_header."
     )
-    assert spans[4]["attributes"][ATTRIBUTE_NAMES.CACHE_HIT]
-    assert spans[4]["attributes"][ATTRIBUTE_NAMES.CACHE_ITEM_SIZE] == 2
+    assert spans[4]["attributes"][ATTRIBUTE.CACHE_HIT]
+    assert spans[4]["attributes"][ATTRIBUTE.CACHE_ITEM_SIZE] == 2
     # second_event - cache.get 2
-    assert spans[5]["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "cache.get"
+    assert spans[5]["attributes"][ATTRIBUTE.SENTRY_OP] == "cache.get"
     assert spans[5]["name"].startswith("views.decorators.cache.cache_page.")
-    assert spans[5]["attributes"][ATTRIBUTE_NAMES.NETWORK_PEER_ADDRESS] is not None
-    assert spans[5]["attributes"][ATTRIBUTE_NAMES.CACHE_KEY][0].startswith(
+    assert spans[5]["attributes"][ATTRIBUTE.NETWORK_PEER_ADDRESS] is not None
+    assert spans[5]["attributes"][ATTRIBUTE.CACHE_KEY][0].startswith(
         "views.decorators.cache.cache_page."
     )
-    assert spans[5]["attributes"][ATTRIBUTE_NAMES.CACHE_HIT]
-    assert spans[5]["attributes"][ATTRIBUTE_NAMES.CACHE_ITEM_SIZE] == 58
+    assert spans[5]["attributes"][ATTRIBUTE.CACHE_HIT]
+    assert spans[5]["attributes"][ATTRIBUTE.CACHE_ITEM_SIZE] == 58
 
 
 @pytest.mark.forked
@@ -268,9 +268,9 @@ def test_cache_spans_enabled_by_default(
 
     sentry_sdk.flush()
     spans = [item.payload for item in items]
-    assert spans[0]["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "cache.get"
+    assert spans[0]["attributes"][ATTRIBUTE.SENTRY_OP] == "cache.get"
     assert spans[0]["name"].startswith("views.decorators.cache.cache_header.")
-    assert spans[1]["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "cache.put"
+    assert spans[1]["attributes"][ATTRIBUTE.SENTRY_OP] == "cache.put"
     assert spans[1]["name"].startswith("views.decorators.cache.cache_header.")
 
 
@@ -298,36 +298,36 @@ def test_cache_spans_decorator(
     sentry_sdk.flush()
     spans = [item.payload for item in items]
     # first_event - cache.get
-    assert spans[0]["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "cache.get"
+    assert spans[0]["attributes"][ATTRIBUTE.SENTRY_OP] == "cache.get"
     assert spans[0]["name"].startswith("views.decorators.cache.cache_header.")
-    assert spans[0]["attributes"][ATTRIBUTE_NAMES.NETWORK_PEER_ADDRESS] is not None
-    assert spans[0]["attributes"][ATTRIBUTE_NAMES.CACHE_KEY][0].startswith(
+    assert spans[0]["attributes"][ATTRIBUTE.NETWORK_PEER_ADDRESS] is not None
+    assert spans[0]["attributes"][ATTRIBUTE.CACHE_KEY][0].startswith(
         "views.decorators.cache.cache_header."
     )
-    assert not spans[0]["attributes"][ATTRIBUTE_NAMES.CACHE_HIT]
-    assert ATTRIBUTE_NAMES.CACHE_ITEM_SIZE not in spans[0]["attributes"]
+    assert not spans[0]["attributes"][ATTRIBUTE.CACHE_HIT]
+    assert ATTRIBUTE.CACHE_ITEM_SIZE not in spans[0]["attributes"]
     # first_event - cache.put
-    assert spans[1]["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "cache.put"
+    assert spans[1]["attributes"][ATTRIBUTE.SENTRY_OP] == "cache.put"
     assert spans[1]["name"].startswith("views.decorators.cache.cache_header.")
-    assert spans[1]["attributes"][ATTRIBUTE_NAMES.NETWORK_PEER_ADDRESS] is not None
-    assert spans[1]["attributes"][ATTRIBUTE_NAMES.CACHE_KEY][0].startswith(
+    assert spans[1]["attributes"][ATTRIBUTE.NETWORK_PEER_ADDRESS] is not None
+    assert spans[1]["attributes"][ATTRIBUTE.CACHE_KEY][0].startswith(
         "views.decorators.cache.cache_header."
     )
-    assert ATTRIBUTE_NAMES.CACHE_HIT not in spans[1]["attributes"]
-    assert spans[1]["attributes"][ATTRIBUTE_NAMES.CACHE_ITEM_SIZE] == 2
+    assert ATTRIBUTE.CACHE_HIT not in spans[1]["attributes"]
+    assert spans[1]["attributes"][ATTRIBUTE.CACHE_ITEM_SIZE] == 2
 
     client.get(reverse("cached_view"))
     sentry_sdk.flush()
     spans = [item.payload for item in items]
     # second_event - cache.get
-    assert spans[5]["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "cache.get"
+    assert spans[5]["attributes"][ATTRIBUTE.SENTRY_OP] == "cache.get"
     assert spans[5]["name"].startswith("views.decorators.cache.cache_page.")
-    assert spans[5]["attributes"][ATTRIBUTE_NAMES.NETWORK_PEER_ADDRESS] is not None
-    assert spans[5]["attributes"][ATTRIBUTE_NAMES.CACHE_KEY][0].startswith(
+    assert spans[5]["attributes"][ATTRIBUTE.NETWORK_PEER_ADDRESS] is not None
+    assert spans[5]["attributes"][ATTRIBUTE.CACHE_KEY][0].startswith(
         "views.decorators.cache.cache_page."
     )
-    assert spans[5]["attributes"][ATTRIBUTE_NAMES.CACHE_HIT]
-    assert spans[5]["attributes"][ATTRIBUTE_NAMES.CACHE_ITEM_SIZE] == 58
+    assert spans[5]["attributes"][ATTRIBUTE.CACHE_HIT]
+    assert spans[5]["attributes"][ATTRIBUTE.CACHE_ITEM_SIZE] == 58
 
 
 @pytest.mark.forked
@@ -354,23 +354,23 @@ def test_cache_spans_templatetag(
     sentry_sdk.flush()
     spans = [item.payload for item in items]
     # first_event - cache.get
-    assert spans[0]["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "cache.get"
+    assert spans[0]["attributes"][ATTRIBUTE.SENTRY_OP] == "cache.get"
     assert spans[0]["name"].startswith("template.cache.some_identifier.")
-    assert spans[0]["attributes"][ATTRIBUTE_NAMES.NETWORK_PEER_ADDRESS] is not None
-    assert spans[0]["attributes"][ATTRIBUTE_NAMES.CACHE_KEY][0].startswith(
+    assert spans[0]["attributes"][ATTRIBUTE.NETWORK_PEER_ADDRESS] is not None
+    assert spans[0]["attributes"][ATTRIBUTE.CACHE_KEY][0].startswith(
         "template.cache.some_identifier."
     )
-    assert not spans[0]["attributes"][ATTRIBUTE_NAMES.CACHE_HIT]
-    assert ATTRIBUTE_NAMES.CACHE_ITEM_SIZE not in spans[0]["attributes"]
+    assert not spans[0]["attributes"][ATTRIBUTE.CACHE_HIT]
+    assert ATTRIBUTE.CACHE_ITEM_SIZE not in spans[0]["attributes"]
     # first_event - cache.put
-    assert spans[1]["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "cache.put"
+    assert spans[1]["attributes"][ATTRIBUTE.SENTRY_OP] == "cache.put"
     assert spans[1]["name"].startswith("template.cache.some_identifier.")
-    assert spans[1]["attributes"][ATTRIBUTE_NAMES.NETWORK_PEER_ADDRESS] is not None
-    assert spans[1]["attributes"][ATTRIBUTE_NAMES.CACHE_KEY][0].startswith(
+    assert spans[1]["attributes"][ATTRIBUTE.NETWORK_PEER_ADDRESS] is not None
+    assert spans[1]["attributes"][ATTRIBUTE.CACHE_KEY][0].startswith(
         "template.cache.some_identifier."
     )
-    assert ATTRIBUTE_NAMES.CACHE_HIT not in spans[1]["attributes"]
-    assert spans[1]["attributes"][ATTRIBUTE_NAMES.CACHE_ITEM_SIZE] == 51
+    assert ATTRIBUTE.CACHE_HIT not in spans[1]["attributes"]
+    assert spans[1]["attributes"][ATTRIBUTE.CACHE_ITEM_SIZE] == 51
 
     client.get(reverse("view_with_cached_template_fragment"))
     sentry_sdk.flush()
@@ -378,14 +378,14 @@ def test_cache_spans_templatetag(
 
     assert len(spans) == 5
     # second_event - cache.get
-    assert spans[3]["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "cache.get"
+    assert spans[3]["attributes"][ATTRIBUTE.SENTRY_OP] == "cache.get"
     assert spans[3]["name"].startswith("template.cache.some_identifier.")
-    assert spans[3]["attributes"][ATTRIBUTE_NAMES.NETWORK_PEER_ADDRESS] is not None
-    assert spans[3]["attributes"][ATTRIBUTE_NAMES.CACHE_KEY][0].startswith(
+    assert spans[3]["attributes"][ATTRIBUTE.NETWORK_PEER_ADDRESS] is not None
+    assert spans[3]["attributes"][ATTRIBUTE.CACHE_KEY][0].startswith(
         "template.cache.some_identifier."
     )
-    assert spans[3]["attributes"][ATTRIBUTE_NAMES.CACHE_HIT]
-    assert spans[3]["attributes"][ATTRIBUTE_NAMES.CACHE_ITEM_SIZE] == 51
+    assert spans[3]["attributes"][ATTRIBUTE.CACHE_HIT]
+    assert spans[3]["attributes"][ATTRIBUTE.CACHE_ITEM_SIZE] == 51
 
 
 @pytest.mark.parametrize(
@@ -452,10 +452,9 @@ def test_cache_spans_location_with_port(
             continue
 
         assert (
-            span["attributes"][ATTRIBUTE_NAMES.NETWORK_PEER_ADDRESS]
-            == "redis://127.0.0.1"
+            span["attributes"][ATTRIBUTE.NETWORK_PEER_ADDRESS] == "redis://127.0.0.1"
         )  # Note: the username/password are not included in the address
-        assert span["attributes"][ATTRIBUTE_NAMES.NETWORK_PEER_PORT] == 6379
+        assert span["attributes"][ATTRIBUTE.NETWORK_PEER_PORT] == 6379
 
 
 @pytest.mark.forked
@@ -489,10 +488,9 @@ def test_cache_spans_location_without_port(
             continue
 
         assert (
-            span["attributes"][ATTRIBUTE_NAMES.NETWORK_PEER_ADDRESS]
-            == "redis://example.com"
+            span["attributes"][ATTRIBUTE.NETWORK_PEER_ADDRESS] == "redis://example.com"
         )
-        assert ATTRIBUTE_NAMES.NETWORK_PEER_PORT not in span["attributes"]
+        assert ATTRIBUTE.NETWORK_PEER_PORT not in span["attributes"]
 
 
 @pytest.mark.forked
@@ -523,8 +521,8 @@ def test_cache_spans_location_with_cluster(
 
     for span in spans:
         # because it is a cluster we do not know what host is actually accessed, so we omit the data
-        assert ATTRIBUTE_NAMES.NETWORK_PEER_ADDRESS not in span["attributes"].keys()
-        assert ATTRIBUTE_NAMES.NETWORK_PEER_PORT not in span["attributes"].keys()
+        assert ATTRIBUTE.NETWORK_PEER_ADDRESS not in span["attributes"].keys()
+        assert ATTRIBUTE.NETWORK_PEER_PORT not in span["attributes"].keys()
 
 
 @pytest.mark.forked
@@ -551,17 +549,17 @@ def test_cache_spans_item_size(
     sentry_sdk.flush()
     spans = [item.payload for item in items]
 
-    assert spans[0]["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "cache.get"
-    assert not spans[0]["attributes"][ATTRIBUTE_NAMES.CACHE_HIT]
-    assert ATTRIBUTE_NAMES.CACHE_ITEM_SIZE not in spans[0]["attributes"]
+    assert spans[0]["attributes"][ATTRIBUTE.SENTRY_OP] == "cache.get"
+    assert not spans[0]["attributes"][ATTRIBUTE.CACHE_HIT]
+    assert ATTRIBUTE.CACHE_ITEM_SIZE not in spans[0]["attributes"]
 
-    assert spans[1]["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "cache.put"
-    assert ATTRIBUTE_NAMES.CACHE_HIT not in spans[1]["attributes"]
-    assert spans[1]["attributes"][ATTRIBUTE_NAMES.CACHE_ITEM_SIZE] == 2
+    assert spans[1]["attributes"][ATTRIBUTE.SENTRY_OP] == "cache.put"
+    assert ATTRIBUTE.CACHE_HIT not in spans[1]["attributes"]
+    assert spans[1]["attributes"][ATTRIBUTE.CACHE_ITEM_SIZE] == 2
 
-    assert spans[2]["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "cache.put"
-    assert ATTRIBUTE_NAMES.CACHE_HIT not in spans[2]["attributes"]
-    assert spans[2]["attributes"][ATTRIBUTE_NAMES.CACHE_ITEM_SIZE] == 58
+    assert spans[2]["attributes"][ATTRIBUTE.SENTRY_OP] == "cache.put"
+    assert ATTRIBUTE.CACHE_HIT not in spans[2]["attributes"]
+    assert spans[2]["attributes"][ATTRIBUTE.CACHE_ITEM_SIZE] == 58
 
     client.get(reverse("cached_view"))
     sentry_sdk.flush()
@@ -569,13 +567,13 @@ def test_cache_spans_item_size(
 
     assert len(spans) == 7
 
-    assert spans[4]["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "cache.get"
-    assert spans[4]["attributes"][ATTRIBUTE_NAMES.CACHE_HIT]
-    assert spans[4]["attributes"][ATTRIBUTE_NAMES.CACHE_ITEM_SIZE] == 2
+    assert spans[4]["attributes"][ATTRIBUTE.SENTRY_OP] == "cache.get"
+    assert spans[4]["attributes"][ATTRIBUTE.CACHE_HIT]
+    assert spans[4]["attributes"][ATTRIBUTE.CACHE_ITEM_SIZE] == 2
 
-    assert spans[5]["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "cache.get"
-    assert spans[5]["attributes"][ATTRIBUTE_NAMES.CACHE_HIT]
-    assert spans[5]["attributes"][ATTRIBUTE_NAMES.CACHE_ITEM_SIZE] == 58
+    assert spans[5]["attributes"][ATTRIBUTE.SENTRY_OP] == "cache.get"
+    assert spans[5]["attributes"][ATTRIBUTE.CACHE_HIT]
+    assert spans[5]["attributes"][ATTRIBUTE.CACHE_ITEM_SIZE] == 58
 
 
 @pytest.mark.forked
@@ -619,29 +617,29 @@ def test_cache_spans_get_custom_default(
     spans = [item.payload for item in items]
     assert len(spans) == 9
 
-    assert spans[0]["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "cache.put"
+    assert spans[0]["attributes"][ATTRIBUTE.SENTRY_OP] == "cache.put"
     assert spans[0]["name"] == f"S{id}"
 
-    assert spans[1]["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "cache.put"
+    assert spans[1]["attributes"][ATTRIBUTE.SENTRY_OP] == "cache.put"
     assert spans[1]["name"] == f"S{id + 1}"
 
     for span in (spans[2], spans[3]):
-        assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "cache.get"
+        assert span["attributes"][ATTRIBUTE.SENTRY_OP] == "cache.get"
         assert span["name"] == f"S{id}"
-        assert span["attributes"][ATTRIBUTE_NAMES.CACHE_HIT]
-        assert span["attributes"][ATTRIBUTE_NAMES.CACHE_ITEM_SIZE] == 10
+        assert span["attributes"][ATTRIBUTE.CACHE_HIT]
+        assert span["attributes"][ATTRIBUTE.CACHE_ITEM_SIZE] == 10
 
     for span in (spans[4], spans[5]):
-        assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "cache.get"
+        assert span["attributes"][ATTRIBUTE.SENTRY_OP] == "cache.get"
         assert span["name"] == f"S{id + 1}"
-        assert span["attributes"][ATTRIBUTE_NAMES.CACHE_HIT]
-        assert span["attributes"][ATTRIBUTE_NAMES.CACHE_ITEM_SIZE] == 0
+        assert span["attributes"][ATTRIBUTE.CACHE_HIT]
+        assert span["attributes"][ATTRIBUTE.CACHE_ITEM_SIZE] == 0
 
     for span in (spans[6], spans[7]):
-        assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "cache.get"
+        assert span["attributes"][ATTRIBUTE.SENTRY_OP] == "cache.get"
         assert span["name"] == f"S{id + 2}"
-        assert not span["attributes"][ATTRIBUTE_NAMES.CACHE_HIT]
-        assert ATTRIBUTE_NAMES.CACHE_ITEM_SIZE not in span["attributes"]
+        assert not span["attributes"][ATTRIBUTE.CACHE_HIT]
+        assert ATTRIBUTE.CACHE_ITEM_SIZE not in span["attributes"]
 
 
 @pytest.mark.forked
@@ -677,32 +675,32 @@ def test_cache_spans_get_many(
     spans = [item.payload for item in items]
     assert len(spans) == 8
 
-    assert spans[2]["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "cache.get"
+    assert spans[2]["attributes"][ATTRIBUTE.SENTRY_OP] == "cache.get"
     assert spans[2]["name"] == f"S{id}, S{id + 1}"
-    assert not spans[2]["attributes"][ATTRIBUTE_NAMES.CACHE_HIT]
+    assert not spans[2]["attributes"][ATTRIBUTE.CACHE_HIT]
 
-    assert spans[0]["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "cache.get"
+    assert spans[0]["attributes"][ATTRIBUTE.SENTRY_OP] == "cache.get"
     assert spans[0]["name"] == f"S{id}"
-    assert not spans[0]["attributes"][ATTRIBUTE_NAMES.CACHE_HIT]
+    assert not spans[0]["attributes"][ATTRIBUTE.CACHE_HIT]
 
-    assert spans[1]["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "cache.get"
+    assert spans[1]["attributes"][ATTRIBUTE.SENTRY_OP] == "cache.get"
     assert spans[1]["name"] == f"S{id + 1}"
-    assert not spans[1]["attributes"][ATTRIBUTE_NAMES.CACHE_HIT]
+    assert not spans[1]["attributes"][ATTRIBUTE.CACHE_HIT]
 
-    assert spans[3]["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "cache.put"
+    assert spans[3]["attributes"][ATTRIBUTE.SENTRY_OP] == "cache.put"
     assert spans[3]["name"] == f"S{id}"
 
-    assert spans[6]["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "cache.get"
+    assert spans[6]["attributes"][ATTRIBUTE.SENTRY_OP] == "cache.get"
     assert spans[6]["name"] == f"S{id}, S{id + 1}"
-    assert spans[6]["attributes"][ATTRIBUTE_NAMES.CACHE_HIT]
+    assert spans[6]["attributes"][ATTRIBUTE.CACHE_HIT]
 
-    assert spans[4]["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "cache.get"
+    assert spans[4]["attributes"][ATTRIBUTE.SENTRY_OP] == "cache.get"
     assert spans[4]["name"] == f"S{id}"
-    assert spans[4]["attributes"][ATTRIBUTE_NAMES.CACHE_HIT]
+    assert spans[4]["attributes"][ATTRIBUTE.CACHE_HIT]
 
-    assert spans[5]["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "cache.get"
+    assert spans[5]["attributes"][ATTRIBUTE.SENTRY_OP] == "cache.get"
     assert spans[5]["name"] == f"S{id + 1}"
-    assert not spans[5]["attributes"][ATTRIBUTE_NAMES.CACHE_HIT]
+    assert not spans[5]["attributes"][ATTRIBUTE.CACHE_HIT]
 
 
 @pytest.mark.forked
@@ -737,16 +735,16 @@ def test_cache_spans_set_many(
     spans = [item.payload for item in items]
     assert len(spans) == 5
 
-    assert spans[2]["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "cache.put"
+    assert spans[2]["attributes"][ATTRIBUTE.SENTRY_OP] == "cache.put"
     assert spans[2]["name"] == f"S{id}, S{id + 1}"
 
-    assert spans[0]["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "cache.put"
+    assert spans[0]["attributes"][ATTRIBUTE.SENTRY_OP] == "cache.put"
     assert spans[0]["name"] == f"S{id}"
 
-    assert spans[1]["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "cache.put"
+    assert spans[1]["attributes"][ATTRIBUTE.SENTRY_OP] == "cache.put"
     assert spans[1]["name"] == f"S{id + 1}"
 
-    assert spans[3]["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == "cache.get"
+    assert spans[3]["attributes"][ATTRIBUTE.SENTRY_OP] == "cache.get"
     assert spans[3]["name"] == f"S{id}"
 
 
@@ -776,11 +774,11 @@ def test_span_origin_cache(
     sentry_sdk.flush()
     spans = [item.payload for item in items]
 
-    assert spans[1]["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "auto.http.django"
+    assert spans[1]["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.http.django"
 
     for span in spans:
-        assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "auto.http.django"
-        if span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP].startswith("cache."):
+        assert span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.http.django"
+        if span["attributes"][ATTRIBUTE.SENTRY_OP].startswith("cache."):
             cache_span_found = True
 
     assert cache_span_found

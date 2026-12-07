@@ -4,7 +4,7 @@ from contextvars import ContextVar
 from functools import partial
 from typing import TYPE_CHECKING
 
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk._werkzeug import _get_headers, get_host
@@ -128,7 +128,7 @@ class SentryWsgiMiddleware:
                         )
 
                     scope.set_attribute(
-                        ATTRIBUTE_NAMES.SENTRY_IS_LOCALHOST,
+                        ATTRIBUTE.SENTRY_IS_LOCALHOST,
                         _is_localhost(
                             client_ip=get_client_ip(environ),
                             url_host=environ.get("SERVER_NAME")
@@ -140,7 +140,7 @@ class SentryWsgiMiddleware:
                     )
                     if environ.get("HTTP_USER_AGENT"):
                         scope.set_attribute(
-                            ATTRIBUTE_NAMES.USER_AGENT_ORIGINAL,
+                            ATTRIBUTE.USER_AGENT_ORIGINAL,
                             environ["HTTP_USER_AGENT"],
                         )
 
@@ -155,15 +155,15 @@ class SentryWsgiMiddleware:
                             client_ip = get_client_ip(environ)
                             if client_ip:
                                 scope.set_attribute(
-                                    ATTRIBUTE_NAMES.USER_IP_ADDRESS, client_ip
+                                    ATTRIBUTE.USER_IP_ADDRESS, client_ip
                                 )
 
                         span_ctx = sentry_sdk.start_span(
                             name=_DEFAULT_TRANSACTION_NAME,
                             attributes={
-                                ATTRIBUTE_NAMES.SENTRY_SEGMENT_NAME_SOURCE: SegmentNameSource.ROUTE,
-                                ATTRIBUTE_NAMES.SENTRY_ORIGIN: self.span_origin,
-                                ATTRIBUTE_NAMES.SENTRY_OP: OP.HTTP_SERVER,
+                                ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE: SegmentNameSource.ROUTE,
+                                ATTRIBUTE.SENTRY_ORIGIN: self.span_origin,
+                                ATTRIBUTE.SENTRY_OP: OP.HTTP_SERVER,
                             },
                             parent_span=None,
                         )
@@ -224,7 +224,7 @@ def _sentry_start_response(
         status_int = int(status.split(" ", 1)[0])
         if span is not None:
             span.status = "error" if status_int >= 400 else "ok"
-            span.set_attribute(ATTRIBUTE_NAMES.HTTP_RESPONSE_STATUS_CODE, status_int)
+            span.set_attribute(ATTRIBUTE.HTTP_RESPONSE_STATUS_CODE, status_int)
 
     if exc_info is None:
         # The Django Rest Framework WSGI test client, and likely other
@@ -397,7 +397,7 @@ def _get_request_attributes(
 
     method = environ.get("REQUEST_METHOD")
     if method:
-        attributes[ATTRIBUTE_NAMES.HTTP_REQUEST_METHOD] = method.upper()
+        attributes[ATTRIBUTE.HTTP_REQUEST_METHOD] = method.upper()
 
     headers = _filter_headers(dict(_get_headers(environ)))
     for header, value in headers.items():
@@ -405,12 +405,12 @@ def _get_request_attributes(
 
     url_scheme = environ.get("wsgi.url_scheme")
     if url_scheme:
-        attributes[ATTRIBUTE_NAMES.NETWORK_PROTOCOL_NAME] = url_scheme
+        attributes[ATTRIBUTE.NETWORK_PROTOCOL_NAME] = url_scheme
 
     server_port = environ.get("SERVER_PORT")
     if server_port:
         try:
-            attributes[ATTRIBUTE_NAMES.SERVER_PORT] = int(server_port)
+            attributes[ATTRIBUTE.SERVER_PORT] = int(server_port)
         except ValueError:
             pass
 
@@ -424,19 +424,19 @@ def _get_request_attributes(
             behaviour=client_options["data_collection"]["url_query_params"],
         )
         if filtered_qs:
-            attributes[ATTRIBUTE_NAMES.HTTP_QUERY] = filtered_qs
+            attributes[ATTRIBUTE.HTTP_QUERY] = filtered_qs
 
     path = environ.get("PATH_INFO", "")
     if path:
-        attributes[ATTRIBUTE_NAMES.URL_PATH] = path
+        attributes[ATTRIBUTE.URL_PATH] = path
 
-    attributes[ATTRIBUTE_NAMES.URL_FULL] = get_request_url(environ, use_x_forwarded_for)
+    attributes[ATTRIBUTE.URL_FULL] = get_request_url(environ, use_x_forwarded_for)
     if filtered_qs is not None:
-        attributes[ATTRIBUTE_NAMES.URL_FULL] += f"?{filtered_qs}"
+        attributes[ATTRIBUTE.URL_FULL] += f"?{filtered_qs}"
 
     if client_options["data_collection"]["user_info"]:
         client_ip = get_client_ip(environ)
         if client_ip:
-            attributes[ATTRIBUTE_NAMES.CLIENT_ADDRESS] = client_ip
+            attributes[ATTRIBUTE.CLIENT_ADDRESS] = client_ip
 
     return attributes
