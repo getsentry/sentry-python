@@ -232,6 +232,7 @@ def _close_check_in(
 def _patch_executor() -> None:
     old_submit_job = BaseExecutor.submit_job
     old_run_job_success = BaseExecutor._run_job_success
+    old_run_job_error = BaseExecutor._run_job_error
 
     @wraps(old_submit_job)
     def sentry_submit_job(
@@ -277,5 +278,23 @@ def _patch_executor() -> None:
 
         return old_run_job_success(self, job_id, events, *args, **kwargs)
 
+    @wraps(old_run_job_error)
+    def sentry_run_job_error(
+        self: "BaseExecutor", job_id: str, *args: "Any", **kwargs: "Any"
+    ) -> None:
+        # Called when the executor itself fails to run the job, e.g. when a
+        # process pool worker dies
+        with capture_internal_exceptions():
+            check_ins = getattr(self, "_sentry_check_ins", {})
+            # We don't get the run time here, so close the oldest open run
+            run_time = next(
+                (key[1] for key in list(check_ins) if key[0] == job_id), None
+            )
+            if run_time is not None:
+                _close_check_in(self, job_id, run_time, MonitorStatus.ERROR)
+
+        return old_run_job_error(self, job_id, *args, **kwargs)
+
     BaseExecutor.submit_job = sentry_submit_job
     BaseExecutor._run_job_success = sentry_run_job_success
+    BaseExecutor._run_job_error = sentry_run_job_error

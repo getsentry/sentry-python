@@ -1,4 +1,5 @@
 import asyncio
+import os
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -9,8 +10,9 @@ from apscheduler.events import (
     EVENT_JOB_EXECUTED,
     EVENT_JOB_MAX_INSTANCES,
     EVENT_JOB_MISSED,
+    EVENT_JOB_SUBMITTED,
 )
-from apscheduler.executors.pool import ThreadPoolExecutor
+from apscheduler.executors.pool import ProcessPoolExecutor, ThreadPoolExecutor
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -34,6 +36,11 @@ def ok_job():
 
 def failing_job():
     raise ValueError("oops")
+
+
+def crashing_job():
+    # Kills the process pool worker, so the executor fails rather than the job
+    os._exit(1)
 
 
 def _run_once(trigger, func=ok_job, executor="threadpool", **job_kwargs):
@@ -87,6 +94,34 @@ def test_check_ins(sentry_init, capture_items, executor, func, status):
     assert closing["check_in_id"] == in_progress["check_in_id"]
     assert closing["monitor_config"] == in_progress["monitor_config"]
     assert closing["duration"] >= 0
+
+
+def test_executor_error(sentry_init, capture_items):
+    sentry_init(integrations=[APSchedulerIntegration()])
+    items = capture_items("check_in")
+
+    submitted = threading.Event()
+
+    scheduler = BackgroundScheduler(timezone="UTC")
+    scheduler.add_executor(ProcessPoolExecutor(1), alias="default")
+    scheduler.add_listener(lambda event: submitted.set(), EVENT_JOB_SUBMITTED)
+    scheduler.add_job(
+        crashing_job,
+        CronTrigger(**MONTHLY),
+        id="my-job",
+        next_run_time=datetime.now(timezone.utc).replace(tzinfo=None),
+        misfire_grace_time=None,
+    )
+    scheduler.start()
+    try:
+        assert submitted.wait(timeout=10)
+    finally:
+        # Waits for the pool to notice the dead worker and fail the run
+        scheduler.shutdown(wait=True)
+
+    check_ins = [item.payload for item in items]
+    assert [c["status"] for c in check_ins] == ["in_progress", "error"]
+    assert check_ins[0]["check_in_id"] == check_ins[1]["check_in_id"]
 
 
 def test_async_check_ins(sentry_init, capture_items):
