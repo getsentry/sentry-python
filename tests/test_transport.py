@@ -4,7 +4,9 @@ import os
 import pickle
 import socket
 import sys
+import threading
 from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 import pytest
@@ -1154,3 +1156,46 @@ async def test_async_transport_rate_limiting_with_concurrency(
     # New request should be dropped due to rate limiting
     assert len(capturing_server.captured) == 0
     await client.close_async(timeout=2.0)
+
+
+def test_transport_retries_stale_keep_alive_connection(request):
+    received = []
+
+    class _StaleKeepAliveHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", 0))
+            body = self.rfile.read(length) if length else b""
+            received.append(body)
+            if len(received) == 2:
+                self.close_connection = True
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _StaleKeepAliveHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    request.addfinalizer(server.shutdown)
+    request.addfinalizer(server.server_close)
+
+    client = Client(
+        "http://foobar@127.0.0.1:%s/132" % server.server_address[1],
+        _experiments={"transport_compression_level": 0},
+    )
+    sentry_sdk.get_global_scope().set_client(client)
+    request.addfinalizer(lambda: sentry_sdk.get_global_scope().set_client(None))
+
+    capture_message("first message")
+    client.flush()
+
+    capture_message("second message")
+    client.flush()
+
+    assert len(received) == 3
+    assert b"second message" in received[2]
