@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
-from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.consts import OP
 from sentry_sdk.data_collection import (
     _apply_data_collection_filtering_to_query_string,
 )
@@ -263,7 +263,7 @@ def _get_request_attributes(request: "Request") -> "Dict[str, Any]":
 
     headers = _filter_headers(dict(request.headers))
     for header, value in headers.items():
-        attributes[f"{SPANDATA.HTTP_REQUEST_HEADER}.{header.lower()}"] = [value]
+        attributes[f"http.request.header.{header.lower()}"] = [value]
 
     urlparts = urlsplit(request.url)
     client_options = sentry_sdk.get_client().options
