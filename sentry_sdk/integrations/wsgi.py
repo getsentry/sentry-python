@@ -153,9 +153,16 @@ class SentryWsgiMiddleware:
                             if client_ip:
                                 scope.set_attribute(SPANDATA.USER_IP_ADDRESS, client_ip)
 
+                        request_attributes: "Dict[str, Any]" = {}
+                        with capture_internal_exceptions():
+                            request_attributes = _get_request_attributes(
+                                environ, self.use_x_forwarded_for
+                            )
+
                         span_ctx = sentry_sdk.start_span(
                             name=_DEFAULT_TRANSACTION_NAME,
                             attributes={
+                                **request_attributes,
                                 "sentry.segment.name.source": SegmentNameSource.ROUTE,
                                 "sentry.origin": self.span_origin,
                                 "sentry.op": OP.HTTP_SERVER,
@@ -165,13 +172,6 @@ class SentryWsgiMiddleware:
                         scope.get_current_scope()._server_segment_span = span_ctx
 
                     with span_ctx as span:
-                        if span is not None:
-                            with capture_internal_exceptions():
-                                for attr, value in _get_request_attributes(
-                                    environ, self.use_x_forwarded_for
-                                ).items():
-                                    span.set_attribute(attr, value)
-
                         try:
                             response = self.app(
                                 environ,

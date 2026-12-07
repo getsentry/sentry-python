@@ -214,6 +214,10 @@ class SentryAsgiMiddleware:
 
                     span: "Optional[ContextManager[Optional[Span]]]" = None
                     attributes: "Attributes" = {
+                        **_get_request_attributes(
+                            scope,
+                            root_path_in_path=self.root_path_in_path,
+                        ),
                         "sentry.segment.name.source": getattr(
                             transaction_source, "value", transaction_source
                         ),
@@ -254,13 +258,6 @@ class SentryAsgiMiddleware:
                         sentry_scope.get_current_scope()._server_segment_span = span
 
                     with span or nullcontext() as span:
-                        if span is not None:
-                            for attribute, value in _get_request_attributes(
-                                scope,
-                                root_path_in_path=self.root_path_in_path,
-                            ).items():
-                                span.set_attribute(attribute, value)
-
                         try:
 
                             async def _sentry_wrapped_send(
