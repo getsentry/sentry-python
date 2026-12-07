@@ -4,7 +4,7 @@ import dramatiq
 import pytest
 from dramatiq.brokers.stub import StubBroker
 from dramatiq.middleware import Middleware, SkipMessage
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.consts import OP
@@ -147,10 +147,10 @@ def test_task_transaction(
     assert segment_item.type == "span"
     assert segment["name"] == "dummy_actor"
     assert segment["is_segment"] is True
-    assert segment["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == OP.QUEUE_PROCESS
-    assert segment["attributes"][ATTRIBUTE_NAMES.SENTRY_SEGMENT_NAME_SOURCE] == "task"
+    assert segment["attributes"][ATTRIBUTE.SENTRY_OP] == OP.QUEUE_PROCESS
+    assert segment["attributes"][ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE] == "task"
     assert (
-        segment["attributes"][ATTRIBUTE_NAMES.MESSAGING_DESTINATION_NAME]
+        segment["attributes"][ATTRIBUTE.MESSAGING_DESTINATION_NAME]
         == dummy_actor.queue_name
     )
     assert segment["status"] == ("error" if task_fails else "ok")
@@ -182,7 +182,7 @@ def test_dramatiq_propagate_trace(broker, worker, capture_items):
 
     inner_segment, outer_segment = [i.payload for i in items]
     assert inner_segment["name"] == "propagated_trace_task"
-    assert inner_segment["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == OP.QUEUE_PROCESS
+    assert inner_segment["attributes"][ATTRIBUTE.SENTRY_OP] == OP.QUEUE_PROCESS
     assert inner_segment["trace_id"] == outer_span.trace_id
     assert outer_segment["name"] == "outer"
 

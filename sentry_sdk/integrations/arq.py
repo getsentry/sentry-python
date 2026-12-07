@@ -2,7 +2,7 @@ import sys
 import time
 from functools import wraps
 
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.consts import OP
@@ -97,8 +97,8 @@ def patch_enqueue_job() -> None:
         with sentry_sdk.start_span(
             name=function,
             attributes={
-                ATTRIBUTE_NAMES.SENTRY_OP: OP.QUEUE_PUBLISH,
-                ATTRIBUTE_NAMES.SENTRY_ORIGIN: ArqIntegration.origin,
+                ATTRIBUTE.SENTRY_OP: OP.QUEUE_PUBLISH,
+                ATTRIBUTE.SENTRY_ORIGIN: ArqIntegration.origin,
             },
         ):
             return await old_enqueue_job(self, function, *args, **kwargs)
@@ -122,16 +122,16 @@ def patch_run_job() -> None:
             with sentry_sdk.start_span(
                 name="unknown arq task",
                 attributes={
-                    ATTRIBUTE_NAMES.SENTRY_OP: OP.QUEUE_PROCESS,
-                    ATTRIBUTE_NAMES.SENTRY_ORIGIN: ArqIntegration.origin,
-                    ATTRIBUTE_NAMES.SENTRY_SEGMENT_NAME_SOURCE: SegmentNameSource.TASK,
-                    ATTRIBUTE_NAMES.MESSAGING_MESSAGE_ID: job_id,
+                    ATTRIBUTE.SENTRY_OP: OP.QUEUE_PROCESS,
+                    ATTRIBUTE.SENTRY_ORIGIN: ArqIntegration.origin,
+                    ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE: SegmentNameSource.TASK,
+                    ATTRIBUTE.MESSAGING_MESSAGE_ID: job_id,
                 },
                 parent_span=None,
             ) as span:
                 if self.queue_name is not None:
                     span.set_attribute(
-                        ATTRIBUTE_NAMES.MESSAGING_DESTINATION_NAME, self.queue_name
+                        ATTRIBUTE.MESSAGING_DESTINATION_NAME, self.queue_name
                     )
                 return await old_run_job(self, job_id, score)
 

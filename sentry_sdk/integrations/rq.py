@@ -3,7 +3,7 @@ import re
 import time
 import weakref
 
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.consts import OP
@@ -115,18 +115,16 @@ class RqIntegration(Integration):
                     with sentry_sdk.start_span(
                         name="unknown RQ task" if func_name is None else func_name,
                         attributes={
-                            ATTRIBUTE_NAMES.SENTRY_OP: OP.QUEUE_PROCESS,
-                            ATTRIBUTE_NAMES.SENTRY_ORIGIN: RqIntegration.origin,
-                            ATTRIBUTE_NAMES.SENTRY_SEGMENT_NAME_SOURCE: SegmentNameSource.TASK,
-                            ATTRIBUTE_NAMES.MESSAGING_MESSAGE_ID: job.id,
-                            ATTRIBUTE_NAMES.MESSAGING_DESTINATION_NAME: queue.name,
+                            ATTRIBUTE.SENTRY_OP: OP.QUEUE_PROCESS,
+                            ATTRIBUTE.SENTRY_ORIGIN: RqIntegration.origin,
+                            ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE: SegmentNameSource.TASK,
+                            ATTRIBUTE.MESSAGING_MESSAGE_ID: job.id,
+                            ATTRIBUTE.MESSAGING_DESTINATION_NAME: queue.name,
                         },
                         parent_span=None,
                     ) as span:
                         if func_name is not None:
-                            span.set_attribute(
-                                ATTRIBUTE_NAMES.CODE_FUNCTION_NAME, func_name
-                            )
+                            span.set_attribute(ATTRIBUTE.CODE_FUNCTION_NAME, func_name)
 
                         rv = old_perform_job(self, job, queue, *args, **kwargs)
 

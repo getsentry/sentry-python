@@ -3,7 +3,7 @@ from unittest import mock
 import pytest
 import rq
 from fakeredis import FakeRedis
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.consts import OP
@@ -175,21 +175,21 @@ def test_worker_span_with_error(
     (span,) = (
         span
         for span in spans
-        if span["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == OP.QUEUE_PROCESS
+        if span["attributes"].get(ATTRIBUTE.SENTRY_OP) == OP.QUEUE_PROCESS
     )
 
     assert span["trace_id"] == error_event["contexts"]["trace"]["trace_id"]
     assert span["span_id"] == error_event["contexts"]["trace"]["span_id"]
     assert (
-        span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP]
+        span["attributes"][ATTRIBUTE.SENTRY_OP]
         == error_event["contexts"]["trace"]["op"]
     )
     assert (
-        span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN]
+        span["attributes"][ATTRIBUTE.SENTRY_ORIGIN]
         == error_event["contexts"]["trace"]["origin"]
     )
     assert (
-        span["attributes"][ATTRIBUTE_NAMES.CODE_FUNCTION_NAME]
+        span["attributes"][ATTRIBUTE.CODE_FUNCTION_NAME]
         == "tests.integrations.rq.test_rq.chew_up_shoes"
     )
 
@@ -230,7 +230,7 @@ def test_tracing_enabled(
     with sentry_sdk.start_span(
         name="custom parent",
         attributes={
-            ATTRIBUTE_NAMES.SENTRY_OP: "rq transaction",
+            ATTRIBUTE.SENTRY_OP: "rq transaction",
         },
     ) as span:
         queue.enqueue(crashing_job, foo=None)
@@ -245,17 +245,17 @@ def test_tracing_enabled(
     (span,) = (
         span
         for span in spans
-        if span["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == OP.QUEUE_PROCESS
+        if span["attributes"].get(ATTRIBUTE.SENTRY_OP) == OP.QUEUE_PROCESS
     )
 
     assert span["trace_id"] == error_event["contexts"]["trace"]["trace_id"]
     assert span["span_id"] == error_event["contexts"]["trace"]["span_id"]
     assert (
-        span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP]
+        span["attributes"][ATTRIBUTE.SENTRY_OP]
         == error_event["contexts"]["trace"]["op"]
     )
     assert (
-        span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN]
+        span["attributes"][ATTRIBUTE.SENTRY_ORIGIN]
         == error_event["contexts"]["trace"]["origin"]
     )
 
@@ -301,12 +301,12 @@ def test_worker_span_no_error(
     (span,) = (
         span
         for span in spans
-        if span["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == OP.QUEUE_PROCESS
+        if span["attributes"].get(ATTRIBUTE.SENTRY_OP) == OP.QUEUE_PROCESS
     )
 
-    assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP] == OP.QUEUE_PROCESS
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.QUEUE_PROCESS
     assert span["name"] == "tests.integrations.rq.test_rq.do_trick"
-    assert span["attributes"][ATTRIBUTE_NAMES.MESSAGING_DESTINATION_NAME] == queue.name
+    assert span["attributes"][ATTRIBUTE.MESSAGING_DESTINATION_NAME] == queue.name
 
 
 def test_traces_sampler_gets_correct_values_in_sampling_context(
@@ -385,7 +385,7 @@ def test_span_origin(
     (span,) = (
         span
         for span in spans
-        if span["attributes"].get(ATTRIBUTE_NAMES.SENTRY_OP) == OP.QUEUE_PROCESS
+        if span["attributes"].get(ATTRIBUTE.SENTRY_OP) == OP.QUEUE_PROCESS
     )
 
-    assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN] == "auto.queue.rq"
+    assert span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.queue.rq"

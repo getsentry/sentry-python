@@ -6,7 +6,7 @@ import uuid
 
 import pytest
 import ray
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.consts import OP
@@ -141,7 +141,7 @@ def example_task():
     with sentry_sdk.start_span(
         name="example task step",
         attributes={
-            ATTRIBUTE_NAMES.SENTRY_OP: "task",
+            ATTRIBUTE.SENTRY_OP: "task",
         },
     ):
         ...
@@ -150,7 +150,7 @@ def example_task():
 # RayIntegration must leave variadic keyword arguments at the end
 def example_task_with_kwargs(**kwargs):
     with sentry_sdk.start_span(
-        name="example task step", attributes={ATTRIBUTE_NAMES.SENTRY_OP: "task"}
+        name="example task step", attributes={ATTRIBUTE.SENTRY_OP: "task"}
     ):
         ...
 
@@ -199,7 +199,7 @@ def test_tracing_in_ray_tasks(
         )
 
         with sentry_sdk.start_span(
-            name="ray test parent", attributes={ATTRIBUTE_NAMES.SENTRY_OP: "task"}
+            name="ray test parent", attributes={ATTRIBUTE.SENTRY_OP: "task"}
         ):
             future = example_task.remote()
             ray.get(future)
@@ -221,24 +221,20 @@ def test_tracing_in_ray_tasks(
 
     assert worker_spans[1]["name"] == f"tests.integrations.ray.test_ray.{task.__name__}"
     assert (
-        worker_spans[1]["attributes"][ATTRIBUTE_NAMES.SENTRY_SEGMENT_NAME_SOURCE][
-            "value"
-        ]
+        worker_spans[1]["attributes"][ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE]["value"]
         == SegmentNameSource.TASK
     )
 
     span = client_spans[0]
-    assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP]["value"] == OP.QUEUE_PUBLISH
-    assert (
-        span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN]["value"] == "auto.queue.ray"
-    )
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP]["value"] == OP.QUEUE_PUBLISH
+    assert span["attributes"][ATTRIBUTE.SENTRY_ORIGIN]["value"] == "auto.queue.ray"
     assert span["name"] == f"tests.integrations.ray.test_ray.{task.__name__}"
     assert span["parent_span_id"] == client_spans[1]["span_id"]
     assert span["trace_id"] == client_spans[1]["trace_id"]
 
     span = worker_spans[0]
-    assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_OP]["value"] == "task"
-    assert span["attributes"][ATTRIBUTE_NAMES.SENTRY_ORIGIN]["value"] == "manual"
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP]["value"] == "task"
+    assert span["attributes"][ATTRIBUTE.SENTRY_ORIGIN]["value"] == "manual"
     assert span["name"] == "example task step"
     assert span["parent_span_id"] == worker_spans[1]["span_id"]
     assert span["trace_id"] == worker_spans[1]["trace_id"]
@@ -272,7 +268,7 @@ def test_errors_in_ray_tasks(sentry_init):
             1 / 0
 
         with sentry_sdk.start_span(
-            name="ray test parent", attributes={ATTRIBUTE_NAMES.SENTRY_OP: "task"}
+            name="ray test parent", attributes={ATTRIBUTE.SENTRY_OP: "task"}
         ):
             with pytest.raises(ZeroDivisionError):
                 future = example_task.remote()
@@ -318,7 +314,7 @@ def test_tracing_in_ray_actors(
             def increment(self):
                 with sentry_sdk.start_span(
                     name="example actor execution",
-                    attributes={ATTRIBUTE_NAMES.SENTRY_OP: "task"},
+                    attributes={ATTRIBUTE.SENTRY_OP: "task"},
                 ):
                     self.n += 1
     else:
@@ -331,7 +327,7 @@ def test_tracing_in_ray_actors(
             def increment(self):
                 with sentry_sdk.start_span(
                     name="example actor execution",
-                    attributes={ATTRIBUTE_NAMES.SENTRY_OP: "task"},
+                    attributes={ATTRIBUTE.SENTRY_OP: "task"},
                 ):
                     self.n += 1
 
@@ -348,7 +344,7 @@ def test_tracing_in_ray_actors(
         )
 
         with sentry_sdk.start_span(
-            name="ray test parent", attributes={ATTRIBUTE_NAMES.SENTRY_OP: "task"}
+            name="ray test parent", attributes={ATTRIBUTE.SENTRY_OP: "task"}
         ):
             counter = Counter.remote()
             future = counter.increment.remote()
@@ -406,14 +402,14 @@ def test_errors_in_ray_actors(sentry_init):
             def increment(self):
                 with sentry_sdk.start_span(
                     name="example actor execution",
-                    attributes={ATTRIBUTE_NAMES.SENTRY_OP: "task"},
+                    attributes={ATTRIBUTE.SENTRY_OP: "task"},
                 ):
                     1 / 0
 
                 return sentry_sdk.get_client().transport.envelopes
 
         with sentry_sdk.start_span(
-            name="ray test parent", attributes={ATTRIBUTE_NAMES.SENTRY_OP: "task"}
+            name="ray test parent", attributes={ATTRIBUTE.SENTRY_OP: "task"}
         ):
             with pytest.raises(ZeroDivisionError):
                 counter = Counter.remote()

@@ -3,7 +3,7 @@ from datetime import datetime
 from functools import wraps
 from typing import TYPE_CHECKING
 
-from sentry_conventions.attributes import ATTRIBUTE_NAMES
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.api import get_baggage, get_traceparent
@@ -107,9 +107,9 @@ def patch_enqueue() -> None:
         with sentry_sdk.start_span(
             name=span_name,
             attributes={
-                ATTRIBUTE_NAMES.SENTRY_OP: OP.QUEUE_PUBLISH,
-                ATTRIBUTE_NAMES.SENTRY_ORIGIN: HueyIntegration.origin,
-                ATTRIBUTE_NAMES.MESSAGING_DESTINATION_NAME: self.name,
+                ATTRIBUTE.SENTRY_OP: OP.QUEUE_PUBLISH,
+                ATTRIBUTE.SENTRY_ORIGIN: HueyIntegration.origin,
+                ATTRIBUTE.MESSAGING_DESTINATION_NAME: self.name,
             },
         ):
             if not isinstance(item, no_headers_types):
@@ -205,15 +205,13 @@ def patch_execute() -> None:
             span_ctx = sentry_sdk.start_span(
                 name=task.name,
                 attributes={
-                    ATTRIBUTE_NAMES.SENTRY_OP: OP.QUEUE_PROCESS,
-                    ATTRIBUTE_NAMES.SENTRY_ORIGIN: HueyIntegration.origin,
-                    ATTRIBUTE_NAMES.SENTRY_SEGMENT_NAME_SOURCE: SegmentNameSource.TASK,
-                    ATTRIBUTE_NAMES.MESSAGING_DESTINATION_NAME: self.name,
-                    ATTRIBUTE_NAMES.MESSAGING_MESSAGE_ID: task.id,
-                    "messaging.message.system": "huey",
-                    ATTRIBUTE_NAMES.MESSAGING_MESSAGE_RETRY_COUNT: (
-                        task.default_retries or 0
-                    )
+                    ATTRIBUTE.SENTRY_OP: OP.QUEUE_PROCESS,
+                    ATTRIBUTE.SENTRY_ORIGIN: HueyIntegration.origin,
+                    ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE: SegmentNameSource.TASK,
+                    ATTRIBUTE.MESSAGING_DESTINATION_NAME: self.name,
+                    ATTRIBUTE.MESSAGING_MESSAGE_ID: task.id,
+                    ATTRIBUTE.MESSAGING_MESSAGE_SYSTEM: "huey",
+                    ATTRIBUTE.MESSAGING_MESSAGE_RETRY_COUNT: (task.default_retries or 0)
                     - task.retries,
                 },
                 parent_span=None,
