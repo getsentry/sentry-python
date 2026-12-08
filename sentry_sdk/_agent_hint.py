@@ -33,10 +33,12 @@ SETUP_IN_PROGRESS_SECONDS_WITHOUT_GIT = 10 * 60
 
 GIT_TIMEOUT_SECONDS = 2
 
+NO_DSN_NOTE = "No DSN is set, so this run sends nothing to Sentry. When one is set:"
+
 _exit_hook_registered = False
 # What _write_coding_agent_hint can print at exit: one entry for each file that called
 # init() with tracing or logs off.
-_hints_at_exit: "List[Tuple[str, bool, bool]]" = []
+_hints_at_exit: "List[Tuple[str, bool, bool, bool]]" = []
 
 
 def _running_under_coding_agent() -> bool:
@@ -166,7 +168,7 @@ def register_coding_agent_hint_exit_hook() -> None:
 def _write_coding_agent_hint() -> None:
     with capture_internal_exceptions():
         # One hint, for the first init() from a file that this user changed.
-        for init_file, tracing_on, logs_on in _hints_at_exit:
+        for init_file, tracing_on, logs_on, has_dsn in _hints_at_exit:
             if _setup_in_progress(init_file):
                 break
         else:
@@ -221,6 +223,8 @@ def _write_coding_agent_hint() -> None:
                 "checklist, included in the sentry-sdk package you installed: "
                 f"{SETUP_CHECKLIST_PATH}"
             )
+        if not has_dsn:
+            hint = f"{NO_DSN_NOTE} {hint}"
         sys.stdout.flush()
         sys.stderr.write(f"[sentry] {hint} (hide with SENTRY_AGENT_HINTS=0)\n")
         sys.stderr.flush()
@@ -235,7 +239,6 @@ def show_coding_agent_hint(client: "BaseClient", caller: "FrameType") -> None:
         not _exit_hook_registered
         or sys.version_info < (3, 9)
         or sys.platform not in ("darwin", "linux")
-        or not options["dsn"]
         or options["_experiments"].get("agent_setup_complete")
         or (tracing_on and logs_on)
     ):
@@ -246,4 +249,4 @@ def show_coding_agent_hint(client: "BaseClient", caller: "FrameType") -> None:
         return
     # Agents often cut a command's output with `| tail`, so the hint goes last.
     if all(init_file != seen[0] for seen in _hints_at_exit):
-        _hints_at_exit.append((init_file, tracing_on, logs_on))
+        _hints_at_exit.append((init_file, tracing_on, logs_on, bool(options["dsn"])))
