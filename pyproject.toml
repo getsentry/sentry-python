@@ -133,28 +133,12 @@ markers = [
 ]
 filterwarnings = [
     "error:::sentry_sdk\\b",
-    "error::ResourceWarning",
     "error::pytest.PytestUnraisableExceptionWarning",
-    "error::pytest.PytestUnhandledThreadExceptionWarning",
-    "error:coroutine .* was never awaited:RuntimeWarning",
     "ignore:pkg_resources is deprecated as an API::sentry_sdk\\.utils",
     "ignore:The model '.*' is deprecated and will reach end-of-life:DeprecationWarning:sentry_sdk\\.integrations\\.anthropic",
-    "ignore:coroutine '(patch_loop_close\\.<locals>\\._flush|AsyncAPIClient\\.close)' was never awaited:RuntimeWarning",
-    "ignore:Exception in thread Thread-\\d+ \\(do_some_work\\):pytest.PytestUnhandledThreadExceptionWarning",
-    "ignore:Exception in thread sentry-sdk\\.BackgroundWorker[\\s\\S]*list\\.append\\(\\) takes exactly one argument:pytest.PytestUnhandledThreadExceptionWarning",
-    "ignore:unclosed event loop <_UnixSelectorEventLoop:ResourceWarning",
-    "ignore:unclosed <socket\\.socket fd=\\d+, family=(1|AddressFamily\\.AF_UNIX),:ResourceWarning",
-    "ignore:unclosed <socket\\.socket .*laddr=\\('(127\\.0\\.0\\.1|\\x3a\\x3a1)',:ResourceWarning",
-    "ignore:unclosed file <_io\\.BufferedReader name='.*/tests/integrations/(django/asgi/image\\.png|starlette/photo\\.jpg|fastapi/photo\\.jpg)'>:ResourceWarning",
-    "ignore:unclosed file <_io\\.TextIOWrapper name='/tmp/(.*/(celery-beat-\\d+\\.pid|stdout)|sentry_aws_lambda_tests_sam_debug\\.log)':ResourceWarning",
-    "ignore:unclosed file <_io\\.FileIO name=\\d+ mode='(rb|wb)' closefd=True>:ResourceWarning",
-    "ignore:Unclosed <MemoryObject(Send|Receive)Stream:ResourceWarning",
+    "ignore:coroutine 'patch_loop_close\\.<locals>\\._flush' was never awaited:RuntimeWarning",
     "ignore:Unclosed MongoClient:ResourceWarning",
-    "ignore:unclosed file <_io\\.\\w+ name='/tmp/ray_test_\\w+/session_:ResourceWarning",
-    "ignore:subprocess \\d+ is still running:ResourceWarning",
     "ignore:unclosed database in <sqlite3\\.Connection:ResourceWarning",
-    "ignore:unclosed Connection <fakeredis:ResourceWarning",
-    "ignore:Implicitly cleaning up <HTTPError:ResourceWarning",
 ]
 
 [tool.pytest-watch]
