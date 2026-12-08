@@ -51,8 +51,6 @@ TEST_SUITE_CONFIG: dict[str, TestSuiteConfig] = {
     },
     "apscheduler": {
         "package": "apscheduler",
-        # 4.x is a rewrite with a different API and isn't supported.
-        "include": "<4",
         "num_versions": 2,
     },
     "arq": {
