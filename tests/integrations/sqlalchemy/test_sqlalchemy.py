@@ -1,3 +1,4 @@
+import asyncio
 import os
 from datetime import datetime
 from unittest import mock
@@ -7,6 +8,7 @@ from sqlalchemy import Column, ForeignKey, Integer, String, create_engine, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import relationship, sessionmaker
+from sqlalchemy.util import greenlet_spawn
 
 import sentry_sdk
 from sentry_sdk import capture_message
@@ -436,6 +438,35 @@ def test_query_source(
             break
     else:
         raise AssertionError("No db span found")
+
+
+def test_query_source_through_async_bridge(sentry_init, capture_items):
+    sentry_init(
+        integrations=[SqlalchemyIntegration()],
+        traces_sample_rate=1.0,
+        enable_db_query_source=True,
+        db_query_source_threshold_ms=0,
+    )
+    engine = create_engine("sqlite:///:memory:")
+
+    async def query_from_coroutine():
+        with engine.connect() as connection:
+            # As SQLAlchemy's asyncio extension does, run the sync call in
+            # SQLAlchemy's bridge greenlet, whose own frames hold no
+            # application code.
+            await greenlet_spawn(connection.execute, text("SELECT 1"))
+
+    items = capture_items("span")
+    with sentry_sdk.start_span(name="custom parent"):
+        asyncio.run(query_from_coroutine())
+    sentry_sdk.flush()
+
+    sources = [
+        item.payload["attributes"].get(SPANDATA.CODE_FUNCTION)
+        for item in items
+        if item.payload["name"] == "SELECT 1"
+    ]
+    assert sources == ["query_from_coroutine"]
 
 
 def test_query_source_with_module_in_search_path(
