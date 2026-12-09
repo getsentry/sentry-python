@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.78.0
+
+### New Features ✨
+
+- The setup hint for coding agents now also prints when no DSN is set. It starts by saying that no DSN is set and that the run sends nothing to Sentry. by @wedamija in [#8477](https://github.com/getsentry/sentry-python/pull/8477)
+
+### Bug Fixes 🐛
+
+- (agent-hint) Count logs as on with capture_sentry_logs=True by @wedamija in [#8399](https://github.com/getsentry/sentry-python/pull/8399)
+
 ## 2.77.0
 
 ### New Features ✨
