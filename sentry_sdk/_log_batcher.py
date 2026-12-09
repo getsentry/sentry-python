@@ -1,5 +1,6 @@
 import os
 import threading
+from collections import deque
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
@@ -28,11 +29,14 @@ class LogBatcher(Batcher["Log"]):
         record_lost_func: "Callable[..., None]",
     ) -> None:
         super().__init__(capture_func, record_lost_func)
-        self._lock = threading.Lock()
+        self._queue: "deque[Log]" = deque()
+        # Holds the claim of the one thread that gets to start the flusher.
+        self._flusher_claim: "dict[int, object]" = {}
 
     def _reset_thread_state(self) -> None:
         super()._reset_thread_state()
-        self._lock = threading.Lock()
+        self._queue = deque()
+        self._flusher_claim = {}
 
     def _ensure_thread(self) -> bool:
         """For forking processes we might need to restart this thread.
@@ -45,31 +49,30 @@ class LogBatcher(Batcher["Log"]):
         if self._flusher_pid == pid:
             return True
 
-        with self._lock:
-            # Recheck to make sure another thread didn't get here and start the
-            # the flusher in the meantime
-            if self._flusher_pid == pid:
-                return True
+        # dict.setdefault is atomic, so exactly one thread gets to start the flusher.
+        claim = object()
+        if self._flusher_claim.setdefault(pid, claim) is not claim:
+            return True
 
-            self._flusher_pid = pid
+        self._flusher_pid = pid
 
-            self._flusher = threading.Thread(target=self._flush_loop)
-            self._flusher.daemon = True
+        self._flusher = threading.Thread(target=self._flush_loop)
+        self._flusher.daemon = True
 
-            try:
-                self._flusher.start()
-            except RuntimeError:
-                # Unfortunately at this point the interpreter is in a state that no
-                # longer allows us to spawn a thread and we have to bail.
-                self._running = False
-                return False
+        try:
+            self._flusher.start()
+        except RuntimeError:
+            # Unfortunately at this point the interpreter is in a state that no
+            # longer allows us to spawn a thread and we have to bail.
+            self._running = False
+            return False
 
         return True
 
     def add(self, item: "Log") -> None:
         # Bail out if the current thread is already executing batcher code.
         # This prevents deadlocks when code running inside the batcher (e.g.
-        # _add_to_envelope during flush, or _flush_event.wait/set) triggers
+        # _to_envelope_item during flush, or _flush_event.wait/set) triggers
         # a GC-emitted warning that routes back through the logging
         # integration into add().
         if getattr(self._active, "flag", False):
@@ -77,34 +80,41 @@ class LogBatcher(Batcher["Log"]):
 
         self._active.flag = True
         try:
-            if not self._ensure_thread() or self._flusher is None:
+            if not self._ensure_thread():
                 return None
 
-            with self._lock:
-                dropped = len(self._buffer) >= self.MAX_BEFORE_DROP
-                if not dropped:
-                    self._buffer.append(item)
-                    if len(self._buffer) >= self.MAX_BEFORE_FLUSH:
-                        self._flush_event.set()
-
-            # Record the loss outside of the lock, since this might involve
-            # serializing the item to report lost bytes
-            if dropped:
+            queue = self._queue
+            if len(queue) >= self.MAX_BEFORE_DROP:
                 self._record_lost(item)
+                return None
+
+            queue.append(item)
+            if len(queue) < self.MAX_BEFORE_FLUSH or self._flush_event.is_set():
+                return None
+
+            self._flush_event.set()
         finally:
             self._active.flag = False
 
     def _flush(self) -> "Optional[Envelope]":
+        queue = self._queue
+        items: "list[Log]" = []
+        # Only take what's queued now. Producers can keep enqueuing.
+        # The flusher thread and an explicit flush() may consume concurrently,
+        # so the queue can run dry before the loop ends.
+        for _ in range(len(queue)):
+            try:
+                items.append(queue.popleft())
+            except IndexError:
+                break
+
+        if not items:
+            return None
+
         envelope = Envelope(
             headers={"sent_at": format_timestamp(datetime.now(timezone.utc))}
         )
-        with self._lock:
-            if len(self._buffer) == 0:
-                return None
-
-            self._add_to_envelope(envelope)
-            self._buffer.clear()
-
+        envelope.add_item(self._to_envelope_item(items))
         self._capture_func(envelope)
         return envelope
 
