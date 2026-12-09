@@ -13,7 +13,7 @@ from sentry_sdk.integrations.redis import RedisIntegration
 def monkeypatch_rediscluster_class(reset_integrations):
     pipeline_cls = redis.cluster.ClusterPipeline
     redis.cluster.NodesManager.initialize = lambda *_, **__: None
-    redis.RedisCluster.command = lambda *_: []
+    redis.RedisCluster.command = lambda *_: {}
     redis.RedisCluster.pipeline = lambda *_, **__: pipeline_cls(
         MagicMock(), MagicMock()
     )

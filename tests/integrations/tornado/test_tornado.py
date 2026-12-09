@@ -943,3 +943,25 @@ def test_remote_addr_data_collection(
         assert event["request"]["env"] == {"REMOTE_ADDR": "127.0.0.1"}
     else:
         assert "env" not in event["request"]
+
+
+def test_ignore_spans_request_attributes(tornado_testcase, sentry_init, capture_items):
+    sentry_init(
+        integrations=[TornadoIntegration()],
+        traces_sample_rate=1.0,
+        ignore_spans=[{"attributes": {"url.path": "/health"}}],
+    )
+
+    items = capture_items("span")
+
+    client = tornado_testcase(
+        Application([(r"/health", HelloHandler), (r"/hi", HelloHandler)])
+    )
+    assert client.fetch("/health").code == 200
+    assert client.fetch("/hi").code == 200
+
+    sentry_sdk.flush()
+
+    server_spans = [item.payload for item in items if item.payload["is_segment"]]
+    assert len(server_spans) == 1
+    assert server_spans[0]["attributes"]["url.path"] == "/hi"

@@ -15,6 +15,6 @@ permissions:
 
 jobs:
   changelog-preview:
-    uses: getsentry/craft/.github/workflows/changelog-preview.yml@8a44f9201773f8c162ba046c9ac1b068de2a5386 # 3.14.1
+    uses: getsentry/craft/.github/workflows/changelog-preview.yml@e5409592f80c355d192d13124cf2f4359d8fe27f # 3.15.0
     secrets:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

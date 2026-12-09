@@ -2,7 +2,7 @@
 # Project dev dependencies (PEP 735 groups).
 # `dev` is installed by default; `typing` is opt-in via `uv run --group typing`.
 # Run tox with: `uv run tox -e <env>`
-# Run mypy with: `uv run --group typing mypy sentry_sdk tests`
+# Run mypy with: `uv run --group typing mypy`
 #
 
 [dependency-groups]
@@ -84,6 +84,7 @@ typing = [
     "mistralai>=2.10.1",
     "typesafe-sdk>=0.7.5",
     "mypy-boto3-bedrock-runtime>=1.43.62",
+    "litellm>=1.112.1",
 ]
 test = [
     "dataclasses ; python_full_version < '3.7'",
@@ -130,6 +131,15 @@ asyncio_default_fixture_loop_scope = "function"
 markers = [
     "tests_internal_exceptions: Handle internal exceptions just as the SDK does, to test it. (Otherwise internal exceptions are recorded and reraised.)",
 ]
+filterwarnings = [
+    "error:::sentry_sdk\\b",
+    "error::pytest.PytestUnraisableExceptionWarning",
+    "ignore:pkg_resources is deprecated as an API::sentry_sdk\\.utils",
+    "ignore:The model '.*' is deprecated and will reach end-of-life:DeprecationWarning:sentry_sdk\\.integrations\\.anthropic",
+    "ignore:coroutine 'patch_loop_close\\.<locals>\\._flush' was never awaited:RuntimeWarning",
+    "ignore:Unclosed MongoClient:ResourceWarning",
+    "ignore:unclosed database in <sqlite3\\.Connection:ResourceWarning",
+]
 
 [tool.pytest-watch]
 verbose = true
@@ -140,6 +150,15 @@ nobeep = true
 #
 
 [tool.mypy]
+files = [
+    "sentry_sdk",
+    "tests",
+    "scripts/find_raise_from_none.py",
+    "scripts/init_serverless_sdk.py",
+    "scripts/populate_tox/populate_tox.py",
+    "scripts/split_tox_gh_actions/split_tox_gh_actions.py",
+    "scripts/update_integration_support.py",
+]
 allow_redefinition = true
 check_untyped_defs = true
 disallow_any_generics = true
@@ -242,6 +261,10 @@ ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
 module = "flask.signals"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "apscheduler.*"
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
