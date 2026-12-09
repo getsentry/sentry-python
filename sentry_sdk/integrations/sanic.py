@@ -151,11 +151,16 @@ async def _context_enter(request: "Request") -> None:
     if user_agent:
         scope.set_attribute(SPANDATA.USER_AGENT_ORIGINAL, user_agent)
 
+    request_attributes = {}  # type: Dict[str, Any]
+    with capture_internal_exceptions():
+        request_attributes = _get_request_attributes(request)
+
     span = sentry_sdk.start_span(
         # Unless the request results in a 404 error, the name and source
         # will get overwritten in _set_transaction
         name=request.path,
         attributes={
+            **request_attributes,
             "sentry.op": OP.HTTP_SERVER,
             "sentry.origin": SanicIntegration.origin,
             "sentry.segment.name.source": SegmentNameSource.URL.value,
@@ -178,10 +183,6 @@ async def _context_exit(
         # happens while trying to end the transaction, we still attempt to exit the scope.
         with capture_internal_exceptions():
             span = request.ctx._sentry_root_span
-
-            with capture_internal_exceptions():
-                for attr, value in _get_request_attributes(request).items():
-                    span.set_attribute(attr, value)
 
             if response_status is not None:
                 span.set_attribute(SPANDATA.HTTP_STATUS_CODE, response_status)

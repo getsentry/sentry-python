@@ -1065,3 +1065,30 @@ def test_user_agent_attribute(sentry_init, capture_items):
 
     assert server_span["attributes"]["user_agent.original"] == "TestBrowser/1.0"
     assert child_span["attributes"]["user_agent.original"] == "TestBrowser/1.0"
+
+
+def test_ignore_spans_request_attributes(sentry_init, capture_items):
+    def dogpark(environ, start_response):
+        with sentry_sdk.start_span(name="child-span"):
+            pass
+        start_response("200 OK", [])
+        return ["woof"]
+
+    sentry_init(
+        traces_sample_rate=1.0,
+        ignore_spans=[{"attributes": {"url.path": "/health"}}],
+    )
+
+    app = SentryWsgiMiddleware(dogpark)
+    client = Client(app)
+
+    items = capture_items("span")
+
+    client.get("/health")
+    client.get("/dogs/")
+
+    sentry_sdk.flush()
+
+    child_span, server_span = [item.payload for item in items]
+    assert child_span["name"] == "child-span"
+    assert server_span["attributes"]["url.path"] == "/dogs/"
