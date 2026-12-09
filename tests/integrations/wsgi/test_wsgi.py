@@ -1083,7 +1083,7 @@ def test_ignore_spans_request_attributes(sentry_init, capture_items):
 
     sentry_init(
         traces_sample_rate=1.0,
-        ignore_spans=[{"attributes": {"url.path": "/health"}}],
+        ignore_spans=[{"attributes": {ATTRIBUTE.URL_PATH: "/health"}}],
     )
 
     app = SentryWsgiMiddleware(dogpark)
@@ -1098,4 +1098,4 @@ def test_ignore_spans_request_attributes(sentry_init, capture_items):
 
     child_span, server_span = [item.payload for item in items]
     assert child_span["name"] == "child-span"
-    assert server_span["attributes"]["url.path"] == "/dogs/"
+    assert server_span["attributes"][ATTRIBUTE.URL_PATH] == "/dogs/"

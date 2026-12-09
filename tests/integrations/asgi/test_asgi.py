@@ -1150,7 +1150,7 @@ async def test_ignore_spans_request_attributes(
 ):
     sentry_init(
         traces_sample_rate=1.0,
-        ignore_spans=[{"attributes": {"url.path": "/health"}}],
+        ignore_spans=[{"attributes": {ATTRIBUTE.URL_PATH: "/health"}}],
     )
     app = SentryAsgiMiddleware(asgi3_app)
 
@@ -1162,4 +1162,4 @@ async def test_ignore_spans_request_attributes(
     sentry_sdk.flush()
 
     assert len(items) == 1
-    assert items[0].payload["attributes"]["url.path"] == "/some_url"
+    assert items[0].payload["attributes"][ATTRIBUTE.URL_PATH] == "/some_url"

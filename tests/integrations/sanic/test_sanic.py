@@ -859,7 +859,7 @@ def test_ignore_spans_request_attributes(sentry_init, app, capture_items):
     sentry_init(
         integrations=[SanicIntegration()],
         traces_sample_rate=1.0,
-        ignore_spans=[{"attributes": {"url.path": "/message/ignored"}}],
+        ignore_spans=[{"attributes": {ATTRIBUTE.URL_PATH: "/message/ignored"}}],
     )
 
     items = capture_items("span")
@@ -876,8 +876,8 @@ def test_ignore_spans_request_attributes(sentry_init, app, capture_items):
     segments = [
         i.payload
         for i in items
-        if i.payload["attributes"].get("sentry.origin") == "auto.http.sanic"
+        if i.payload["attributes"].get(ATTRIBUTE.SENTRY_ORIGIN) == "auto.http.sanic"
         and i.payload["is_segment"]
     ]
     assert len(segments) == 1
-    assert segments[0]["attributes"]["url.path"] == "/message/kept"
+    assert segments[0]["attributes"][ATTRIBUTE.URL_PATH] == "/message/kept"

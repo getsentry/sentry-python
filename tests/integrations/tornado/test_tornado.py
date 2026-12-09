@@ -956,7 +956,7 @@ def test_ignore_spans_request_attributes(tornado_testcase, sentry_init, capture_
     sentry_init(
         integrations=[TornadoIntegration()],
         traces_sample_rate=1.0,
-        ignore_spans=[{"attributes": {"url.path": "/health"}}],
+        ignore_spans=[{"attributes": {ATTRIBUTE.URL_PATH: "/health"}}],
     )
 
     items = capture_items("span")
@@ -971,4 +971,4 @@ def test_ignore_spans_request_attributes(tornado_testcase, sentry_init, capture_
 
     server_spans = [item.payload for item in items if item.payload["is_segment"]]
     assert len(server_spans) == 1
-    assert server_spans[0]["attributes"]["url.path"] == "/hi"
+    assert server_spans[0]["attributes"][ATTRIBUTE.URL_PATH] == "/hi"
