@@ -8,9 +8,10 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage
 from langchain_core.outputs import ChatResult
 from langgraph.errors import GraphBubbleUp
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
-from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.consts import OP
 
 
 def mock_langgraph_imports():
@@ -194,21 +195,21 @@ def test_pregel_invoke(
     invoke_spans = [
         span
         for span in spans
-        if span["attributes"]["sentry.op"] == OP.GEN_AI_INVOKE_AGENT
+        if span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_INVOKE_AGENT
     ]
     assert len(invoke_spans) == 1
 
     invoke_span = invoke_spans[0]
     assert invoke_span["name"] == "invoke_agent test_graph"
-    assert invoke_span["attributes"]["sentry.origin"] == "auto.ai.langgraph"
-    assert invoke_span["attributes"][SPANDATA.GEN_AI_OPERATION_NAME] == "invoke_agent"
-    assert invoke_span["attributes"][SPANDATA.GEN_AI_PIPELINE_NAME] == "test_graph"
-    assert invoke_span["attributes"][SPANDATA.GEN_AI_AGENT_NAME] == "test_graph"
+    assert invoke_span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.langgraph"
+    assert invoke_span["attributes"][ATTRIBUTE.GEN_AI_OPERATION_NAME] == "invoke_agent"
+    assert invoke_span["attributes"][ATTRIBUTE.GEN_AI_PIPELINE_NAME] == "test_graph"
+    assert invoke_span["attributes"][ATTRIBUTE.GEN_AI_AGENT_NAME] == "test_graph"
 
-    assert SPANDATA.GEN_AI_REQUEST_MESSAGES in invoke_span["attributes"]
-    assert SPANDATA.GEN_AI_RESPONSE_TEXT in invoke_span["attributes"]
+    assert ATTRIBUTE.GEN_AI_REQUEST_MESSAGES in invoke_span["attributes"]
+    assert ATTRIBUTE.GEN_AI_RESPONSE_TEXT in invoke_span["attributes"]
 
-    request_messages = invoke_span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES]
+    request_messages = invoke_span["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]
 
     if isinstance(request_messages, str):
         request_messages = json.loads(request_messages)
@@ -216,11 +217,11 @@ def test_pregel_invoke(
     assert request_messages[0]["content"] == "Hello, can you help me?"
     assert request_messages[1]["content"] == "Of course! How can I assist you?"
 
-    response_text = invoke_span["attributes"][SPANDATA.GEN_AI_RESPONSE_TEXT]
+    response_text = invoke_span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_TEXT]
     assert response_text == expected_assistant_response
 
-    assert SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS in invoke_span["attributes"]
-    tool_calls_data = invoke_span["attributes"][SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS]
+    assert ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS in invoke_span["attributes"]
+    tool_calls_data = invoke_span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS]
 
     if isinstance(tool_calls_data, str):
         tool_calls_data = json.loads(tool_calls_data)
@@ -287,20 +288,20 @@ def test_pregel_invoke_no_sensitive_data(
     invoke_spans = [
         span
         for span in spans
-        if span["attributes"]["sentry.op"] == OP.GEN_AI_INVOKE_AGENT
+        if span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_INVOKE_AGENT
     ]
     assert len(invoke_spans) == 1
 
     invoke_span = invoke_spans[0]
     assert invoke_span["name"] == "invoke_agent test_graph"
-    assert invoke_span["attributes"]["sentry.origin"] == "auto.ai.langgraph"
-    assert invoke_span["attributes"][SPANDATA.GEN_AI_OPERATION_NAME] == "invoke_agent"
-    assert invoke_span["attributes"][SPANDATA.GEN_AI_PIPELINE_NAME] == "test_graph"
-    assert invoke_span["attributes"][SPANDATA.GEN_AI_AGENT_NAME] == "test_graph"
+    assert invoke_span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.langgraph"
+    assert invoke_span["attributes"][ATTRIBUTE.GEN_AI_OPERATION_NAME] == "invoke_agent"
+    assert invoke_span["attributes"][ATTRIBUTE.GEN_AI_PIPELINE_NAME] == "test_graph"
+    assert invoke_span["attributes"][ATTRIBUTE.GEN_AI_AGENT_NAME] == "test_graph"
 
-    assert SPANDATA.GEN_AI_REQUEST_MESSAGES not in invoke_span.get("attributes", {})
-    assert SPANDATA.GEN_AI_RESPONSE_TEXT not in invoke_span.get("attributes", {})
-    assert SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS not in invoke_span.get("attributes", {})
+    assert ATTRIBUTE.GEN_AI_REQUEST_MESSAGES not in invoke_span.get("attributes", {})
+    assert ATTRIBUTE.GEN_AI_RESPONSE_TEXT not in invoke_span.get("attributes", {})
+    assert ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS not in invoke_span.get("attributes", {})
 
 
 def test_pregel_ainvoke(
@@ -357,25 +358,25 @@ def test_pregel_ainvoke(
     invoke_spans = [
         span
         for span in spans
-        if span["attributes"]["sentry.op"] == OP.GEN_AI_INVOKE_AGENT
+        if span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_INVOKE_AGENT
     ]
     assert len(invoke_spans) == 1
 
     invoke_span = invoke_spans[0]
     assert invoke_span["name"] == "invoke_agent async_graph"
-    assert invoke_span["attributes"]["sentry.origin"] == "auto.ai.langgraph"
-    assert invoke_span["attributes"][SPANDATA.GEN_AI_OPERATION_NAME] == "invoke_agent"
-    assert invoke_span["attributes"][SPANDATA.GEN_AI_PIPELINE_NAME] == "async_graph"
-    assert invoke_span["attributes"][SPANDATA.GEN_AI_AGENT_NAME] == "async_graph"
+    assert invoke_span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.langgraph"
+    assert invoke_span["attributes"][ATTRIBUTE.GEN_AI_OPERATION_NAME] == "invoke_agent"
+    assert invoke_span["attributes"][ATTRIBUTE.GEN_AI_PIPELINE_NAME] == "async_graph"
+    assert invoke_span["attributes"][ATTRIBUTE.GEN_AI_AGENT_NAME] == "async_graph"
 
-    assert SPANDATA.GEN_AI_REQUEST_MESSAGES in invoke_span["attributes"]
-    assert SPANDATA.GEN_AI_RESPONSE_TEXT in invoke_span["attributes"]
+    assert ATTRIBUTE.GEN_AI_REQUEST_MESSAGES in invoke_span["attributes"]
+    assert ATTRIBUTE.GEN_AI_RESPONSE_TEXT in invoke_span["attributes"]
 
-    response_text = invoke_span["attributes"][SPANDATA.GEN_AI_RESPONSE_TEXT]
+    response_text = invoke_span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_TEXT]
     assert response_text == expected_assistant_response
 
-    assert SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS in invoke_span["attributes"]
-    tool_calls_data = invoke_span["attributes"][SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS]
+    assert ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS in invoke_span["attributes"]
+    tool_calls_data = invoke_span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS]
 
     if isinstance(tool_calls_data, str):
         tool_calls_data = json.loads(tool_calls_data)
@@ -439,20 +440,20 @@ def test_pregel_ainvoke_no_sensitive_data(
     invoke_spans = [
         span
         for span in spans
-        if span["attributes"]["sentry.op"] == OP.GEN_AI_INVOKE_AGENT
+        if span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_INVOKE_AGENT
     ]
     assert len(invoke_spans) == 1
 
     invoke_span = invoke_spans[0]
     assert invoke_span["name"] == "invoke_agent async_graph"
-    assert invoke_span["attributes"]["sentry.origin"] == "auto.ai.langgraph"
-    assert invoke_span["attributes"][SPANDATA.GEN_AI_OPERATION_NAME] == "invoke_agent"
-    assert invoke_span["attributes"][SPANDATA.GEN_AI_PIPELINE_NAME] == "async_graph"
-    assert invoke_span["attributes"][SPANDATA.GEN_AI_AGENT_NAME] == "async_graph"
+    assert invoke_span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.langgraph"
+    assert invoke_span["attributes"][ATTRIBUTE.GEN_AI_OPERATION_NAME] == "invoke_agent"
+    assert invoke_span["attributes"][ATTRIBUTE.GEN_AI_PIPELINE_NAME] == "async_graph"
+    assert invoke_span["attributes"][ATTRIBUTE.GEN_AI_AGENT_NAME] == "async_graph"
 
-    assert SPANDATA.GEN_AI_REQUEST_MESSAGES not in invoke_span.get("attributes", {})
-    assert SPANDATA.GEN_AI_RESPONSE_TEXT not in invoke_span.get("attributes", {})
-    assert SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS not in invoke_span.get("attributes", {})
+    assert ATTRIBUTE.GEN_AI_REQUEST_MESSAGES not in invoke_span.get("attributes", {})
+    assert ATTRIBUTE.GEN_AI_RESPONSE_TEXT not in invoke_span.get("attributes", {})
+    assert ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS not in invoke_span.get("attributes", {})
 
 
 def test_pregel_invoke_error(
@@ -488,7 +489,7 @@ def test_pregel_invoke_error(
     invoke_spans = [
         span
         for span in spans
-        if span["attributes"]["sentry.op"] == OP.GEN_AI_INVOKE_AGENT
+        if span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_INVOKE_AGENT
     ]
     assert len(invoke_spans) == 1
 
@@ -532,7 +533,7 @@ def test_pregel_ainvoke_error(
     invoke_spans = [
         span
         for span in spans
-        if span["attributes"]["sentry.op"] == OP.GEN_AI_INVOKE_AGENT
+        if span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_INVOKE_AGENT
     ]
     assert len(invoke_spans) == 1
 
@@ -576,7 +577,7 @@ def test_pregel_invoke_with_different_graph_names(
     invoke_spans = [
         span
         for span in spans
-        if span["attributes"]["sentry.op"] == OP.GEN_AI_INVOKE_AGENT
+        if span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_INVOKE_AGENT
     ]
     assert len(invoke_spans) == 1
 
@@ -584,12 +585,12 @@ def test_pregel_invoke_with_different_graph_names(
 
     if graph_name and graph_name.strip():
         assert invoke_span["name"] == "invoke_agent my_graph"
-        assert invoke_span["attributes"][SPANDATA.GEN_AI_PIPELINE_NAME] == graph_name
-        assert invoke_span["attributes"][SPANDATA.GEN_AI_AGENT_NAME] == graph_name
+        assert invoke_span["attributes"][ATTRIBUTE.GEN_AI_PIPELINE_NAME] == graph_name
+        assert invoke_span["attributes"][ATTRIBUTE.GEN_AI_AGENT_NAME] == graph_name
     else:
         assert invoke_span["name"] == "invoke_agent"
-        assert SPANDATA.GEN_AI_PIPELINE_NAME not in invoke_span.get("attributes", {})
-        assert SPANDATA.GEN_AI_AGENT_NAME not in invoke_span.get("attributes", {})
+        assert ATTRIBUTE.GEN_AI_PIPELINE_NAME not in invoke_span.get("attributes", {})
+        assert ATTRIBUTE.GEN_AI_AGENT_NAME not in invoke_span.get("attributes", {})
 
 
 def test_complex_message_parsing():
@@ -700,18 +701,18 @@ def test_extraction_functions_complex_scenario(
     invoke_spans = [
         span
         for span in spans
-        if span["attributes"]["sentry.op"] == OP.GEN_AI_INVOKE_AGENT
+        if span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_INVOKE_AGENT
     ]
     assert len(invoke_spans) == 1
 
     invoke_span = invoke_spans[0]
-    assert SPANDATA.GEN_AI_RESPONSE_TEXT in invoke_span["attributes"]
-    response_text = invoke_span["attributes"][SPANDATA.GEN_AI_RESPONSE_TEXT]
+    assert ATTRIBUTE.GEN_AI_RESPONSE_TEXT in invoke_span["attributes"]
+    response_text = invoke_span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_TEXT]
     assert response_text == "Final response"
 
-    assert SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS in invoke_span["attributes"]
+    assert ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS in invoke_span["attributes"]
 
-    tool_calls_data = invoke_span["attributes"][SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS]
+    tool_calls_data = invoke_span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS]
 
     if isinstance(tool_calls_data, str):
         tool_calls_data = json.loads(tool_calls_data)
@@ -769,12 +770,12 @@ def test_langgraph_message_role_mapping(
     span = next(item.payload for item in items)
 
     # Verify that the span was created correctly
-    assert span["attributes"]["sentry.op"] == "gen_ai.invoke_agent"
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == "gen_ai.invoke_agent"
 
     # If messages were captured, verify role mapping
-    if SPANDATA.GEN_AI_REQUEST_MESSAGES in span["attributes"]:
+    if ATTRIBUTE.GEN_AI_REQUEST_MESSAGES in span["attributes"]:
         stored_messages = json.loads(
-            span["attributes"][SPANDATA.GEN_AI_REQUEST_MESSAGES]
+            span["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]
         )
 
     # Find messages with specific content to verify role mapping
@@ -819,7 +820,7 @@ def _invoke_span_data(items_or_events):
     invoke_spans = [
         span
         for span in spans
-        if span["attributes"]["sentry.op"] == OP.GEN_AI_INVOKE_AGENT
+        if span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_INVOKE_AGENT
     ]
     assert len(invoke_spans) == 1
     return invoke_spans[0]["attributes"]
@@ -892,15 +893,16 @@ def test_pregel_ainvoke_gates_inputs_and_outputs_independently(
     data = _invoke_span_data(captured)
 
     if expect_inputs:
-        assert SPANDATA.GEN_AI_REQUEST_MESSAGES in data
+        assert ATTRIBUTE.GEN_AI_REQUEST_MESSAGES in data
     else:
-        assert SPANDATA.GEN_AI_REQUEST_MESSAGES not in data
+        assert ATTRIBUTE.GEN_AI_REQUEST_MESSAGES not in data
 
     if expect_outputs:
-        assert data[SPANDATA.GEN_AI_RESPONSE_TEXT] == expected_assistant_response
+        assert data[ATTRIBUTE.GEN_AI_RESPONSE_TEXT] == expected_assistant_response
         assert (
-            json.loads(data[SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS]) == expected_tool_calls
+            json.loads(data[ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS])
+            == expected_tool_calls
         )
     else:
-        assert SPANDATA.GEN_AI_RESPONSE_TEXT not in data
-        assert SPANDATA.GEN_AI_RESPONSE_TOOL_CALLS not in data
+        assert ATTRIBUTE.GEN_AI_RESPONSE_TEXT not in data
+        assert ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS not in data
