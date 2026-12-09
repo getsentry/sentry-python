@@ -1146,3 +1146,33 @@ def test_omit_url_data_if_parsing_fails_data_collection(
     assert "url" not in crumb["data"]
     assert SPANDATA.HTTP_QUERY not in crumb["data"]
     assert SPANDATA.HTTP_FRAGMENT not in crumb["data"]
+
+
+def test_ignore_spans_url_attributes(sentry_init, capture_items, server_port):
+    sentry_init(
+        integrations=[PyreqwestIntegration()],
+        traces_sample_rate=1.0,
+        ignore_spans=[
+            {"attributes": {"url.full": f"http://localhost:{server_port}/health"}}
+        ],
+    )
+
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name="custom parent"):
+        client = SyncClientBuilder().build()
+        client.get(f"http://localhost:{server_port}/health").build().send()
+        client.get(f"http://localhost:{server_port}/hello").build().send()
+
+    sentry_sdk.flush()
+
+    http_spans = [
+        item.payload
+        for item in items
+        if item.payload["attributes"].get("sentry.op") == "http.client"
+    ]
+    assert len(http_spans) == 1
+    assert (
+        http_spans[0]["attributes"]["url.full"]
+        == f"http://localhost:{server_port}/hello"
+    )

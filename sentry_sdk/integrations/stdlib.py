@@ -288,10 +288,15 @@ def _install_httplib() -> None:
         span: "Optional[Span]" = None
         breadcrumb: "dict[str, Any]" = {}
 
-        url_attributes = get_url_attributes(client, parsed_url)
+        attributes = get_url_attributes(client, parsed_url)
+
+        # for proxies, these point to the proxy host/port
+        if tunnel_host:
+            attributes[SPANDATA.NETWORK_PEER_ADDRESS] = self.host
+            attributes[SPANDATA.NETWORK_PEER_PORT] = self.port
 
         breadcrumb[SPANDATA.HTTP_REQUEST_METHOD] = method
-        breadcrumb.update(url_attributes)
+        breadcrumb.update(attributes)
 
         parent_span = sentry_sdk.get_current_span()
         if parent_span is not None:
@@ -309,6 +314,7 @@ def _install_httplib() -> None:
                     parsed_url.url if parsed_url else SENSITIVE_DATA_SUBSTITUTE,
                 ),
                 attributes={
+                    **attributes,
                     "sentry.origin": "auto.http.stdlib.httplib",
                     "sentry.op": OP.HTTP_CLIENT,
                     SPANDATA.HTTP_REQUEST_METHOD: method,
@@ -318,22 +324,6 @@ def _install_httplib() -> None:
                 active = not is_inactive_boto3_span,
             )
             # fmt: on
-
-            for key, value in url_attributes.items():
-                span.set_attribute(key, value)
-
-        # for proxies, these point to the proxy host/port
-        if tunnel_host:
-            if span:
-                span.set_attribute(SPANDATA.NETWORK_PEER_ADDRESS, self.host)
-                span.set_attribute(SPANDATA.NETWORK_PEER_PORT, self.port)
-
-            breadcrumb.update(
-                {
-                    SPANDATA.NETWORK_PEER_ADDRESS: self.host,
-                    SPANDATA.NETWORK_PEER_PORT: self.port,
-                }
-            )
 
         rv = real_putrequest(self, method, url, *args, **kwargs)
 
@@ -558,9 +548,9 @@ def _install_subprocess() -> None:
             attributes={
                 "sentry.op": OP.SUBPROCESS_WAIT,
                 "sentry.origin": "auto.subprocess.stdlib.subprocess",
+                SPANDATA.PROCESS_PID: self.pid,
             },
-        ) as span:
-            span.set_attribute(SPANDATA.PROCESS_PID, self.pid)
+        ):
             return old_popen_wait(self, *a, **kw)
 
     subprocess.Popen.wait = sentry_patched_popen_wait  # type: ignore
@@ -578,9 +568,9 @@ def _install_subprocess() -> None:
             attributes={
                 "sentry.op": OP.SUBPROCESS_COMMUNICATE,
                 "sentry.origin": "auto.subprocess.stdlib.subprocess",
+                SPANDATA.PROCESS_PID: self.pid,
             },
-        ) as span:
-            span.set_attribute(SPANDATA.PROCESS_PID, self.pid)
+        ):
             return old_popen_communicate(self, *a, **kw)
 
     subprocess.Popen.communicate = sentry_patched_popen_communicate  # type: ignore

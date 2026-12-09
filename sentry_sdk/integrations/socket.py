@@ -9,6 +9,8 @@ if MYPY:
     from socket import AddressFamily, SocketKind
     from typing import List, Literal, Optional, Tuple, Union
 
+    from sentry_sdk._types import Attributes
+
 __all__ = ["SocketIntegration"]
 
 
@@ -58,17 +60,18 @@ def _patch_create_connection() -> None:
         if sentry_sdk.get_current_span() is None:
             return real_create_connection(address, timeout, source_address)
 
+        attributes: "Attributes" = {
+            "sentry.op": OP.SOCKET_CONNECTION,
+            "sentry.origin": SocketIntegration.origin,
+            SPANDATA.SERVER_PORT: address[1],
+        }
+        if address[0] is not None:
+            attributes[SPANDATA.SERVER_ADDRESS] = address[0]
+
         with sentry_sdk.start_span(
             name=_get_span_description(address[0], address[1]),
-            attributes={
-                "sentry.op": OP.SOCKET_CONNECTION,
-                "sentry.origin": SocketIntegration.origin,
-            },
-        ) as span:
-            if address[0] is not None:
-                span.set_attribute(SPANDATA.SERVER_ADDRESS, address[0])
-            span.set_attribute(SPANDATA.SERVER_PORT, address[1])
-
+            attributes=attributes,
+        ):
             return real_create_connection(
                 address=address, timeout=timeout, source_address=source_address
             )
@@ -95,28 +98,28 @@ def _patch_getaddrinfo() -> None:
         if sentry_sdk.get_current_span() is None:
             return real_getaddrinfo(host, port, family, type, proto, flags)
 
+        attributes: "Attributes" = {
+            "sentry.op": OP.SOCKET_DNS,
+            "sentry.origin": SocketIntegration.origin,
+        }
+
+        if isinstance(host, str):
+            attributes[SPANDATA.SERVER_ADDRESS] = host
+        elif isinstance(host, bytes):
+            attributes[SPANDATA.SERVER_ADDRESS] = host.decode(errors="replace")
+
+        if isinstance(port, int):
+            attributes[SPANDATA.SERVER_PORT] = port
+        elif port is not None:
+            try:
+                attributes[SPANDATA.SERVER_PORT] = int(port)
+            except (ValueError, TypeError):
+                pass
+
         with sentry_sdk.start_span(
             name=_get_span_description(host, port),
-            attributes={
-                "sentry.op": OP.SOCKET_DNS,
-                "sentry.origin": SocketIntegration.origin,
-            },
-        ) as span:
-            if isinstance(host, str):
-                span.set_attribute(SPANDATA.SERVER_ADDRESS, host)
-            elif isinstance(host, bytes):
-                span.set_attribute(
-                    SPANDATA.SERVER_ADDRESS, host.decode(errors="replace")
-                )
-
-            if isinstance(port, int):
-                span.set_attribute(SPANDATA.SERVER_PORT, port)
-            elif port is not None:
-                try:
-                    span.set_attribute(SPANDATA.SERVER_PORT, int(port))
-                except (ValueError, TypeError):
-                    pass
-
+            attributes=attributes,
+        ):
             return real_getaddrinfo(host, port, family, type, proto, flags)
 
     socket.getaddrinfo = getaddrinfo

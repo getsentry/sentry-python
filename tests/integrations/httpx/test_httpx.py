@@ -1589,3 +1589,60 @@ def test_omit_url_data_if_parsing_fails(
     assert "url" not in crumb["data"]
     assert SPANDATA.HTTP_QUERY not in crumb["data"]
     assert SPANDATA.HTTP_FRAGMENT not in crumb["data"]
+
+
+def test_ignore_spans_url_attributes_sync(sentry_init, capture_items, httpx_mock):
+    httpx_mock.add_response()
+    httpx_mock.add_response()
+
+    sentry_init(
+        traces_sample_rate=1.0,
+        integrations=[HttpxIntegration()],
+        ignore_spans=[{"attributes": {"url.full": "http://example.com/health"}}],
+    )
+
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name="test"):
+        httpx.Client().get("http://example.com/health")
+        httpx.Client().get("http://example.com/dogs")
+
+    sentry_sdk.flush()
+
+    http_spans = [
+        item.payload
+        for item in items
+        if item.payload["attributes"].get("sentry.op") == OP.HTTP_CLIENT
+    ]
+    assert len(http_spans) == 1
+    assert http_spans[0]["attributes"]["url.full"] == "http://example.com/dogs"
+
+
+@pytest.mark.asyncio
+async def test_ignore_spans_url_attributes_async(
+    sentry_init, capture_items, httpx_mock
+):
+    httpx_mock.add_response()
+    httpx_mock.add_response()
+
+    sentry_init(
+        traces_sample_rate=1.0,
+        integrations=[HttpxIntegration()],
+        ignore_spans=[{"attributes": {"url.full": "http://example.com/health"}}],
+    )
+
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name="test"):
+        await httpx.AsyncClient().get("http://example.com/health")
+        await httpx.AsyncClient().get("http://example.com/dogs")
+
+    sentry_sdk.flush()
+
+    http_spans = [
+        item.payload
+        for item in items
+        if item.payload["attributes"].get("sentry.op") == OP.HTTP_CLIENT
+    ]
+    assert len(http_spans) == 1
+    assert http_spans[0]["attributes"]["url.full"] == "http://example.com/dogs"

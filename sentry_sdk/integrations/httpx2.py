@@ -71,6 +71,7 @@ def _install_httpx2_client() -> None:
                     parsed_url.url if parsed_url else SENSITIVE_DATA_SUBSTITUTE,
                 ),
                 attributes={
+                    **url_attributes,
                     "sentry.op": OP.HTTP_CLIENT,
                     "sentry.origin": Httpx2Integration.origin,
                     "http.request.method": request.method,
@@ -80,15 +81,11 @@ def _install_httpx2_client() -> None:
         with span_ctx as span:
             propagate_trace_headers(client, request)
 
-            try:
-                rv = real_send(self, request, **kwargs)
+            rv = real_send(self, request, **kwargs)
 
-                if span is not None:
-                    span.status = "error" if rv.status_code >= 400 else "ok"
-                    span.set_attribute("http.response.status_code", rv.status_code)
-            finally:
-                if span is not None:
-                    span.set_attributes(url_attributes)
+            if span is not None:
+                span.status = "error" if rv.status_code >= 400 else "ok"
+                span.set_attribute("http.response.status_code", rv.status_code)
 
             if span is not None:
                 # Needs to happen within the context manager as we want to attach the
@@ -132,6 +129,8 @@ def _install_httpx2_async_client() -> None:
         with capture_internal_exceptions():
             parsed_url = parse_url(str(request.url), sanitize=False)
 
+        url_attributes = get_url_attributes(client, parsed_url)
+
         if sentry_sdk.get_current_span() is None:
             span_ctx = nullcontext()
         else:
@@ -142,26 +141,21 @@ def _install_httpx2_async_client() -> None:
                     parsed_url.url if parsed_url else SENSITIVE_DATA_SUBSTITUTE,
                 ),
                 attributes={
+                    **url_attributes,
                     "sentry.op": OP.HTTP_CLIENT,
                     "sentry.origin": Httpx2Integration.origin,
                     "http.request.method": request.method,
                 },
             )
 
-        url_attributes = get_url_attributes(client, parsed_url)
-
         with span_ctx as span:
             propagate_trace_headers(client, request)
 
-            try:
-                rv = await real_send(self, request, **kwargs)
+            rv = await real_send(self, request, **kwargs)
 
-                if span is not None:
-                    span.status = "error" if rv.status_code >= 400 else "ok"
-                    span.set_attribute("http.response.status_code", rv.status_code)
-            finally:
-                if span is not None:
-                    span.set_attributes(url_attributes)
+            if span is not None:
+                span.status = "error" if rv.status_code >= 400 else "ok"
+                span.set_attribute("http.response.status_code", rv.status_code)
 
             if span is not None:
                 # Needs to happen within the context manager as we want to attach the
