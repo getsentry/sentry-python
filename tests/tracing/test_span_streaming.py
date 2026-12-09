@@ -1,6 +1,7 @@
 import re
 import sys
 import time
+from datetime import datetime, timezone
 from unittest import mock
 
 import pytest
@@ -94,6 +95,115 @@ def test_start_span_no_context_manager(sentry_init, capture_items):
 
     assert child["status"] == "ok"
     assert segment["status"] == "ok"
+
+
+@pytest.mark.parametrize(
+    "start_timestamp,end_timestamp",
+    [
+        (1700000000.0, 1700000005.5),
+        (1700000000, 1700000005),
+        (
+            datetime(2023, 11, 14, 22, 13, 20, tzinfo=timezone.utc),
+            datetime(2023, 11, 14, 22, 13, 25, 500000, tzinfo=timezone.utc),
+        ),
+    ],
+)
+def test_start_span_custom_timestamps(
+    sentry_init, capture_items, start_timestamp, end_timestamp
+):
+    sentry_init(
+        traces_sample_rate=1.0,
+    )
+
+    items = capture_items("span")
+
+    segment = sentry_sdk.start_span(name="segment", start_timestamp=start_timestamp)
+    child = sentry_sdk.start_span(name="child", start_timestamp=start_timestamp)
+    child.end(end_timestamp=end_timestamp)
+    segment.end(end_timestamp=end_timestamp)
+
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+
+    assert len(spans) == 2
+    child, segment = spans
+
+    expected_start = (
+        start_timestamp.timestamp()
+        if isinstance(start_timestamp, datetime)
+        else start_timestamp
+    )
+    expected_end = (
+        end_timestamp.timestamp()
+        if isinstance(end_timestamp, datetime)
+        else end_timestamp
+    )
+
+    for span in (segment, child):
+        assert span["start_timestamp"] == pytest.approx(expected_start)
+        assert span["end_timestamp"] == pytest.approx(expected_end)
+
+
+def test_start_span_custom_start_timestamp_no_end_timestamp(sentry_init, capture_items):
+    sentry_init(
+        traces_sample_rate=1.0,
+    )
+
+    items = capture_items("span")
+
+    start_timestamp = time.time() - 10
+
+    with sentry_sdk.start_span(name="segment", start_timestamp=start_timestamp):
+        pass
+
+    before_flush = time.time()
+    sentry_sdk.flush()
+    (segment,) = [item.payload for item in items]
+
+    assert segment["start_timestamp"] == pytest.approx(start_timestamp)
+    assert start_timestamp + 10 <= segment["end_timestamp"] <= before_flush
+
+
+def test_start_span_invalid_start_timestamp(sentry_init, capture_items):
+    sentry_init(
+        traces_sample_rate=1.0,
+    )
+
+    items = capture_items("span")
+
+    before = time.time()
+    with sentry_sdk.start_span(name="segment", start_timestamp="not a timestamp"):
+        pass
+    after = time.time()
+
+    sentry_sdk.flush()
+    (segment,) = [item.payload for item in items]
+
+    assert before <= segment["start_timestamp"] <= after
+    assert segment["start_timestamp"] <= segment["end_timestamp"] <= after
+
+
+@pytest.mark.parametrize(
+    "sentry_init_kwargs",
+    [
+        {"traces_sample_rate": 0.0},
+        {"traces_sample_rate": 1.0, "ignore_spans": ["ignored"]},
+    ],
+)
+def test_start_span_custom_start_timestamp_noop_span(
+    sentry_init, capture_items, sentry_init_kwargs
+):
+    sentry_init(**sentry_init_kwargs)
+
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name="ignored", start_timestamp=1700000000.0) as span:
+        assert isinstance(span, NoOpSpan)
+        with sentry_sdk.start_span(name="child", start_timestamp=1700000000.0) as child:
+            assert isinstance(child, NoOpSpan)
+
+    sentry_sdk.flush()
+    assert items == []
 
 
 def test_span_sampled_when_created(sentry_init, capture_items):

@@ -21,6 +21,7 @@ from sentry_sdk.utils import (
     get_current_thread_meta,
     logger,
     should_be_treated_as_error,
+    timestamp_to_datetime,
 )
 
 if TYPE_CHECKING:
@@ -122,6 +123,7 @@ class _AgentFrameworkChatGenerationContext:
     ) -> None:
         if type(self._span) is not Span:
             self._span.__exit__(ty, value, tb)
+            return
 
         try:
             self._span.__exit__(ty, value, tb)
@@ -135,10 +137,11 @@ def start_span(
     parent_span: "Optional[Span]" = _DEFAULT_PARENT_SPAN,  # type: ignore[assignment]
     active: bool = True,
     links: "Optional[list[SpanLink]]" = None,
+    start_timestamp: "Optional[Union[float, datetime]]" = None,
 ) -> "Span":
 
     return sentry_sdk.get_current_scope().start_span(
-        name, attributes, parent_span, active, links
+        name, attributes, parent_span, active, links, start_timestamp
     )
 
 
@@ -201,6 +204,7 @@ class Span:
         active: bool = True,
         scope: "sentry_sdk.Scope",
         segment: "Optional[Span]" = None,
+        start_timestamp: "Optional[Union[float, datetime]]" = None,
         trace_id: "Optional[str]" = None,
         parent_span_id: "Optional[str]" = None,
         parent_sampled: "Optional[bool]" = None,
@@ -235,12 +239,24 @@ class Span:
         self._sample_rand = sample_rand
         self._sample_rate = sample_rate
 
-        self._start_timestamp = datetime.now(timezone.utc)
-        self._end_timestamp: "Optional[datetime]" = None
+        self._start_timestamp_monotonic_ns: "Optional[int]" = None
 
-        # profiling depends on this value and requires that
-        # it is measured in nanoseconds
-        self._start_timestamp_monotonic_ns = time.perf_counter_ns()
+        if start_timestamp is not None:
+            start_timestamp = timestamp_to_datetime(start_timestamp)
+            if start_timestamp is None:
+                logger.debug(
+                    "[Tracing] Failed to set start_timestamp. Using current time instead."
+                )
+            else:
+                self._start_timestamp = start_timestamp
+
+        if start_timestamp is None:
+            self._start_timestamp = datetime.now(timezone.utc)
+            # profiling depends on this value and requires that
+            # it is measured in nanoseconds
+            self._start_timestamp_monotonic_ns = time.perf_counter_ns()
+
+        self._end_timestamp: "Optional[datetime]" = None
 
         self._span_id: "Optional[str]" = None
 
@@ -339,24 +355,23 @@ class Span:
 
         # Set the end timestamp
         if end_timestamp is not None:
-            if isinstance(end_timestamp, (float, int)):
-                try:
-                    end_timestamp = datetime.fromtimestamp(end_timestamp, timezone.utc)
-                except Exception:
-                    pass
+            end_timestamp = timestamp_to_datetime(end_timestamp)
 
-            if isinstance(end_timestamp, datetime):
-                self._end_timestamp = end_timestamp
-            else:
+            if end_timestamp is None:
                 logger.debug(
                     "[Tracing] Failed to set end_timestamp. Using current time instead."
                 )
+            else:
+                self._end_timestamp = end_timestamp
 
         if self._end_timestamp is None:
-            elapsed = time.perf_counter_ns() - self._start_timestamp_monotonic_ns
-            self._end_timestamp = self._start_timestamp + timedelta(
-                microseconds=elapsed / 1000
-            )
+            if self._start_timestamp_monotonic_ns is not None:
+                elapsed = time.perf_counter_ns() - self._start_timestamp_monotonic_ns
+                self._end_timestamp = self._start_timestamp + timedelta(
+                    microseconds=elapsed / 1000
+                )
+            else:
+                self._end_timestamp = datetime.now(timezone.utc)
 
         client = sentry_sdk.get_client()
         if not client.is_active():
