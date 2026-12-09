@@ -182,6 +182,7 @@ def _wrap_chat(f: "Callable[..., Any]", streaming: bool) -> "Callable[..., Any]"
             name="cohere.client.Chat",
             attributes={
                 ATTRIBUTE.SENTRY_OP: consts.OP.GEN_AI_CHAT,
+                ATTRIBUTE.GEN_AI_OPERATION_NAME: "chat",
                 ATTRIBUTE.SENTRY_ORIGIN: CohereIntegration.origin,
             },
         )
@@ -276,6 +277,7 @@ def _wrap_embed(f: "Callable[..., Any]") -> "Callable[..., Any]":
             name="Cohere Embedding Creation",
             attributes={
                 ATTRIBUTE.SENTRY_OP: consts.OP.GEN_AI_EMBEDDINGS,
+                ATTRIBUTE.GEN_AI_OPERATION_NAME: "embeddings",
                 ATTRIBUTE.SENTRY_ORIGIN: CohereIntegration.origin,
             },
         ) as span:

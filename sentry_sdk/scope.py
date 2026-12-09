@@ -918,6 +918,7 @@ class Scope:
         parent_span: "Optional[Span]",
         active: bool,
         links: "Optional[list[SpanLink]]" = None,
+        start_timestamp: "Optional[Union[float, datetime]]" = None,
     ) -> "Span":
         """
         Start a span.
@@ -972,6 +973,10 @@ class Scope:
             e.g. in other traces. More can be added with `span.add_link()` or
             `span.add_links()`.
         :type links: "Optional[list[SpanLink]]"
+
+        :param start_timestamp: Timestamp that should be used as this span's
+            start. Defaults to current time if not provided.
+        :type start_timestamp: "Optional[Union[float, datetime]]"
 
         :return: The span that has been started.
         :rtype: Span
@@ -1040,6 +1045,7 @@ class Scope:
                 active=active,
                 scope=self,
                 segment=None,
+                start_timestamp=start_timestamp,
                 trace_id=propagation_context.trace_id,
                 parent_span_id=propagation_context.parent_span_id,
                 parent_sampled=propagation_context.parent_sampled,
@@ -1079,6 +1085,7 @@ class Scope:
                 active=active,
                 scope=self,
                 segment=parent_span._segment,
+                start_timestamp=start_timestamp,
                 trace_id=parent_span.trace_id,
                 parent_span_id=parent_span.span_id,
                 parent_sampled=parent_span.sampled,

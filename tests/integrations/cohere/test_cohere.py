@@ -57,6 +57,7 @@ def test_nonstreaming_chat(
     span = items[0].payload
 
     assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT
+    assert span["attributes"][ATTRIBUTE.GEN_AI_OPERATION_NAME] == "chat"
     assert span["attributes"][ATTRIBUTE._AI_MODEL_ID] == "some-model"
 
     assert (
@@ -119,6 +120,7 @@ def test_nonstreaming_chat_no_sensitive_data(
     span = items[0].payload
 
     assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT
+    assert span["attributes"][ATTRIBUTE.GEN_AI_OPERATION_NAME] == "chat"
     assert span["attributes"][ATTRIBUTE._AI_MODEL_ID] == "some-model"
 
     assert ATTRIBUTE.AI_INPUT_MESSAGES not in span["attributes"]
@@ -189,6 +191,7 @@ def test_streaming_chat(
     span = items[0].payload
 
     assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT
+    assert span["attributes"][ATTRIBUTE.GEN_AI_OPERATION_NAME] == "chat"
     assert span["attributes"][ATTRIBUTE._AI_MODEL_ID] == "some-model"
 
     assert (
@@ -266,6 +269,7 @@ def test_streaming_chat_no_sensitive_data(
     span = items[0].payload
 
     assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT
+    assert span["attributes"][ATTRIBUTE.GEN_AI_OPERATION_NAME] == "chat"
     assert span["attributes"][ATTRIBUTE._AI_MODEL_ID] == "some-model"
 
     assert ATTRIBUTE.AI_INPUT_MESSAGES not in span["attributes"]
@@ -319,6 +323,7 @@ def test_embed(
     span = items[0].payload
 
     assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_EMBEDDINGS
+    assert span["attributes"][ATTRIBUTE.GEN_AI_OPERATION_NAME] == "embeddings"
     assert "hello" in span["attributes"][ATTRIBUTE.AI_INPUT_MESSAGES]
 
     assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 10
@@ -368,6 +373,7 @@ def test_embed_no_sensitive_data(
     span = items[0].payload
 
     assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_EMBEDDINGS
+    assert span["attributes"][ATTRIBUTE.GEN_AI_OPERATION_NAME] == "embeddings"
     assert ATTRIBUTE.AI_INPUT_MESSAGES not in span["attributes"]
 
     assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 10

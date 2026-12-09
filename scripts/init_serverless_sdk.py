@@ -26,7 +26,7 @@ sentry_sdk.init(
 
 
 class AWSLambdaModuleLoader:
-    def __init__(self, sentry_initial_handler):
+    def __init__(self, sentry_initial_handler: str) -> None:
         try:
             module_path, self.handler_name = sentry_initial_handler.rsplit(".", 1)
         except ValueError:
@@ -34,7 +34,7 @@ class AWSLambdaModuleLoader:
 
         self.extract_and_load_lambda_function_module(module_path)
 
-    def extract_and_load_lambda_function_module(self, module_path):
+    def extract_and_load_lambda_function_module(self, module_path: str) -> None:
         """
         Method that extracts and loads lambda function module from module_path
         """
@@ -51,7 +51,7 @@ class AWSLambdaModuleLoader:
             module_path.replace("/", ".")
         )
 
-    def get_lambda_handler(self):
+    def get_lambda_handler(self) -> "Any":
         return getattr(self.lambda_function_module, self.handler_name)
 
 
