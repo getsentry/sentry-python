@@ -4,7 +4,19 @@
 #
 # See scripts/populate_tox/README.md for more info on the format and examples.
 
-TEST_SUITE_CONFIG = {
+from typing import NotRequired, TypedDict
+
+
+class TestSuiteConfig(TypedDict):
+    package: str
+    deps: NotRequired[dict[str, list[str]]]
+    python: NotRequired[str | dict[str, str]]
+    include: NotRequired[str]
+    integration_name: NotRequired[str]
+    num_versions: NotRequired[int]
+
+
+TEST_SUITE_CONFIG: dict[str, TestSuiteConfig] = {
     "aiohttp": {
         "package": "aiohttp",
         "deps": {
@@ -35,6 +47,12 @@ TEST_SUITE_CONFIG = {
             "*": ["fastapi", "flask", "httpx<0.28.0"],
         },
         "python": ">=3.8",
+        "num_versions": 2,
+    },
+    "apscheduler": {
+        "package": "apscheduler",
+        # 4.x is a rewrite with a different API and isn't supported.
+        "include": "<4",
         "num_versions": 2,
     },
     "arq": {
@@ -204,7 +222,7 @@ TEST_SUITE_CONFIG = {
         "integration_name": "httpx",
         "deps": {
             # Old pytest-asyncio versions are not compatible with pytest>=9.2.0
-            "*": ["anyio>=3,<5", "pytest-asyncio", "pytest<9.2.0"],
+            "*": ["anyio>=3,<5", "pytest-asyncio", "pytest<9.2.0", "pytest-httpx"],
             "<0.24": ["anyio<4"],
             # pytest-cov>=7 requires pytest>=7, so installing the latest pytest-cov
             # would override the pytest<7 pin these versions resolve to
@@ -220,6 +238,7 @@ TEST_SUITE_CONFIG = {
             ">=0.27,<0.28": ["pytest-httpx==0.30.0"],
             ">=0.28,<0.29": ["pytest-httpx==0.35.0"],
         },
+        "include": "<0.29",
         "python": {
             ">=0.28": ">=3.9",
         },
@@ -294,7 +313,9 @@ TEST_SUITE_CONFIG = {
             # affected interpreters.
             "py3.10,py3.11": ["filelock>=4.0.3"],
         },
-        "include": "<=1.96",  # https://github.com/BerriAI/litellm/issues/36384
+        "python": {
+            ">=1.96,<1.112": ">3.10",  # https://github.com/BerriAI/litellm/issues/36384
+        },
     },
     "litestar": {
         "package": "litestar",
@@ -435,7 +456,8 @@ TEST_SUITE_CONFIG = {
         },
         "python": {
             ">0.0,<2.52.0": ">=3.9",
-            ">=2.52.0": ">=3.10",
+            ">=2.52.0,<2.61.0": ">=3.10",
+            ">=2.61.0": ">=3.11",  # Ray dropped 3.10 wheels in https://github.com/ray-project/ray/commit/9121337fd5118a316c35520d849af13e23db21ca
         },
         "num_versions": 2,
     },
@@ -467,7 +489,7 @@ TEST_SUITE_CONFIG = {
             # introduced unguarded access to "addr" from the CLIENT LIST command.
             # The default "addr" value was removed in https://github.com/cunla/fakeredis-py/commit/0441288fb22c8c191fc716b561e0001cf512abe5.
             # from fakeredis.
-            ">=1.1.14": ["fakeredis<2.36.0"],
+            ">=1.1.14": ["fakeredis!=2.36.0,!=2.36.1"],
             ">=2.0": ["rq-scheduler"],
             "<0.9": ["fakeredis<1.0", "redis<3.2.2"],
             ">=0.9,<0.14": ["fakeredis>=1.0,<1.7.4"],
@@ -493,6 +515,11 @@ TEST_SUITE_CONFIG = {
     },
     "sqlalchemy": {
         "package": "sqlalchemy",
+        "deps": {
+            # Needed to test the asyncio extension. SQLAlchemy 1.4 installs
+            # greenlet only on some platforms, 2.x only with an extra.
+            "*": ["greenlet"],
+        },
     },
     "starlette": {
         "package": "starlette",

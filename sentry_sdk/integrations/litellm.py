@@ -9,17 +9,14 @@ from sentry_sdk.ai.utils import (
 )
 from sentry_sdk.consts import SPANDATA
 from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
-from sentry_sdk.utils import (
-    event_from_exception,
-    package_version,
-)
+from sentry_sdk.utils import package_version
 
 if TYPE_CHECKING:
     from datetime import datetime
     from typing import Any, Dict, List
 
 try:
-    import litellm  # type: ignore[import-not-found]
+    import litellm
     from litellm import failure_callback, input_callback, success_callback
 except ImportError:
     raise DidNotEnable("LiteLLM not installed or incompatible")
@@ -262,7 +259,7 @@ async def _async_success_callback(
 
 def _failure_callback(
     kwargs: "Dict[str, Any]",
-    exception: Exception,
+    completion_response: "Any",
     start_time: "datetime",
     end_time: "datetime",
 ) -> None:
@@ -271,16 +268,7 @@ def _failure_callback(
     if span is None:
         return
 
-    try:
-        # Capture the exception
-        event, hint = event_from_exception(
-            exception,
-            mechanism={"type": "litellm", "handled": False},
-        )
-        sentry_sdk.capture_event(event, hint=hint)
-    finally:
-        # Always finish the span and clean up
-        span.__exit__(type(exception), exception, None)
+    span.__exit__(None, None, None)
 
 
 class LiteLLMIntegration(Integration):
@@ -309,9 +297,7 @@ class LiteLLMIntegration(Integration):
     sentry_sdk.init(
         dsn="your-dsn",
         integrations=[
-            sentry_sdk.integrations.LiteLLMIntegration(
-                include_prompts=True  # Set to False to exclude message content
-            )
+            sentry_sdk.integrations.LiteLLMIntegration()
         ]
     )
 
@@ -321,10 +307,6 @@ class LiteLLMIntegration(Integration):
         messages=[{"role": "user", "content": "Hello!"}]
     )
     ```
-
-    Configuration:
-    - include_prompts (bool): Whether to include prompts and responses in spans.
-      Defaults to True. Set to False to exclude potentially sensitive data.
     """
 
     identifier = "litellm"

@@ -1140,3 +1140,26 @@ async def test_user_agent_original_attribute(
 
     assert server_span["attributes"][ATTRIBUTE.USER_AGENT_ORIGINAL] == "TestBrowser/1.0"
     assert child_span["attributes"][ATTRIBUTE.USER_AGENT_ORIGINAL] == "TestBrowser/1.0"
+
+
+@pytest.mark.asyncio
+async def test_ignore_spans_request_attributes(
+    sentry_init,
+    asgi3_app,
+    capture_items,
+):
+    sentry_init(
+        traces_sample_rate=1.0,
+        ignore_spans=[{"attributes": {"url.path": "/health"}}],
+    )
+    app = SentryAsgiMiddleware(asgi3_app)
+
+    async with TestClient(app) as client:
+        items = capture_items("span")
+        await client.get("/health")
+        await client.get("/some_url")
+
+    sentry_sdk.flush()
+
+    assert len(items) == 1
+    assert items[0].payload["attributes"]["url.path"] == "/some_url"

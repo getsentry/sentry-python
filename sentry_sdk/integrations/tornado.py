@@ -115,9 +115,14 @@ def _handle_request_impl(self: "RequestHandler") -> "Generator[None, None, None]
         if user_agent:
             scope.set_attribute(ATTRIBUTE.USER_AGENT_ORIGINAL, user_agent)
 
+        request_attributes: "Dict[str, Any]" = {}
+        with capture_internal_exceptions():
+            request_attributes = _get_request_attributes(self.request)
+
         with sentry_sdk.start_span(
             name=_DEFAULT_ROOT_SPAN_NAME,
             attributes={
+                **request_attributes,
                 ATTRIBUTE.SENTRY_OP: OP.HTTP_SERVER,
                 ATTRIBUTE.SENTRY_ORIGIN: TornadoIntegration.origin,
                 ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE: SegmentNameSource.ROUTE,
@@ -127,10 +132,6 @@ def _handle_request_impl(self: "RequestHandler") -> "Generator[None, None, None]
             try:
                 yield
             finally:
-                with capture_internal_exceptions():
-                    for attr, value in _get_request_attributes(self.request).items():
-                        span.set_attribute(attr, value)
-
                 with capture_internal_exceptions():
                     method = getattr(self, self.request.method.lower(), None)
                     if method is not None:

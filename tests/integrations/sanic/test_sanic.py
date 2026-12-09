@@ -853,3 +853,31 @@ def test_user_agent_attribute(sentry_init, app, capture_items):
 
     assert server_span["attributes"][ATTRIBUTE.USER_AGENT_ORIGINAL] == "TestBrowser/1.0"
     assert child_span["attributes"][ATTRIBUTE.USER_AGENT_ORIGINAL] == "TestBrowser/1.0"
+
+
+def test_ignore_spans_request_attributes(sentry_init, app, capture_items):
+    sentry_init(
+        integrations=[SanicIntegration()],
+        traces_sample_rate=1.0,
+        ignore_spans=[{"attributes": {"url.path": "/message/ignored"}}],
+    )
+
+    items = capture_items("span")
+
+    c = get_client(app)
+    with c as client:
+        _, response = client.get("/message/ignored")
+        assert response.status == 200
+        _, response = client.get("/message/kept")
+        assert response.status == 200
+
+    sentry_sdk.flush()
+
+    segments = [
+        i.payload
+        for i in items
+        if i.payload["attributes"].get("sentry.origin") == "auto.http.sanic"
+        and i.payload["is_segment"]
+    ]
+    assert len(segments) == 1
+    assert segments[0]["attributes"]["url.path"] == "/message/kept"
