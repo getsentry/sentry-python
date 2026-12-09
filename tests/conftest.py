@@ -131,6 +131,9 @@ except ImportError:
 
 SENTRY_EVENT_SCHEMA = "./checkouts/data-schemas/relay/event.schema.json"
 
+# The suite may itself run under a coding agent. The hint tests turn hints back on.
+os.environ["SENTRY_AGENT_HINTS"] = "0"
+
 if not os.path.isfile(SENTRY_EVENT_SCHEMA):
     SENTRY_EVENT_SCHEMA = None
 else:
@@ -1149,28 +1152,6 @@ def get_model_response():
             request=model_request,
             content=response_content,
             headers={"Content-Type": "application/json"},
-        )
-
-        return response
-
-    return inner
-
-
-@pytest.fixture
-def get_rate_limit_model_response():
-    def inner(request_headers=None):
-        if request_headers is None:
-            request_headers = {}
-
-        model_request = HttpxRequest(
-            "POST",
-            "/responses",
-            headers=request_headers,
-        )
-
-        response = HttpxResponse(
-            429,
-            request=model_request,
         )
 
         return response
