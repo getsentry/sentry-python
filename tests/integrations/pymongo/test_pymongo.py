@@ -1,4 +1,5 @@
 import pytest
+from bson import Binary
 from mockupdb import MockupDB, OpQuery
 from pymongo import MongoClient
 
@@ -523,3 +524,28 @@ def test_status_on_failure(sentry_init, capture_items, mongo_server):
 
     assert segment["name"] == "test_segment"
     assert db_span["status"] == "error"
+
+
+def test_binary_in_query(sentry_init, capture_items, mongo_server):
+    sentry_init(
+        integrations=[PyMongoIntegration()],
+        traces_sample_rate=1.0,
+    )
+    items = capture_items("span")
+
+    connection = MongoClient(mongo_server.uri)
+
+    with sentry_sdk.start_span(name="test_segment"):
+        list(
+            connection["test_db"]["test_collection"].find({"data": Binary(b"abc", 0)})
+        )  # force query execution
+    sentry_sdk.flush()
+
+    spans = [item.payload for item in items]
+    assert len(spans) == 2
+    (db_span, segment) = spans
+    assert segment["name"] == "test_segment"
+    # bytes/Binary values are serialized with repr() instead of str(), which
+    # avoids a BytesWarning under `python -b` (str() on a bytes instance) and
+    # keeps the Binary subtype instead of the lossy "b'abc'" form.
+    assert "Binary(b'abc', 0)" in db_span["name"]
