@@ -29,12 +29,11 @@ from sentry_sdk.consts import OP, SPANDATA
 from sentry_sdk.integrations.django import (
     DjangoIntegration,
     DjangoRequestExtractor,
-    _set_db_data,
+    _get_db_attributes,
 )
 from sentry_sdk.integrations.django.signals_handlers import _get_receiver_name
 from sentry_sdk.integrations.executing import ExecutingIntegration
 from sentry_sdk.profiler.utils import get_frame_name
-from sentry_sdk.traces import Span
 from tests.conftest import unpack_werkzeug_response
 from tests.integrations.django.myapp.signals import myapp_custom_signal_silenced
 from tests.integrations.django.myapp.wsgi import application
@@ -806,7 +805,7 @@ def test_db_connection_span_data(
             )
 
 
-def test_set_db_data_custom_backend():
+def test_get_db_attributes_custom_backend():
     class DummyBackend:
         # https://github.com/mongodb/mongo-python-driver/blob/6ffae5522c960252b8c9adfe2a19b29ff28187cb/pymongo/collection.py#L126
         def __getattr__(self, attr):
@@ -819,7 +818,7 @@ def test_set_db_data_custom_backend():
             return {}
 
     try:
-        _set_db_data(Span(name="name", scope=sentry_sdk.Scope()), DummyBackend())
+        _get_db_attributes(DummyBackend())
     except TypeError:
         pytest.fail("A TypeError was raised")
 

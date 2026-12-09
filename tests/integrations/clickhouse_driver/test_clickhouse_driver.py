@@ -788,3 +788,28 @@ def test_span_origin(sentry_init, capture_items):
 
     assert spans[1]["attributes"]["sentry.origin"] == "manual"
     assert spans[0]["attributes"]["sentry.origin"] == "auto.db.clickhouse_driver"
+
+
+def test_ignore_spans_db_attributes(sentry_init, capture_items) -> None:
+    sentry_init(
+        integrations=[ClickhouseDriverIntegration()],
+        traces_sample_rate=1.0,
+        ignore_spans=[
+            {"name": "SELECT 1", "attributes": {"db.system.name": "clickhouse"}},
+        ],
+    )
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name="custom parent"):
+        client = Client("localhost")
+        client.execute("SELECT 1")
+        client.execute("SELECT 2")
+
+    sentry_sdk.flush()
+
+    db_span_names = [
+        item.payload["name"]
+        for item in items
+        if item.payload["attributes"].get("sentry.op") == "db"
+    ]
+    assert db_span_names == ["SELECT 2"]
