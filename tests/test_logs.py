@@ -829,7 +829,7 @@ def test_log_batcher_state_reset_in_child_after_fork(sentry_init):
     batcher = sentry_sdk.get_client().log_batcher
     assert batcher is not None
 
-    batcher._flusher_claim.setdefault("flusher", object())
+    batcher._flusher_claim.setdefault(os.getpid(), object())
     batcher._queue.append(object())
     batcher._active.flag = True
     batcher._flush_event.set()

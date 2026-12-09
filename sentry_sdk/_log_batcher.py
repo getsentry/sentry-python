@@ -31,7 +31,7 @@ class LogBatcher(Batcher["Log"]):
         super().__init__(capture_func, record_lost_func)
         self._queue: "deque[Log]" = deque()
         # Holds the claim of the one thread that gets to start the flusher.
-        self._flusher_claim: "dict[str, object]" = {}
+        self._flusher_claim: "dict[int, object]" = {}
 
     def _reset_thread_state(self) -> None:
         super()._reset_thread_state()
@@ -51,7 +51,7 @@ class LogBatcher(Batcher["Log"]):
 
         # dict.setdefault is atomic, so exactly one thread gets to start the flusher.
         claim = object()
-        if self._flusher_claim.setdefault("flusher", claim) is not claim:
+        if self._flusher_claim.setdefault(pid, claim) is not claim:
             return True
 
         self._flusher_pid = pid
