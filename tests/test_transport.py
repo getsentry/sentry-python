@@ -487,14 +487,14 @@ def test_simple_rate_limits(sentry_init, capturing_server, make_client):
 
 
 @pytest.mark.parametrize(
-    "rate_limits_header",
+    ("rate_limits_header", "disabled_categories"),
     [
-        "3600:error:organization, 0:error:project",
-        "3600::organization, 0::project",
+        ("3600:error:organization, 0:error:project", {"error"}),
+        ("3600::organization, 0::project", {None}),
     ],
 )
 def test_shorter_rate_limit_does_not_override_longer_one(
-    sentry_init, capturing_server, make_client, rate_limits_header
+    sentry_init, capturing_server, make_client, rate_limits_header, disabled_categories
 ):
     sentry_init()
     client = make_client(send_client_reports=False)
@@ -506,9 +506,13 @@ def test_shorter_rate_limit_does_not_override_longer_one(
     client.flush()
 
     assert len(capturing_server.captured) == 1
+    assert capturing_server.captured[0].path == "/api/132/envelope/"
     capturing_server.clear_captured()
 
+    assert set(client.transport._disabled_until) == disabled_categories
+
     client.capture_event({"type": "error"})
+    client.capture_event({"type": "event"})
     client.flush()
 
     assert not capturing_server.captured
