@@ -462,7 +462,7 @@ def test_query_source_through_async_bridge(sentry_init, capture_items):
     sentry_sdk.flush()
 
     sources = [
-        item.payload["attributes"].get(SPANDATA.CODE_FUNCTION)
+        item.payload["attributes"].get(ATTRIBUTE.CODE_FUNCTION)
         for item in items
         if item.payload["name"] == "SELECT 1"
     ]
