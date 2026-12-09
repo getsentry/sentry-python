@@ -1,5 +1,7 @@
 from typing import TYPE_CHECKING
 
+from sentry_conventions.attributes import ATTRIBUTE
+
 from sentry_sdk._batcher import Batcher
 from sentry_sdk.utils import serialize_attribute
 
@@ -20,10 +22,12 @@ class LogBatcher(Batcher["Log"]):
 
     @staticmethod
     def _to_transport_format(item: "Log") -> "Any":
-        if "sentry.severity_number" not in item["attributes"]:
-            item["attributes"]["sentry.severity_number"] = item["severity_number"]
-        if "sentry.severity_text" not in item["attributes"]:
-            item["attributes"]["sentry.severity_text"] = item["severity_text"]
+        if ATTRIBUTE.SENTRY_SEVERITY_NUMBER not in item["attributes"]:
+            item["attributes"][ATTRIBUTE.SENTRY_SEVERITY_NUMBER] = item[
+                "severity_number"
+            ]
+        if ATTRIBUTE.SENTRY_SEVERITY_TEXT not in item["attributes"]:
+            item["attributes"][ATTRIBUTE.SENTRY_SEVERITY_TEXT] = item["severity_text"]
 
         res = {
             "timestamp": int(item["time_unix_nano"]) / 1.0e9,
