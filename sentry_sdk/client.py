@@ -136,10 +136,10 @@ def _get_options(*args: "Optional[str]", **kwargs: "Any") -> "Dict[str, Any]":
             isinstance(default_rate, bool)
             or not isinstance(default_rate, (int, float))
             or not math.isfinite(default_rate)
-            or default_rate <= 0
+            or default_rate < 0
         ):
             logger.warning(
-                "[Metrics] metrics_default_target_per_second is invalid. It must be a positive number. Got %s, not sampling metric names that are not in metrics_target_per_second.",
+                "[Metrics] metrics_default_target_per_second is invalid. It must be a non-negative number. Got %s, not sampling metric names that are not in metrics_target_per_second.",
                 default_rate,
             )
             default_rate = None
@@ -158,10 +158,10 @@ def _get_options(*args: "Optional[str]", **kwargs: "Any") -> "Dict[str, Any]":
                 isinstance(rate, bool)
                 or not isinstance(rate, (int, float))
                 or not math.isfinite(rate)
-                or rate <= 0
+                or rate < 0
             ):
                 logger.warning(
-                    "[Metrics] metrics_target_per_second for %s is invalid. It must be a positive number. Got %s, %s.",
+                    "[Metrics] metrics_target_per_second for %s is invalid. It must be a non-negative number. Got %s, %s.",
                     name,
                     rate,
                     "not sampling it"
