@@ -256,7 +256,7 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
                 if with_sampled_span
                 else window.number_kept
             )
-            < self.MAX_KEPT_PER_WINDOW
+            < self.MAX_KEPT_PER_WINDOW // 2
         ):
             return True
 

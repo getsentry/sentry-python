@@ -767,8 +767,8 @@ def test_metrics_window_sampling_drops_after_max_reached(
         traces_sample_rate=traces_sample_rate,
         _experiments={
             "metrics_target_per_second": {
-                "test.a": 500,
-                "test.b": 500,
+                "test.a": 250,
+                "test.b": 250,
                 "test.late": 2,
             }
         },
@@ -777,7 +777,7 @@ def test_metrics_window_sampling_drops_after_max_reached(
     record_lost_event_calls = capture_record_lost_event_calls()
 
     for name in ("test.a", "test.b"):
-        for _ in range(2_510):
+        for _ in range(1_260):
             sentry_sdk.metrics.count(name, 1)
     with sentry_sdk.start_span(name="test-span"):
         for _ in range(5):
@@ -788,9 +788,9 @@ def test_metrics_window_sampling_drops_after_max_reached(
     metrics = [item.payload for item in items]
     for name in ("test.a", "test.b"):
         sampled = [metric for metric in metrics if metric["name"] == name]
-        assert len(sampled) == 2_500
+        assert len(sampled) == 1_250
         for metric in sampled:
-            assert metric["attributes"]["sentry.client_sample_rate"] == 2_500 / 2_510
+            assert metric["attributes"]["sentry.client_sample_rate"] == 1_250 / 1_260
 
     late = [metric for metric in metrics if metric["name"] == "test.late"]
     if traces_sample_rate:
