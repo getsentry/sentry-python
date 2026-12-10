@@ -4511,3 +4511,148 @@ async def test_streaming_responses_api_ttft_async(
 
     assert isinstance(ttft, float)
     assert ttft > 0
+
+
+@pytest.mark.skipif(
+    OPENAI_VERSION <= (1, 1, 0),
+    reason="Versions <=1.1.0 do not accept tools in chat.completions.create.",
+)
+@pytest.mark.parametrize("record_inputs", [True, False])
+def test_chat_completion_request_hash_attributes(
+    sentry_init,
+    capture_items,
+    nonstreaming_chat_completions_model_response,
+    record_inputs,
+):
+    sentry_init(
+        integrations=[OpenAIIntegration()],
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+        data_collection={"gen_ai": {"inputs": record_inputs}},
+    )
+
+    client = OpenAI(api_key="z")
+    client.chat.completions._post = mock.Mock(
+        return_value=nonstreaming_chat_completions_model_response(
+            response_id="chat-id",
+            response_model="gpt-3.5-turbo",
+            message_content="the model response",
+            created=10000000,
+            usage=CompletionUsage(
+                prompt_tokens=20,
+                completion_tokens=10,
+                total_tokens=30,
+            ),
+        )
+    )
+    items = capture_items("span")
+
+    client.chat.completions.create(
+        model="some-model",
+        messages=[
+            {"role": "system", "content": "You are a helpful assistant."},
+            {"role": "user", "content": "hello"},
+            {"role": "system", "content": "Answer in French."},
+        ],
+        tools=EXAMPLE_COMPLETIONS_TOOLS,
+    )
+    client.chat.completions.create(
+        model="some-model",
+        messages=[{"role": "user", "content": "hello"}],
+    )
+
+    sentry_sdk.flush()
+    first, second = (item.payload["attributes"] for item in items)
+
+    assert first[SPANDATA.GEN_AI_TOOL_DEFINITIONS_HASH] == "f48d4663c473d689"
+    # Only the leading system message is part of the hash.
+    assert first[SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH] == "6a5ece0dad192db8"
+    assert SPANDATA.GEN_AI_TOOL_DEFINITIONS_HASH not in second
+    assert SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH not in second
+    # The leading system message is left out of the messages hash.
+    assert first[SPANDATA.GEN_AI_INPUT_MESSAGES_HASH] == "74d3486ce5088be1"
+    assert second[SPANDATA.GEN_AI_INPUT_MESSAGES_HASH] == "e920b204bce6401c"
+    assert SPANDATA.GEN_AI_INPUT_MESSAGES_PREFIX_HASH not in second
+
+
+@pytest.mark.skipif(SKIP_RESPONSES_TESTS, reason="Responses API not available")
+@pytest.mark.parametrize("record_inputs", [True, False])
+def test_responses_request_hash_attributes(sentry_init, capture_items, record_inputs):
+    sentry_init(
+        integrations=[OpenAIIntegration()],
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+        data_collection={"gen_ai": {"inputs": record_inputs}},
+    )
+
+    client = OpenAI(api_key="z")
+    client.responses._post = mock.Mock(return_value=EXAMPLE_RESPONSE)
+    items = capture_items("span")
+
+    client.responses.create(
+        model="gpt-4o",
+        instructions="You are a helpful assistant.",
+        input="hello",
+        tools=EXAMPLE_TOOLS,
+    )
+    client.responses.create(
+        model="gpt-4o",
+        input=[
+            {"role": "developer", "content": "You are a helpful assistant."},
+            {"role": "user", "content": "hello"},
+        ],
+    )
+    # The model's latest turn is the reasoning and function call items.
+    client.responses.create(
+        model="gpt-4o",
+        input=[
+            {"role": "developer", "content": "You are a helpful assistant."},
+            {"role": "user", "content": "hello"},
+            {"type": "reasoning", "id": "rs_1", "summary": []},
+            {
+                "type": "function_call",
+                "call_id": "call_1",
+                "name": "get_weather",
+                "arguments": "{}",
+            },
+            {"type": "function_call_output", "call_id": "call_1", "output": "rainy"},
+        ],
+    )
+    # With a stored conversation, the input holds only the new items.
+    client.responses.create(
+        model="gpt-4o",
+        previous_response_id="resp_1",
+        input=[{"role": "user", "content": "And tomorrow?"}],
+    )
+
+    # With both `instructions` and leading developer messages, the hash covers both.
+    for developer_content in ("Answer in French.", "Answer in German."):
+        client.responses.create(
+            model="gpt-4o",
+            instructions="You are a helpful assistant.",
+            input=[
+                {"role": "developer", "content": developer_content},
+                {"role": "user", "content": "hello"},
+            ],
+        )
+
+    sentry_sdk.flush()
+    first, second, third, fourth, fifth, sixth = (
+        item.payload["attributes"] for item in items
+    )
+
+    assert first[SPANDATA.GEN_AI_TOOL_DEFINITIONS_HASH] == "4805d7a22e6f7471"
+    assert first[SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH] == "776e84186ddaa3b9"
+    assert SPANDATA.GEN_AI_TOOL_DEFINITIONS_HASH not in second
+    assert second[SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH] == "c8deddee8fe0b279"
+    assert SPANDATA.GEN_AI_INPUT_MESSAGES_HASH not in first
+    assert (
+        third[SPANDATA.GEN_AI_INPUT_MESSAGES_PREFIX_HASH]
+        == (second[SPANDATA.GEN_AI_INPUT_MESSAGES_HASH])
+    )
+    assert SPANDATA.GEN_AI_INPUT_MESSAGES_HASH not in fourth
+    assert SPANDATA.GEN_AI_INPUT_MESSAGES_PREFIX_HASH not in fourth
+    assert (
+        fifth[SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH]
+        != (sixth[SPANDATA.GEN_AI_SYSTEM_INSTRUCTIONS_HASH])
+    )
