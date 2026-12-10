@@ -23,11 +23,6 @@ if TYPE_CHECKING:
 ONE_PER_WINDOW_TARGET_PER_SECOND = 0.4
 
 
-def _water_fill(limit: int, seen: int, other_seen: int, with_sampled_span: bool) -> int:
-    half = (limit + 1) // 2 if with_sampled_span else limit // 2
-    return min(seen, max(half, limit - other_seen))
-
-
 class _ReservoirKey(NamedTuple):
     name: str
     with_sampled_span: bool
@@ -268,11 +263,12 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
         other = window.threads[threading.get_ident()].reservoirs.get(
             _ReservoirKey(name, not with_sampled_span)
         )
-        if len(reservoir.kept) < _water_fill(
-            limit,
+        if len(reservoir.kept) < min(
             reservoir.seen,
-            0 if other is None else other.seen,
-            with_sampled_span,
+            max(
+                (limit + 1) // 2 if with_sampled_span else limit // 2,
+                limit - (0 if other is None else other.seen),
+            ),
         ) and (
             not reservoir.kept
             or (
@@ -373,11 +369,15 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
             if limit is None:
                 continue
 
-            limit = _water_fill(
-                limit,
+            limit = min(
                 number_seen[key],
-                number_seen.get(_ReservoirKey(key.name, not key.with_sampled_span), 0),
-                key.with_sampled_span,
+                max(
+                    (limit + 1) // 2 if key.with_sampled_span else limit // 2,
+                    limit
+                    - number_seen.get(
+                        _ReservoirKey(key.name, not key.with_sampled_span), 0
+                    ),
+                ),
             )
 
             bounds = list(
