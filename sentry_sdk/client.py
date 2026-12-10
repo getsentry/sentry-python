@@ -143,15 +143,12 @@ def _get_options(*args: "Optional[str]", **kwargs: "Any") -> "Dict[str, Any]":
                 default_rate,
             )
             default_rate = None
-        else:
-            clamped = min(max(default_rate, 0.4), 1000)
-            if clamped != default_rate:
-                logger.warning(
-                    "[Metrics] metrics_default_target_per_second must be between 0.4 and 1000. Got %s, using %s.",
-                    default_rate,
-                    clamped,
-                )
-            default_rate = clamped
+        elif default_rate > 1000:
+            logger.warning(
+                "[Metrics] metrics_default_target_per_second must be at most 1000. Got %s, using 1000.",
+                default_rate,
+            )
+            default_rate = 1000
 
     window_sampling = rv["_experiments"].get("metrics_target_per_second")
     valid_rates: "Dict[str, float]" = {}
@@ -173,15 +170,14 @@ def _get_options(*args: "Optional[str]", **kwargs: "Any") -> "Dict[str, Any]":
                 )
                 continue
 
-            clamped = min(max(rate, 0.4), 1000)
-            if clamped != rate:
+            if rate > 1000:
                 logger.warning(
-                    "[Metrics] metrics_target_per_second for %s must be between 0.4 and 1000. Got %s, using %s.",
+                    "[Metrics] metrics_target_per_second for %s must be at most 1000. Got %s, using 1000.",
                     name,
                     rate,
-                    clamped,
                 )
-            valid_rates[name] = clamped
+                rate = 1000
+            valid_rates[name] = rate
     elif window_sampling is not None:
         logger.warning(
             "[Metrics] metrics_target_per_second must map metric names to metrics per second. Got %s, ignoring it.",
