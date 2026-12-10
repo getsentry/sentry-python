@@ -243,6 +243,9 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
         if window_rate < 1.0 and window.drop_metric.setdefault(
             name, random.random() >= window_rate
         ):
+            # Dropped metrics never reach add, so start the flusher here to
+            # ensure windows are rotated.
+            self._ensure_thread()
             return False
 
         if len(reservoir.kept) < limit and (
