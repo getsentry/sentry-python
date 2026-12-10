@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
     from sentry_sdk._types import Metric
 
-MIN_WINDOW_TARGET_PER_SECOND = 0.4
+ONE_PER_WINDOW_TARGET_PER_SECOND = 0.4
 
 
 class _Reservoir:
@@ -95,11 +95,13 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
         super().__init__(capture_func, record_lost_func)
 
         limits = {
-            name: int(max(rate, MIN_WINDOW_TARGET_PER_SECOND) * self.FLUSH_WAIT_TIME)
+            name: int(
+                max(rate, ONE_PER_WINDOW_TARGET_PER_SECOND) * self.FLUSH_WAIT_TIME
+            )
             for name, rate in rates.items()
         }
         self._window_rates = {
-            name: min(rate / MIN_WINDOW_TARGET_PER_SECOND, 1.0)
+            name: min(rate / ONE_PER_WINDOW_TARGET_PER_SECOND, 1.0)
             for name, rate in rates.items()
         }
         self._limits = {name: limit // 2 for name, limit in limits.items()}
@@ -112,10 +114,11 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
         self._default_window_rate = 1.0
         if default_rate is not None:
             default_limit = int(
-                max(default_rate, MIN_WINDOW_TARGET_PER_SECOND) * self.FLUSH_WAIT_TIME
+                max(default_rate, ONE_PER_WINDOW_TARGET_PER_SECOND)
+                * self.FLUSH_WAIT_TIME
             )
             self._default_window_rate = min(
-                default_rate / MIN_WINDOW_TARGET_PER_SECOND, 1.0
+                default_rate / ONE_PER_WINDOW_TARGET_PER_SECOND, 1.0
             )
             self._default_limit = default_limit // 2
             self._trace_connected_default_limit = (default_limit + 1) // 2
