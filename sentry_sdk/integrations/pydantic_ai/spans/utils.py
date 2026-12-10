@@ -5,7 +5,6 @@ from typing import TYPE_CHECKING
 from sentry_conventions.attributes import ATTRIBUTE
 
 from sentry_sdk._types import BLOB_DATA_SUBSTITUTE
-from sentry_sdk.ai.consts import DATA_URL_BASE64_REGEX
 from sentry_sdk.ai.utils import get_modality_from_mime_type
 
 if TYPE_CHECKING:
@@ -14,27 +13,6 @@ if TYPE_CHECKING:
     from pydantic_ai.usage import RequestUsage, RunUsage
 
     from sentry_sdk.traces import Span
-
-
-def _serialize_image_url_item(item: "Any") -> "Dict[str, Any]":
-    """Serialize an ImageUrl content item for span data.
-
-    For data URLs containing base64-encoded images, the content is redacted.
-    For regular HTTP URLs, the URL string is preserved.
-    """
-    url = str(item.url)
-    data_url_match = DATA_URL_BASE64_REGEX.match(url)
-
-    if data_url_match:
-        return {
-            "type": "image",
-            "content": BLOB_DATA_SUBSTITUTE,
-        }
-
-    return {
-        "type": "image",
-        "content": url,
-    }
 
 
 def _serialize_binary_content_item(item: "Any") -> "Dict[str, Any]":

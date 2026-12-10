@@ -173,6 +173,7 @@ async def test_agent_run_inputs(
         [
             "First part",
             "Second part",
+            ImageUrl(url="https://example.com/image.jpg"),
         ]
     )
 
@@ -194,6 +195,7 @@ async def test_agent_run_inputs(
     user_content = [
         {"type": "text", "text": "First part"},
         {"type": "text", "text": "Second part"},
+        {"type": "uri", "modality": "image", "uri": "https://example.com/image.jpg"},
     ]
 
     assert json.loads(
@@ -2751,176 +2753,6 @@ async def test_set_usage_data_with_cache_tokens(
     assert (
         spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS] == 20
     )
-
-
-@pytest.mark.parametrize(
-    "url,image_url_kwargs,expected_content",
-    [
-        pytest.param(
-            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs",
-            {},
-            BLOB_DATA_SUBSTITUTE,
-            id="base64_data_url",
-        ),
-        pytest.param(
-            "https://example.com/image.png",
-            {},
-            "https://example.com/image.png",
-            id="http_url_no_redaction",
-        ),
-        pytest.param(
-            "https://example.com/api?data=iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs",
-            {"media_type": "image/png"},
-            "https://example.com/api?data=iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs",
-            id="http_url_with_base64_query_param",
-        ),
-        pytest.param(
-            "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4=",
-            {},
-            BLOB_DATA_SUBSTITUTE,
-            id="complex_mime_type",
-        ),
-        pytest.param(
-            "data:image/png;name=file.png;base64,iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs",
-            {},
-            BLOB_DATA_SUBSTITUTE,
-            id="optional_parameters",
-        ),
-        pytest.param(
-            "data:text/plain;charset=utf-8;name=hello.txt;base64,SGVsbG8sIFdvcmxkIQ==",
-            {},
-            BLOB_DATA_SUBSTITUTE,
-            id="multiple_optional_parameters",
-        ),
-    ],
-)
-def test_image_url_base64_content_in_span(
-    sentry_init: "Callable[..., None]",
-    capture_items: "Callable[..., list[UnwrappedItem]]",
-    url: str,
-    image_url_kwargs: "dict[str, Any]",
-    expected_content: str,
-) -> None:
-    from sentry_sdk.integrations.pydantic_ai.spans.ai_client import ai_client_context
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": True,
-                "outputs": True,
-            }
-        },
-    )
-
-    found_image = False
-    items = capture_items("span")
-
-    image_url = ImageUrl(url=url, **image_url_kwargs)
-    user_part = UserPromptPart(content=["Look at this image:", image_url])
-    mock_msg = MagicMock()
-    mock_msg.parts = [user_part]
-    mock_msg.instructions = None
-
-    span = ai_client_context([mock_msg], None, None, None).span  # type: ignore[arg-type]
-    span.end()
-
-    sentry_sdk.flush()
-    spans = [item.payload for item in items]
-    chat_spans = [
-        s
-        for s in spans
-        if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.chat"
-    ]
-    assert len(chat_spans) == 1
-    messages_data = _get_messages_from_span(chat_spans[0]["attributes"])
-
-    for msg in messages_data:
-        if "content" not in msg:
-            continue
-        for content_item in msg["content"]:
-            if content_item.get("type") == "image":
-                found_image = True
-                assert content_item["content"] == expected_content
-
-    assert found_image, "Image content item should be found in messages data"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "url, image_url_kwargs, expected_content",
-    [
-        pytest.param(
-            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs",
-            {},
-            BLOB_DATA_SUBSTITUTE,
-            id="base64_data_url_redacted",
-        ),
-        pytest.param(
-            "https://example.com/image.png",
-            {},
-            "https://example.com/image.png",
-            id="http_url_no_redaction",
-        ),
-        pytest.param(
-            "https://example.com/api?data=iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs",
-            {},
-            "https://example.com/api?data=iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs",
-            id="http_url_with_base64_query_param",
-        ),
-        pytest.param(
-            "https://example.com/api?data=iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs",
-            {"media_type": "image/png"},
-            "https://example.com/api?data=iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs",
-            id="http_url_with_base64_query_param_and_media_type",
-        ),
-    ],
-)
-async def test_invoke_agent_image_url(
-    sentry_init: "Callable[..., None]",
-    capture_items: "Callable[..., list[UnwrappedItem]]",
-    url: str,
-    image_url_kwargs: "dict[str, Any]",
-    expected_content: str,
-) -> None:
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": True,
-                "outputs": True,
-            }
-        },
-    )
-
-    agent = Agent("test", name="test_image_url_agent")
-
-    image_url = ImageUrl(url=url, **image_url_kwargs)
-    items = capture_items("span")
-
-    await agent.run([image_url, "Describe this image"])
-
-    found_image = False
-
-    sentry_sdk.flush()
-    spans = [item.payload for item in items]
-    chat_spans = [
-        s
-        for s in spans
-        if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.chat"
-    ]
-    messages_data = _get_messages_from_span(chat_spans[0]["attributes"])
-    for msg in messages_data:
-        if "content" not in msg:
-            continue
-        for content_item in msg["content"]:
-            if content_item.get("type") == "image":
-                assert content_item["content"] == expected_content
-                found_image = True
-
-    assert found_image, "Image content item should be found in messages data"
 
 
 @pytest.mark.asyncio

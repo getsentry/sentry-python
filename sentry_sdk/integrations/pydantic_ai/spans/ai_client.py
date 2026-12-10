@@ -20,7 +20,6 @@ from ..utils import (
 )
 from .utils import (
     _serialize_binary_content_item,
-    _serialize_image_url_item,
     _set_usage_data,
 )
 
@@ -178,7 +177,13 @@ def _set_input_messages(span: "Span", messages: "list[ModelMessage]") -> None:
                                 elif ImageUrl is not None and isinstance(
                                     item, ImageUrl
                                 ):
-                                    content.append(_serialize_image_url_item(item))
+                                    content.append(
+                                        {
+                                            "type": "uri",
+                                            "modality": "image",
+                                            "uri": item.url,
+                                        }
+                                    )
                                 elif BinaryContent is not None and isinstance(
                                     item, BinaryContent
                                 ):
