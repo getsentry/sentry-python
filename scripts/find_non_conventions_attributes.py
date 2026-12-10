@@ -1,6 +1,7 @@
 import ast
 import pathlib
 import re
+from collections.abc import Iterator
 
 from sentry_conventions.attributes import ATTRIBUTE_METADATA
 
@@ -23,26 +24,29 @@ ATTRIBUTES_DICT_NAME = re.compile(r"(attributes|attrs)\W*$")
 
 
 class AttributeKeyVisitor(ast.NodeVisitor):
-    unknown_keys = {}  # (filename, line, column) -> the key as written
+    # (filename, line, column) -> the key as written
+    unknown_keys: dict[tuple[str, int, int], str] = {}
 
-    def __init__(self, filename):
+    def __init__(self, filename: pathlib.Path) -> None:
         self.filename = filename
-        self.conventions_names = set()
+        self.conventions_names: set[str] = set()
 
-    def visit_ImportFrom(self, node: ast.ImportFrom):
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         # from sentry_conventions.attributes import ATTRIBUTE
         if node.module and node.module.startswith("sentry_conventions"):
             self.conventions_names.update(
                 alias.asname or alias.name for alias in node.names
             )
 
-    def check_key(self, node):
+    def check_key(self, node: ast.expr) -> None:
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             key = node.value
         elif isinstance(node, ast.JoinedStr):
             # f"http.request.header.{name}" is the key "http.request.header.<key>"
             key = "".join(
-                part.value if isinstance(part, ast.Constant) else "<key>"
+                part.value
+                if isinstance(part, ast.Constant) and isinstance(part.value, str)
+                else "<key>"
                 for part in node.values
             )
         elif isinstance(node, ast.Attribute):
@@ -60,7 +64,7 @@ class AttributeKeyVisitor(ast.NodeVisitor):
             location = (str(self.filename), node.lineno, node.col_offset)
             AttributeKeyVisitor.unknown_keys[location] = key
 
-    def check_dict_keys(self, node):
+    def check_dict_keys(self, node: ast.expr | None) -> None:
         if isinstance(node, ast.Dict):
             for key in node.keys:
                 if key is not None:  # None stands for **other
@@ -70,7 +74,7 @@ class AttributeKeyVisitor(ast.NodeVisitor):
             self.check_dict_keys(node.left)
             self.check_dict_keys(node.right)
 
-    def check_assignment(self, target, value):
+    def check_assignment(self, target: ast.expr, value: ast.expr | None) -> None:
         # attributes = {key: ...}
         if isinstance(target, ast.Name) and ATTRIBUTES_DICT_NAME.search(target.id):
             self.check_dict_keys(value)
@@ -80,8 +84,8 @@ class AttributeKeyVisitor(ast.NodeVisitor):
         ):
             self.check_key(target.slice)
 
-    def visit_Call(self, node: ast.Call):
-        name = getattr(node.func, "attr", getattr(node.func, "id", None))
+    def visit_Call(self, node: ast.Call) -> None:
+        name = getattr(node.func, "attr", getattr(node.func, "id", ""))
 
         # span.set_attribute(key, ...) and set_data_normalized(span, key, ...)
         position = KEY_ARGUMENT_POSITIONS.get(name)
@@ -105,37 +109,37 @@ class AttributeKeyVisitor(ast.NodeVisitor):
                 self.check_dict_keys(keyword.value)
         self.generic_visit(node)
 
-    def visit_Assign(self, node: ast.Assign):
+    def visit_Assign(self, node: ast.Assign) -> None:
         for target in node.targets:
             self.check_assignment(target, node.value)
         self.generic_visit(node)
 
-    def visit_AnnAssign(self, node: ast.AnnAssign):
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         self.check_assignment(node.target, node.value)
         self.generic_visit(node)
 
 
-def scan_file(module_path: pathlib.Path):
+def scan_file(module_path: pathlib.Path) -> None:
     source = module_path.read_text(encoding="utf-8")
     tree = ast.parse(source, filename=module_path)
 
     AttributeKeyVisitor(module_path).visit(tree)
 
 
-def walk_package_modules():
+def walk_package_modules() -> Iterator[pathlib.Path]:
     for p in pathlib.Path("sentry_sdk").rglob("*.py"):
         if p.as_posix() not in IGNORED_MODULES:
             yield p
 
 
-def format_unknown_keys(unknown_keys) -> str:
+def format_unknown_keys(unknown_keys: dict[tuple[str, int, int], str]) -> str:
     return "\n".join(
         f"{filename}:{line}: {key}"
         for (filename, line, _), key in sorted(unknown_keys.items())
     )
 
 
-def main():
+def main() -> None:
     for module_path in walk_package_modules():
         scan_file(module_path)
 
