@@ -55,7 +55,7 @@ class _Window:
         "threads",
         "retire_claims",
         "number_kept",
-        "sampled",
+        "drop_metric",
     )
 
     def __init__(
@@ -67,7 +67,7 @@ class _Window:
         self.threads: "defaultdict[int, _ThreadState]" = defaultdict(_ThreadState)
         self.retire_claims: "list[object]" = []
         self.number_kept = 0
-        self.sampled: "dict[str, bool]" = {}
+        self.drop_metric: "dict[str, bool]" = {}
 
 
 class _Admitted(threading.local):
@@ -237,8 +237,8 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
 
         window_rate = self._window_rates.get(name, self._default_window_rate)
         # dict.setdefault is atomic, so all threads agree on the decision.
-        if window_rate < 1.0 and not window.sampled.setdefault(
-            name, random.random() < window_rate
+        if window_rate < 1.0 and window.drop_metric.setdefault(
+            name, random.random() >= window_rate
         ):
             return False
 

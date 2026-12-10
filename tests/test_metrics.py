@@ -696,6 +696,22 @@ def test_metrics_window_sampling_new_window(
         items.clear()
 
 
+def test_metrics_window_sampling_below_min_rate(
+    sentry_init, capture_items, capture_record_lost_event_calls
+):
+    sentry_init(_experiments={"metrics_target_per_second": {"test.counter": 0}})
+    items = capture_items("trace_metric")
+    record_lost_event_calls = capture_record_lost_event_calls()
+
+    sentry_sdk.metrics.count("test.counter", 1)
+    get_client().flush()
+
+    assert items == []
+    assert [call for call in record_lost_event_calls if call[1] == "trace_metric"] == [
+        ("sample_rate", "trace_metric", None, 1),
+    ]
+
+
 @pytest.mark.parametrize("traces_sample_rate", [0.0, 1.0])
 def test_metrics_window_sampling_drops_after_max_reached(
     sentry_init,
