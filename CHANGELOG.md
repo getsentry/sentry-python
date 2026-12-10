@@ -4,7 +4,22 @@
 
 ### New Features ✨
 
-- (apscheduler) Add cron monitoring for scheduled jobs by @sentrivana with @sentry-junior in [#8451](https://github.com/getsentry/sentry-python/pull/8451)
+- **New integration:** APScheduler cron monitoring by @sentrivana with @sentry-junior in [#8451](https://github.com/getsentry/sentry-python/pull/8451)
+
+  Add the APScheduler integration to your `sentry_sdk.init` call to monitor your scheduled jobs:
+
+```python
+import sentry_sdk
+from sentry_sdk.integrations.apscheduler import APSchedulerIntegration
+
+sentry_sdk.init(
+    dsn="...",
+    integrations=[
+        APSchedulerIntegration(),
+    ],
+)
+```
+
 - (cohere) Set `gen_ai.operation.name` attribute by @faizansaiyed123 in [#8355](https://github.com/getsentry/sentry-python/pull/8355)
 - (django) Filter `sensitive_post_parameters` from request data by @brianhelba in [#8238](https://github.com/getsentry/sentry-python/pull/8238)
 - (integrations) Set request attributes at span start in HTTP servers by @sentrivana in [#8471](https://github.com/getsentry/sentry-python/pull/8471)
