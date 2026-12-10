@@ -20,6 +20,8 @@ if TYPE_CHECKING:
 
     from sentry_sdk._types import Metric
 
+MIN_WINDOW_TARGET_PER_SECOND = 0.4
+
 
 class _Reservoir:
     __slots__ = ("kept", "seen", "index")
@@ -53,6 +55,7 @@ class _Window:
         "threads",
         "retire_claims",
         "number_kept",
+        "sampled",
     )
 
     def __init__(
@@ -64,6 +67,7 @@ class _Window:
         self.threads: "defaultdict[int, _ThreadState]" = defaultdict(_ThreadState)
         self.retire_claims: "list[object]" = []
         self.number_kept = 0
+        self.sampled: "dict[str, bool]" = {}
 
 
 class _Admitted(threading.local):
@@ -91,7 +95,12 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
         super().__init__(capture_func, record_lost_func)
 
         limits = {
-            name: int(rate * self.FLUSH_WAIT_TIME) for name, rate in rates.items()
+            name: int(max(rate, MIN_WINDOW_TARGET_PER_SECOND) * self.FLUSH_WAIT_TIME)
+            for name, rate in rates.items()
+        }
+        self._window_rates = {
+            name: min(rate / MIN_WINDOW_TARGET_PER_SECOND, 1.0)
+            for name, rate in rates.items()
         }
         self._limits = {name: limit // 2 for name, limit in limits.items()}
         self._trace_connected_limits = {
@@ -100,8 +109,14 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
 
         self._default_limit: "Optional[int]" = None
         self._trace_connected_default_limit: "Optional[int]" = None
+        self._default_window_rate = 1.0
         if default_rate is not None:
-            default_limit = int(default_rate * self.FLUSH_WAIT_TIME)
+            default_limit = int(
+                max(default_rate, MIN_WINDOW_TARGET_PER_SECOND) * self.FLUSH_WAIT_TIME
+            )
+            self._default_window_rate = min(
+                default_rate / MIN_WINDOW_TARGET_PER_SECOND, 1.0
+            )
             self._default_limit = default_limit // 2
             self._trace_connected_default_limit = (default_limit + 1) // 2
 
@@ -219,6 +234,14 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
         self._admitted.with_sampled_span = with_sampled_span
         reservoir = window.threads[threading.get_ident()].reservoirs[name]
         reservoir.seen += 1
+
+        window_rate = self._window_rates.get(name, self._default_window_rate)
+        # dict.setdefault is atomic, so all threads agree on the decision.
+        if window_rate < 1.0 and not window.sampled.setdefault(
+            name, random.random() < window_rate
+        ):
+            return False
+
         if len(reservoir.kept) < limit and (
             not reservoir.kept or window.number_kept < self.MAX_KEPT_PER_WINDOW
         ):
@@ -334,7 +357,11 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
                 continue
 
             items.extend(kept)
-            rate = len(kept) / bounds[-1]
+            rate = (
+                len(kept)
+                / bounds[-1]
+                * self._window_rates.get(name, self._default_window_rate)
+            )
             for item in kept:
                 user_rate = item["attributes"].get("sentry.client_sample_rate")
                 if isinstance(user_rate, (int, float)) and not isinstance(
