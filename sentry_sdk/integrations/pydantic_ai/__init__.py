@@ -1,8 +1,10 @@
 import functools
 import sys
+from contextlib import asynccontextmanager
 
 import sentry_sdk
 from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
+from sentry_sdk.tracing_utils import gen_ai_agent_run_source
 from sentry_sdk.utils import capture_internal_exceptions, parse_version, reraise
 
 from .spans import execute_tool_span, update_execute_tool_span
@@ -23,7 +25,7 @@ from .spans.ai_client import ai_client_context, update_ai_client_span
 from .spans.invoke_agent import invoke_agent_span, update_invoke_agent_span
 
 if TYPE_CHECKING:
-    from typing import Any
+    from typing import Any, AsyncIterator
 
     from pydantic import ValidationError
     from pydantic_ai import (
@@ -33,7 +35,7 @@ if TYPE_CHECKING:
         ToolCallPart,
         ToolDefinition,
     )
-    from pydantic_ai.agent import AgentRunResult
+    from pydantic_ai.agent import AgentRun, AgentRunResult
     from pydantic_ai.capabilities import (
         Hooks,
         RawToolArgs,
@@ -150,6 +152,22 @@ def register_hooks(hooks: "Hooks") -> None:
         return original_init(self, *args, **kwargs)
 
     Agent.__init__ = patched_init  # type: ignore[method-assign]
+
+    # The run and its model requests execute in tasks that Pydantic AI spawns,
+    # so record the call site while the user's code is still on the stack.
+    # Every way to run an agent goes through `Agent.iter()`.
+    original_iter = Agent.iter
+
+    @functools.wraps(original_iter)
+    @asynccontextmanager
+    async def patched_iter(
+        self: "Agent[Any, Any]", *args: "Any", **kwargs: "Any"
+    ) -> "AsyncIterator[AgentRun[Any, Any]]":
+        with gen_ai_agent_run_source():
+            async with original_iter(self, *args, **kwargs) as agent_run:
+                yield agent_run
+
+    Agent.iter = patched_iter  # type: ignore[method-assign]
 
 
 class PydanticAIIntegration(Integration):

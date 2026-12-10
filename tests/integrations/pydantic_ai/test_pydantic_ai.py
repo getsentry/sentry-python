@@ -1,5 +1,6 @@
 import asyncio
 import json
+import sys
 from typing import Annotated
 from unittest.mock import MagicMock
 
@@ -142,6 +143,51 @@ async def test_agent_run_async(
     ]
     assert "gen_ai.usage.input_tokens" in chat_span["attributes"]
     assert "gen_ai.usage.output_tokens" in chat_span["attributes"]
+
+
+@pytest.mark.asyncio
+async def test_call_site(sentry_init, capture_items, get_test_agent):
+    sentry_init(
+        integrations=[PydanticAIIntegration()],
+        traces_sample_rate=1.0,
+    )
+
+    test_agent = get_test_agent()
+    items = capture_items("span")
+
+    # The run and its model requests execute in tasks that Pydantic AI spawns,
+    # so the call site is where the user started the run.
+    run_line = sys._getframe().f_lineno + 1
+    await test_agent.run("Test input")
+    stream_line = sys._getframe().f_lineno + 1
+    async with test_agent.run_stream("Test input") as result:
+        await result.get_output()
+
+    sentry_sdk.flush()
+    spans = [
+        item.payload
+        for item in items
+        if item.payload["attributes"]["sentry.op"]
+        in ("gen_ai.invoke_agent", "gen_ai.chat")
+    ]
+
+    assert sorted(
+        (span["attributes"]["sentry.op"], span["attributes"][SPANDATA.CODE_LINE_NUMBER])
+        for span in spans
+    ) == sorted(
+        [
+            ("gen_ai.chat", run_line),
+            ("gen_ai.chat", stream_line),
+            ("gen_ai.invoke_agent", run_line),
+            ("gen_ai.invoke_agent", stream_line),
+        ]
+    )
+    for span in spans:
+        assert span["attributes"][SPANDATA.CODE_FUNCTION] == "test_call_site"
+        assert (
+            span["attributes"][SPANDATA.CODE_FILE_PATH]
+            == "tests/integrations/pydantic_ai/test_pydantic_ai.py"
+        )
 
 
 @pytest.mark.asyncio

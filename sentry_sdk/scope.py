@@ -32,6 +32,7 @@ from sentry_sdk.tracing_utils import (
     Baggage,
     PropagationContext,
     _make_sampling_decision,
+    add_gen_ai_source,
     has_tracing_enabled,
     is_ignored_span,
 )
@@ -1039,7 +1040,7 @@ class Scope:
                     sample_rate=sample_rate,
                 )
 
-            return Span(
+            span = Span(
                 name=name,
                 attributes=attributes,
                 active=active,
@@ -1054,6 +1055,9 @@ class Scope:
                 sample_rate=sample_rate,
                 links=links,
             )
+            with capture_internal_exceptions():
+                add_gen_ai_source(span, attributes)
+            return span
 
         # This is a child span; take propagation context from the parent span
         with new_scope():
@@ -1079,7 +1083,7 @@ class Scope:
                     unsampled_reason=parent_span._unsampled_reason,
                 )
 
-            return Span(
+            span = Span(
                 name=name,
                 attributes=attributes,
                 active=active,
@@ -1091,6 +1095,9 @@ class Scope:
                 parent_sampled=parent_span.sampled,
                 links=links,
             )
+            with capture_internal_exceptions():
+                add_gen_ai_source(span, attributes)
+            return span
 
     def _update_sample_rate(self, sample_rate: float) -> None:
         # If we had to adjust the sample rate when setting the sampling decision
