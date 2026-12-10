@@ -207,20 +207,9 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
             reservoir = window.threads[threading.get_ident()].reservoirs[
                 _ReservoirKey(item["name"], self._admitted.with_sampled_span)
             ]
-            if reservoir.index is not None and reservoir.index < len(reservoir.kept):
+            if reservoir.index is not None:
                 reservoir.kept[reservoir.index] = item
             else:
-                # Make room by evicting from the other side, which admit only
-                # lets us do while that side keeps more than its share.
-                other = window.threads[threading.get_ident()].reservoirs.get(
-                    _ReservoirKey(item["name"], not self._admitted.with_sampled_span)
-                )
-                if (
-                    other is not None
-                    and other.kept
-                    and len(reservoir.kept) + len(other.kept) >= limit
-                ):
-                    other.kept.pop(random.randrange(len(other.kept)))
                 if self._admitted.with_sampled_span:
                     window.trace_connected_number_kept += 1
                 else:
@@ -260,16 +249,7 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
             self._ensure_thread()
             return False
 
-        other = window.threads[threading.get_ident()].reservoirs.get(
-            _ReservoirKey(name, not with_sampled_span)
-        )
-        if len(reservoir.kept) < min(
-            reservoir.seen,
-            max(
-                (limit + 1) // 2 if with_sampled_span else limit // 2,
-                limit - (0 if other is None else other.seen),
-            ),
-        ) and (
+        if len(reservoir.kept) < limit and (
             not reservoir.kept
             or (
                 window.trace_connected_number_kept
