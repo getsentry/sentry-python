@@ -97,30 +97,6 @@ sentry_sdk.init(
 - Add `litellm` to uv typing group by @alexander-alderman-webb in [#8444](https://github.com/getsentry/sentry-python/pull/8444)
 - Update contributing guidelines by @sentrivana in [#8424](https://github.com/getsentry/sentry-python/pull/8424)
 
-## 3.1.0b3
-
-### New Features ✨
-
-- Add `metrics_default_target_per_second` for window sampling by @alexander-alderman-webb in [#8442](https://github.com/getsentry/sentry-python/pull/8442)
-
-## 3.1.0b2
-
-### New Features ✨
-
-- Window sample all metrics with `metrics_target_per_second=True` by @alexander-alderman-webb in [#8428](https://github.com/getsentry/sentry-python/pull/8428)
-- Dual window for metrics with sampled spans by @alexander-alderman-webb in [#8427](https://github.com/getsentry/sentry-python/pull/8427)
-
-### Internal Changes 🔧
-
-- (metrics) Drop negatively sampled metrics immediately by @alexander-alderman-webb with @sentry-release-bot in [#8425](https://github.com/getsentry/sentry-python/pull/8425)
-
-## 3.1.0b1
-
-### New Features ✨
-
-- Add per-metric windows to lock free metrics batcher by @alexander-alderman-webb with @sentry-release-bot in [#8327](https://github.com/getsentry/sentry-python/pull/8327)
-- Add basic lock-free metrics batcher by @alexander-alderman-webb and @claude in [#8326](https://github.com/getsentry/sentry-python/pull/8326)
-
 ### Internal Changes 🔧
 
 - (deps) Lock file maintenance by @renovate in [#8421](https://github.com/getsentry/sentry-python/pull/8421)
