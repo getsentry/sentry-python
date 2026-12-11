@@ -13,6 +13,8 @@ dev = [
     "prek>=0.5.10",
     "ruff",
     "typos",
+    # TODO: remove redundant sentry-conventions after proper migration from setup.py
+    "sentry-conventions>=0.38.0",
 ]
 
 toxgen = [
@@ -157,6 +159,7 @@ nobeep = true
 files = [
     "sentry_sdk",
     "tests",
+    "scripts/find_non_conventions_attributes.py",
     "scripts/find_raise_from_none.py",
     "scripts/init_serverless_sdk.py",
     "scripts/populate_tox/populate_tox.py",
