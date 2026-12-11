@@ -4,8 +4,10 @@ import sys
 import threading
 import weakref
 
+from sentry_conventions.attributes import ATTRIBUTE
+
 import sentry_sdk
-from sentry_sdk.consts import OP, SPANDATA, SPANNAME
+from sentry_sdk.consts import OP, SPANNAME
 from sentry_sdk.integrations import (
     _DEFAULT_FAILED_REQUEST_STATUS_CODES,
     DidNotEnable,
@@ -341,8 +343,8 @@ def _patch_drf() -> None:
                     with sentry_sdk.start_span(
                         name="authenticate",
                         attributes={
-                            "sentry.op": OP.VIEW,
-                            "sentry.origin": DjangoIntegration.origin,
+                            ATTRIBUTE.SENTRY_OP: OP.VIEW,
+                            ATTRIBUTE.SENTRY_ORIGIN: DjangoIntegration.origin,
                         },
                     ):
                         return old_drf_authenticate(self)
@@ -396,7 +398,7 @@ def _set_transaction_name_and_source(
         if route_path is not None:
             server_span = scope._server_segment_span
             if server_span is not None:
-                server_span.set_attribute(SPANDATA.HTTP_ROUTE, route_path)
+                server_span.set_attribute(ATTRIBUTE.HTTP_ROUTE, route_path)
     except Exception:
         pass
 
@@ -426,7 +428,7 @@ def _before_get_response(request: "WSGIRequest") -> None:
 
     server_span = sentry_sdk.get_current_scope()._server_segment_span
     if server_span is not None and route_path is not None:
-        server_span.set_attribute(SPANDATA.HTTP_ROUTE, route_path)
+        server_span.set_attribute(ATTRIBUTE.HTTP_ROUTE, route_path)
 
     # Rely on WSGI middleware to start a trace
     _set_transaction_name_and_source(scope, request, route_path=route_path)
@@ -464,7 +466,7 @@ def _attempt_resolve_again(
 
     server_span = sentry_sdk.get_current_scope()._server_segment_span
     if server_span is not None and route_path is not None:
-        server_span.set_attribute(SPANDATA.HTTP_ROUTE, route_path)
+        server_span.set_attribute(ATTRIBUTE.HTTP_ROUTE, route_path)
 
     _set_transaction_name_and_source(scope, request, route_path=route_path)
 
@@ -697,9 +699,29 @@ class DjangoRequestExtractor(RequestExtractor):
 
     def parsed_body(self) -> "Optional[Dict[str, Any]]":
         try:
-            return self.request.data
+            data = self.request.data
         except Exception:
-            return RequestExtractor.parsed_body(self)
+            data = RequestExtractor.parsed_body(self)
+
+        # Set by Django's `sensitive_post_parameters` decorator
+        sensitive_post_parameters = getattr(
+            self.request, "sensitive_post_parameters", None
+        )
+        if sensitive_post_parameters and isinstance(data, dict):
+            filtered_data: "Optional[Dict[str, Any]]" = None
+            with capture_internal_exceptions():
+                if sensitive_post_parameters == "__ALL__":
+                    sensitive_post_parameters = data.keys()
+                filtered_data = {
+                    k: SENSITIVE_DATA_SUBSTITUTE
+                    if k in sensitive_post_parameters
+                    else v
+                    for k, v in data.items()
+                }
+            # If filtering failed, omit the data instead of sending it unfiltered
+            data = filtered_data
+
+        return data
 
 
 def _set_user_info(request: "WSGIRequest", event: "Event") -> None:
@@ -788,8 +810,8 @@ def install_sql_hook() -> None:
         with sentry_sdk.start_span(
             name="connect",
             attributes={
-                "sentry.op": OP.DB,
-                "sentry.origin": DjangoIntegration.origin_db,
+                ATTRIBUTE.SENTRY_OP: OP.DB,
+                ATTRIBUTE.SENTRY_ORIGIN: DjangoIntegration.origin_db,
             },
         ) as span:
             _set_db_data(span, self)
@@ -807,8 +829,8 @@ def install_sql_hook() -> None:
         with sentry_sdk.start_span(
             name=SPANNAME.DB_COMMIT,
             attributes={
-                "sentry.op": OP.DB,
-                "sentry.origin": DjangoIntegration.origin_db,
+                ATTRIBUTE.SENTRY_OP: OP.DB,
+                ATTRIBUTE.SENTRY_ORIGIN: DjangoIntegration.origin_db,
             },
         ) as span:
             _set_db_data(span, self, SPANNAME.DB_COMMIT)
@@ -826,8 +848,8 @@ def install_sql_hook() -> None:
         with sentry_sdk.start_span(
             name=SPANNAME.DB_ROLLBACK,
             attributes={
-                "sentry.op": OP.DB,
-                "sentry.origin": DjangoIntegration.origin_db,
+                ATTRIBUTE.SENTRY_OP: OP.DB,
+                ATTRIBUTE.SENTRY_ORIGIN: DjangoIntegration.origin_db,
             },
         ) as span:
             _set_db_data(span, self, SPANNAME.DB_ROLLBACK)
@@ -848,10 +870,10 @@ def _set_db_data(
 ) -> None:
     db = cursor_or_db.db if hasattr(cursor_or_db, "db") else cursor_or_db
     vendor = db.vendor
-    span.set_attribute(SPANDATA.DB_SYSTEM_NAME, vendor)
+    span.set_attribute(ATTRIBUTE.DB_SYSTEM_NAME, vendor)
 
     if db_operation is not None:
-        span.set_attribute(SPANDATA.DB_OPERATION_NAME, db_operation)
+        span.set_attribute(ATTRIBUTE.DB_OPERATION_NAME, db_operation)
 
     # Some custom backends override `__getattr__`, making it look like `cursor_or_db`
     # actually has a `connection` and the `connection` has a `get_dsn_parameters`
@@ -885,19 +907,19 @@ def _set_db_data(
     db_name = connection_params.get("dbname") or connection_params.get("database")
 
     if db_name is not None:
-        span.set_attribute(SPANDATA.DB_NAMESPACE, db_name)
+        span.set_attribute(ATTRIBUTE.DB_NAMESPACE, db_name)
 
     server_address = connection_params.get("host")
     if server_address is not None:
-        span.set_attribute(SPANDATA.SERVER_ADDRESS, server_address)
+        span.set_attribute(ATTRIBUTE.SERVER_ADDRESS, server_address)
 
     server_port = connection_params.get("port")
     if server_port is not None:
-        span.set_attribute(SPANDATA.SERVER_PORT, str(server_port))
+        span.set_attribute(ATTRIBUTE.SERVER_PORT, str(server_port))
 
     server_socket_address = connection_params.get("unix_socket")
     if server_socket_address is not None:
-        span.set_attribute(SPANDATA.SERVER_SOCKET_ADDRESS, server_socket_address)
+        span.set_attribute(ATTRIBUTE.SERVER_SOCKET_ADDRESS, server_socket_address)
 
 
 def add_template_context_repr_sequence() -> None:
