@@ -286,6 +286,21 @@ def datetime_from_isoformat(value: str) -> "datetime":
     return result.astimezone(timezone.utc)
 
 
+def timestamp_to_datetime(
+    timestamp: "Union[float, int, datetime]",
+) -> "Optional[datetime]":
+    if isinstance(timestamp, datetime):
+        return timestamp
+
+    if isinstance(timestamp, (float, int)):
+        try:
+            return datetime.fromtimestamp(timestamp, timezone.utc)
+        except Exception:
+            return None
+
+    return None
+
+
 def event_hint_with_exc_info(
     exc_info: "Optional[ExcInfo]" = None,
 ) -> "Dict[str, Optional[ExcInfo]]":
@@ -1560,7 +1575,7 @@ def match_regex_list(
         return False
 
     for item_matcher in regex_list:
-        if not substring_matching and item_matcher[-1] != "$":
+        if not substring_matching and (not item_matcher or item_matcher[-1] != "$"):
             item_matcher += "$"
 
         matched = re.search(item_matcher, item)
@@ -1572,14 +1587,31 @@ def match_regex_list(
 
 def is_sentry_url(client: "sentry_sdk.client.BaseClient", url: str) -> bool:
     """
-    Determines whether the given URL matches the Sentry DSN.
+    Determines whether the given URL's hostname matches the Sentry DSN.
+
+    ``url`` may be an absolute URL or a raw host with an optional port.
     """
-    return (
-        client is not None
-        and client.transport is not None
-        and client.transport.parsed_dsn is not None
-        and client.transport.parsed_dsn.netloc in url
-    )
+    if (
+        client is None
+        or client.transport is None
+        or client.transport.parsed_dsn is None
+    ):
+        return False
+
+    dsn_host = client.transport.parsed_dsn.host
+
+    # ``HTTPConnection.host`` is a raw hostname without brackets for IPv6.
+    if url.lower() == dsn_host.lower():
+        return True
+
+    candidate = url if "://" in url or url.startswith("//") else "//" + url
+
+    try:
+        hostname = urlsplit(candidate).hostname
+    except ValueError:
+        return False
+
+    return hostname is not None and hostname.lower() == dsn_host.lower()
 
 
 def _generate_installed_modules() -> "Iterator[Tuple[str, str]]":

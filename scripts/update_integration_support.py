@@ -14,7 +14,7 @@ sys.path.append(populate_tox_dir)
 from populate_tox import main
 
 
-def update():
+def update() -> None:
     print("Running populate_tox.py...")
     packages = main()
 
