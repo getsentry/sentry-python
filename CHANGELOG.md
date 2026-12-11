@@ -1,5 +1,84 @@
 # Changelog
 
+## 3.1.0
+
+### New Features ✨
+
+- **New integration:** APScheduler cron monitoring by @sentrivana with @sentry-junior in [#8451](https://github.com/getsentry/sentry-python/pull/8451)
+
+  Add the APScheduler integration to your `sentry_sdk.init` call to monitor your scheduled jobs:
+
+```python
+import sentry_sdk
+from sentry_sdk.integrations.apscheduler import APSchedulerIntegration
+
+sentry_sdk.init(
+    dsn="...",
+    integrations=[
+        APSchedulerIntegration(),
+    ],
+)
+```
+
+- (cohere) Set `gen_ai.operation.name` attribute by @faizansaiyed123 in [#8355](https://github.com/getsentry/sentry-python/pull/8355)
+- (django) Filter `sensitive_post_parameters` from request data by @brianhelba in [#8238](https://github.com/getsentry/sentry-python/pull/8238)
+- (integrations) Set request attributes at span start in HTTP servers by @sentrivana in [#8471](https://github.com/getsentry/sentry-python/pull/8471)
+- (tracing) Support custom `start_timestamp` in `start_span` by @sentrivana in [#8467](https://github.com/getsentry/sentry-python/pull/8467)
+- The setup hint for coding agents now also prints when no DSN is set. It starts by saying that no DSN is set and that the run sends nothing to Sentry. by @wedamija in [#8432](https://github.com/getsentry/sentry-python/pull/8432)
+
+### Bug Fixes 🐛
+
+- (logs) Use deque to avoid deadlocks by @alexander-alderman-webb in [#8479](https://github.com/getsentry/sentry-python/pull/8479)
+- (test) Fix failing rq tests by @srothh in [#8439](https://github.com/getsentry/sentry-python/pull/8439)
+- (tracing) Find query source across the greenlet that async SQLAlchemy runs the driver in by @ryanhiizy in [#8237](https://github.com/getsentry/sentry-python/pull/8237)
+- (transport) Always keep last rate limit to expire by @alexander-alderman-webb in [#8473](https://github.com/getsentry/sentry-python/pull/8473)
+- Match Sentry URLs by parsed hostname by @YusefSyed and @sentrivana in [#7397](https://github.com/getsentry/sentry-python/pull/7397)
+- Avoid `IndexError` in `match_regex_list()` by @alexander-alderman-webb in [#6896](https://github.com/getsentry/sentry-python/pull/6896)
+
+### Documentation 📚
+
+- (litellm) Fix stale docstring referencing removed `include_prompts` by @sentry-junior in [#8443](https://github.com/getsentry/sentry-python/pull/8443)
+- (pydantic-ai) Remove stale docstring about removed hooks and wrappers by @sentry-junior in [#8483](https://github.com/getsentry/sentry-python/pull/8483)
+
+### Internal Changes 🔧
+
+#### Deps
+
+- Update getsentry/action-enforce-license-compliance digest to 67612a1 by @renovate in [#8455](https://github.com/getsentry/sentry-python/pull/8455)
+- Lock file maintenance by @renovate in [#8458](https://github.com/getsentry/sentry-python/pull/8458)
+- Update dependency astral-sh/setup-uv to v10.4.2 by @renovate in [#8450](https://github.com/getsentry/sentry-python/pull/8450)
+- Update github workflows by @renovate in [#8431](https://github.com/getsentry/sentry-python/pull/8431)
+- Lock file maintenance by @renovate in [#8421](https://github.com/getsentry/sentry-python/pull/8421)
+
+#### Httpx
+
+- Only test versions <0.29 by @alexander-alderman-webb in [#8453](https://github.com/getsentry/sentry-python/pull/8453)
+- Add unconditional `pytest-httpx` dependency by @alexander-alderman-webb in [#8437](https://github.com/getsentry/sentry-python/pull/8437)
+
+#### Litellm
+
+- Remove upper bound on version by @alexander-alderman-webb in [#8449](https://github.com/getsentry/sentry-python/pull/8449)
+- Use prefixed model names by @alexander-alderman-webb in [#8446](https://github.com/getsentry/sentry-python/pull/8446)
+- Remove dead exception capture by @alexander-alderman-webb in [#8445](https://github.com/getsentry/sentry-python/pull/8445)
+
+#### Other
+
+- (mcp) Remove unused \_extract_tool_result_content helper by @sentry-junior in [#8422](https://github.com/getsentry/sentry-python/pull/8422)
+- (ray) Stop testing versions `>=2.61.0` on 3.10 by @alexander-alderman-webb in [#8463](https://github.com/getsentry/sentry-python/pull/8463)
+- (redis) Return dictionary from `RedisCluster.command` by @alexander-alderman-webb in [#8438](https://github.com/getsentry/sentry-python/pull/8438)
+- Move locks into batcher subclasses by @alexander-alderman-webb in [#8325](https://github.com/getsentry/sentry-python/pull/8325)
+- Fail on warnings attributed to `sentry_sdk` by @alexander-alderman-webb in [#7027](https://github.com/getsentry/sentry-python/pull/7027)
+- Typecheck `find_raise_from_none.py` by @alexander-alderman-webb in [#8466](https://github.com/getsentry/sentry-python/pull/8466)
+- Typecheck `init_serverless_sdk.py` by @alexander-alderman-webb in [#8465](https://github.com/getsentry/sentry-python/pull/8465)
+- Typecheck `populate_tox.py` and `split_tox_gh_actions.py` by @alexander-alderman-webb in [#8464](https://github.com/getsentry/sentry-python/pull/8464)
+- 🤖 Update test matrix with new releases (12/07) by @alexander-alderman-webb with @github-actions in [#8460](https://github.com/getsentry/sentry-python/pull/8460)
+- Remove unused get_rate_limit_model_response fixture by @sentry-junior in [#8461](https://github.com/getsentry/sentry-python/pull/8461)
+- 🤖 Update test matrix with new releases (12/02) by @srothh and @alexander-alderman-webb with @github-actions in [#8433](https://github.com/getsentry/sentry-python/pull/8433)
+- Update AGENTS.md by @sentrivana in [#8452](https://github.com/getsentry/sentry-python/pull/8452)
+- Assert `setup_once()` only raises `DidNotEnable` with shadowed dependencies by @alexander-alderman-webb in [#5478](https://github.com/getsentry/sentry-python/pull/5478)
+- Add `litellm` to uv typing group by @alexander-alderman-webb in [#8444](https://github.com/getsentry/sentry-python/pull/8444)
+- Update contributing guidelines by @sentrivana in [#8424](https://github.com/getsentry/sentry-python/pull/8424)
+
 ## 3.0.2
 
 ### Bug Fixes 🐛
