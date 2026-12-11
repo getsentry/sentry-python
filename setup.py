@@ -22,7 +22,7 @@ def get_file_text(file_name):
 
 setup(
     name="sentry-sdk",
-    version="3.0.2",
+    version="3.1.0",
     author="Sentry Team and Contributors",
     author_email="hello@sentry.io",
     url="https://github.com/getsentry/sentry-python",
@@ -42,6 +42,7 @@ setup(
     install_requires=[
         "urllib3>=1.26.11",
         "certifi",
+        "sentry-conventions>=0.38.0",
     ],
     extras_require={
         # Only add an extra if our integration needs something additional to
