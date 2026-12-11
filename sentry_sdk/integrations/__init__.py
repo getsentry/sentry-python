@@ -161,6 +161,7 @@ _MIN_VERSIONS = {
     "pymongo": (3, 5, 0),
     "pyramid": (2, 0),
     "pyreqwest": (0, 11, 6),
+    "pytorch": (2, 0),  # torch
     "quart": (0, 19, 0),
     "ray": (2, 7, 0),
     "redis": (3, 4, 1),
