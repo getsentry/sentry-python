@@ -16,7 +16,6 @@ from ..utils import (
 )
 from .utils import (
     _serialize_binary_content_item,
-    _serialize_image_url_item,
 )
 
 if TYPE_CHECKING:
@@ -107,7 +106,9 @@ def invoke_agent_span(
                 if isinstance(item, str):
                     content.append({"text": item, "type": "text"})
                 elif ImageUrl is not None and isinstance(item, ImageUrl):
-                    content.append(_serialize_image_url_item(item))
+                    content.append(
+                        {"type": "uri", "modality": "image", "uri": item.url}
+                    )
                 elif BinaryContent is not None and isinstance(item, BinaryContent):
                     content.append(_serialize_binary_content_item(item))
             if content:
