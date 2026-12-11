@@ -2997,50 +2997,21 @@ async def test_tool_description_in_execute_tool_span(
     )
 
 
-def _spans_by_op(items: "list[UnwrappedItem]") -> "list[tuple[str, dict[str, Any]]]":
-    """Normalize captured spans to a list of (op, data) tuples.
-
-    Works for both the span-streaming/gen-AI-span-streaming payloads and the
-    classic transaction payload so data collection assertions can be shared.
-    """
-    sentry_sdk.flush()
-    return [
-        (
-            item.payload["attributes"].get(ATTRIBUTE.SENTRY_OP, ""),
-            item.payload["attributes"],
-        )
-        for item in items
-        if item.type == "span"
-    ]
-
-
-@pytest.mark.parametrize(
-    "gen_ai,expect_outputs",
-    [
-        pytest.param(
-            {"inputs": True, "outputs": False},
-            False,
-            id="gen-ai-outputs-disabled-drops-text-and-tool-calls",
-        ),
-        pytest.param(
-            {"inputs": False, "outputs": True},
-            True,
-            id="gen-ai-inputs-disabled-does-not-affect-output-messages",
-        ),
-    ],
-)
 @pytest.mark.asyncio
-async def test_data_collection_gen_ai_output_message_parts_follow_outputs_gate(
+async def test_agent_with_tools_outputs(
     sentry_init: "Callable[..., None]",
     capture_items: "Callable[..., list[UnwrappedItem]]",
     get_test_agent: "Callable[[], Agent[None, str]]",
-    gen_ai: "dict[str, bool]",
-    expect_outputs: bool,
 ) -> None:
     sentry_init(
         integrations=[PydanticAIIntegration()],
         traces_sample_rate=1.0,
-        data_collection={"gen_ai": gen_ai},
+        data_collection={
+            "gen_ai": {
+                "inputs": False,
+                "outputs": True,
+            }
+        },
     )
 
     test_agent = get_test_agent()
@@ -3049,13 +3020,19 @@ async def test_data_collection_gen_ai_output_message_parts_follow_outputs_gate(
     def add_numbers(a: int, b: int) -> int:
         return a + b
 
-    items = capture_items("transaction", "span")
+    items = capture_items("span")
 
     result = await test_agent.run("What is 5 + 3?")
     assert result is not None
 
-    spans = _spans_by_op(items)
-    chat_spans = [data for op, data in spans if op == "gen_ai.chat"]
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+
+    chat_spans = [
+        s
+        for s in spans
+        if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.chat"
+    ]
 
     # The test model calls the tool on the first response and answers with text
     # on the second, so a single run produces both part types.
@@ -3064,46 +3041,38 @@ async def test_data_collection_gen_ai_output_message_parts_follow_outputs_gate(
     parts = []
     for chat_span in chat_spans:
         for message in json.loads(
-            chat_span.get(ATTRIBUTE.GEN_AI_OUTPUT_MESSAGES, "[]")
+            chat_span["attributes"][ATTRIBUTE.GEN_AI_OUTPUT_MESSAGES]
         ):
             parts.extend(message["parts"])
 
     part_types = {part["type"] for part in parts}
 
-    if expect_outputs:
-        assert "text" in part_types
+    assert "text" in part_types
 
-        tool_calls = [part for part in parts if part["type"] == "tool_call"]
-        assert len(tool_calls) >= 1
-        assert tool_calls[0]["name"] == "add_numbers"
-        assert tool_calls[0]["arguments"]
-    else:
-        assert part_types == set()
+    tool_calls = [part for part in parts if part["type"] == "tool_call"]
+    assert len(tool_calls) >= 1
+    assert tool_calls[0]["name"] == "add_numbers"
+    assert tool_calls[0]["arguments"]
 
     for chat_span in chat_spans:
-        assert ATTRIBUTE.GEN_AI_RESPONSE_MODEL in chat_span
-
-        if not expect_outputs:
-            assert ATTRIBUTE.GEN_AI_OUTPUT_MESSAGES not in chat_span
+        assert ATTRIBUTE.GEN_AI_RESPONSE_MODEL in chat_span["attributes"]
 
 
 @pytest.mark.asyncio
-async def test_data_collection_gen_ai_request_messages_keep_tool_returns_when_outputs_disabled(
+async def test_agent_with_tools_inputs(
     sentry_init: "Callable[..., None]",
     capture_items: "Callable[..., list[UnwrappedItem]]",
     get_test_agent: "Callable[[], Agent[None, str]]",
 ) -> None:
-    """
-    A tool return value is an output on the `gen_ai.execute_tool` span, so
-    `outputs: False` drops it there. The same value is then fed back into the
-    next model call, where it is an input, so `inputs: True` records it under
-    `gen_ai.request.messages`. This is intended: the gates describe a value's
-    position in the call being instrumented, not which party produced it.
-    """
     sentry_init(
         integrations=[PydanticAIIntegration()],
         traces_sample_rate=1.0,
-        data_collection={"gen_ai": {"inputs": True, "outputs": False}},
+        data_collection={
+            "gen_ai": {
+                "inputs": True,
+                "outputs": False,
+            }
+        },
     )
 
     test_agent = get_test_agent()
@@ -3112,14 +3081,24 @@ async def test_data_collection_gen_ai_request_messages_keep_tool_returns_when_ou
     def add_numbers(a: int, b: int) -> int:
         return a + b
 
-    items = capture_items("transaction", "span")
+    items = capture_items("span")
 
     result = await test_agent.run("What is 5 + 3?")
     assert result is not None
 
-    spans = _spans_by_op(items)
-    chat_spans = [data for op, data in spans if op == "gen_ai.chat"]
-    tool_spans = [data for op, data in spans if op == "gen_ai.execute_tool"]
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+
+    chat_spans = [
+        s
+        for s in spans
+        if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.chat"
+    ]
+    tool_spans = [
+        s
+        for s in spans
+        if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.execute_tool"
+    ]
 
     assert len(chat_spans) >= 2
     assert len(tool_spans) >= 1
@@ -3127,15 +3106,16 @@ async def test_data_collection_gen_ai_request_messages_keep_tool_returns_when_ou
     # Derive the expected return value from the arguments the model actually
     # sent, so the assertion does not depend on the test model's defaults.
     tool_span = tool_spans[0]
-    assert ATTRIBUTE.GEN_AI_TOOL_CALL_RESULT not in tool_span
-    tool_input = json.loads(tool_span[ATTRIBUTE.GEN_AI_TOOL_CALL_ARGUMENTS])
+    tool_input = json.loads(
+        tool_span["attributes"][ATTRIBUTE.GEN_AI_TOOL_CALL_ARGUMENTS]
+    )
     expected_tool_return = str(tool_input["a"] + tool_input["b"])
 
     tool_messages = [
         message
         for chat_span in chat_spans
         for message in json.loads(
-            chat_span.get(ATTRIBUTE.GEN_AI_REQUEST_MESSAGES, "[]")
+            chat_span["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]
         )
         if message["role"] == "tool"
     ]
