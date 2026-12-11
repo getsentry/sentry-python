@@ -15,8 +15,6 @@
 ### Internal Changes 🔧
 
 - (metrics) Drop negatively sampled metrics immediately by @alexander-alderman-webb with @sentry-release-bot in [#8425](https://github.com/getsentry/sentry-python/pull/8425)
-- (python) Add sentry-conventions as dependency by @srothh with @claude in [#8402](https://github.com/getsentry/sentry-python/pull/8402)
-- Move locks into batcher subclasses by @alexander-alderman-webb in [#8325](https://github.com/getsentry/sentry-python/pull/8325)
 
 ## 3.1.0
 
