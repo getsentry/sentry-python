@@ -1,6 +1,7 @@
 from unittest.mock import MagicMock
 
 import pytest
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.consts import MATCH_ALL
@@ -91,6 +92,26 @@ def test_should_propagate_trace(
         ),
         (
             "https://dogsarebadatkeepingsecrets@squirrelchasers.ingest.sentry.io/12312012",
+            "https://SQUIRRELCHASERS.INGEST.SENTRY.IO/12312012",
+            False,
+        ),
+        (
+            "https://dogsarebadatkeepingsecrets@squirrelchasers.ingest.sentry.io/12312012",
+            "https://squirrelchasers.ingest.sentry.io.evil.test/12312012",
+            True,
+        ),
+        (
+            "https://dogsarebadatkeepingsecrets@squirrelchasers.ingest.sentry.io/12312012",
+            "https://squirrelchasers.ingest.sentry.io@attacker.test/12312012",
+            True,
+        ),
+        (
+            "https://dogsarebadatkeepingsecrets@squirrelchasers.ingest.sentry.io/12312012",
+            "https://attacker.test/?next=squirrelchasers.ingest.sentry.io",
+            True,
+        ),
+        (
+            "https://dogsarebadatkeepingsecrets@squirrelchasers.ingest.sentry.io/12312012",
             "http://ingest.sentry.io/12312012",
             True,
         ),
@@ -121,7 +142,7 @@ def test_start_span_segment_updates_scope_name(sentry_init):
     scope = sentry_sdk.get_current_scope()
 
     with sentry_sdk.start_span(
-        name="foobar", attributes={"sentry.segment.name.source": "test"}
+        name="foobar", attributes={ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE: "test"}
     ):
         assert scope._transaction == "foobar"
         assert scope._transaction_info == {"source": "test"}

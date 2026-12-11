@@ -12,8 +12,10 @@ from contextlib import contextmanager, nullcontext
 from functools import wraps
 from typing import TYPE_CHECKING
 
+from sentry_conventions.attributes import ATTRIBUTE
+
 import sentry_sdk
-from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.consts import OP
 from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
 from sentry_sdk.utils import (
     capture_internal_exceptions,
@@ -154,22 +156,22 @@ def _set_span_input_data(
 
     # Set handler identifier
     span.set_attribute(span_data_key, handler_name)
-    span.set_attribute(SPANDATA.MCP_METHOD_NAME, mcp_method_name)
+    span.set_attribute(ATTRIBUTE.MCP_METHOD_NAME, mcp_method_name)
 
     # Set transport/MCP transport type
     span.set_attribute(
-        SPANDATA.NETWORK_TRANSPORT,
+        ATTRIBUTE.NETWORK_TRANSPORT,
         "pipe" if mcp_transport == "stdio" else "tcp",
     )
-    span.set_attribute(SPANDATA.MCP_TRANSPORT, mcp_transport)
+    span.set_attribute(ATTRIBUTE.MCP_TRANSPORT, mcp_transport)
 
     # Set request_id if provided
     if request_id:
-        span.set_attribute(SPANDATA.MCP_REQUEST_ID, request_id)
+        span.set_attribute(ATTRIBUTE.MCP_REQUEST_ID, request_id)
 
     # Set session_id if provided
     if session_id:
-        span.set_attribute(SPANDATA.MCP_SESSION_ID, session_id)
+        span.set_attribute(ATTRIBUTE.MCP_SESSION_ID, session_id)
 
     # Set request arguments (excluding common request context objects)
     for k, v in arguments.items():
@@ -213,15 +215,15 @@ async def _instrument_tool_call(
     with _active_http_scopes(ctx=ctx), sentry_sdk.start_span(
         name=f"tools/call {handler_name}",
         attributes={
-            "sentry.op": OP.MCP_SERVER,
-            "sentry.origin": MCPIntegration.origin,
+            ATTRIBUTE.SENTRY_OP: OP.MCP_SERVER,
+            ATTRIBUTE.SENTRY_ORIGIN: MCPIntegration.origin,
         },
     ) as span:
         # Set input span data
         _set_span_input_data(
             span,
             handler_name,
-            SPANDATA.GEN_AI_TOOL_NAME,
+            ATTRIBUTE.GEN_AI_TOOL_NAME,
             "tools/call",
             arguments,
             request_id,
@@ -256,7 +258,7 @@ async def _instrument_tool_call(
             return result
 
         span.set_attribute(
-            SPANDATA.GEN_AI_TOOL_CALL_RESULT,
+            ATTRIBUTE.GEN_AI_TOOL_CALL_RESULT,
             safe_serialize(result_content),
         )
 
@@ -289,15 +291,15 @@ async def _instrument_prompt_get(
     with _active_http_scopes(ctx=ctx), sentry_sdk.start_span(
         name=f"prompts/get {handler_name}",
         attributes={
-            "sentry.op": OP.MCP_SERVER,
-            "sentry.origin": MCPIntegration.origin,
+            ATTRIBUTE.SENTRY_OP: OP.MCP_SERVER,
+            ATTRIBUTE.SENTRY_ORIGIN: MCPIntegration.origin,
         },
     ) as span:
         # Set input span data
         _set_span_input_data(
             span,
             handler_name,
-            SPANDATA.GEN_AI_PROMPT_NAME,
+            ATTRIBUTE.GEN_AI_PROMPT_NAME,
             "prompts/get",
             arguments,
             request_id,
@@ -331,7 +333,7 @@ async def _instrument_prompt_get(
             # Always set message count if we found messages
             if message_count > 0:
                 span.set_attribute(
-                    SPANDATA.MCP_PROMPT_RESULT_MESSAGE_COUNT, message_count
+                    ATTRIBUTE.MCP_PROMPT_RESULT_MESSAGE_COUNT, message_count
                 )
 
             if (
@@ -348,7 +350,7 @@ async def _instrument_prompt_get(
                 role = first_message["role"]
 
             if role:
-                span.set_attribute(SPANDATA.MCP_PROMPT_RESULT_MESSAGE_ROLE, role)
+                span.set_attribute(ATTRIBUTE.MCP_PROMPT_RESULT_MESSAGE_ROLE, role)
 
             content_text = None
             if "content" in first_message:
@@ -358,7 +360,7 @@ async def _instrument_prompt_get(
 
             if content_text:
                 span.set_attribute(
-                    SPANDATA.MCP_PROMPT_RESULT_MESSAGE_CONTENT,
+                    ATTRIBUTE.MCP_PROMPT_RESULT_MESSAGE_CONTENT,
                     content_text,
                 )
         except Exception:
@@ -388,15 +390,15 @@ async def _instrument_resource_read(
     with _active_http_scopes(ctx=ctx), sentry_sdk.start_span(
         name=f"resources/read {handler_name}",
         attributes={
-            "sentry.op": OP.MCP_SERVER,
-            "sentry.origin": MCPIntegration.origin,
+            ATTRIBUTE.SENTRY_OP: OP.MCP_SERVER,
+            ATTRIBUTE.SENTRY_ORIGIN: MCPIntegration.origin,
         },
     ) as span:
         # Set input span data
         _set_span_input_data(
             span,
             handler_name,
-            SPANDATA.MCP_RESOURCE_URI,
+            ATTRIBUTE.MCP_RESOURCE_URI,
             "resources/read",
             {},
             request_id,
@@ -408,7 +410,7 @@ async def _instrument_resource_read(
         if handler_name and "://" in handler_name:
             protocol = handler_name.split("://")[0]
         if protocol:
-            span.set_attribute(SPANDATA.MCP_RESOURCE_PROTOCOL, protocol)
+            span.set_attribute(ATTRIBUTE.MCP_RESOURCE_PROTOCOL, protocol)
 
         try:
             result = await call_next(ctx)
