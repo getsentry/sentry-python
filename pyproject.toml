@@ -157,12 +157,9 @@ nobeep = true
 files = [
     "sentry_sdk",
     "tests",
-    "scripts/find_raise_from_none.py",
-    "scripts/init_serverless_sdk.py",
-    "scripts/populate_tox/populate_tox.py",
-    "scripts/split_tox_gh_actions/split_tox_gh_actions.py",
-    "scripts/update_integration_support.py",
+    "scripts",
 ]
+explicit_package_bases = true
 allow_redefinition = true
 check_untyped_defs = true
 disallow_any_generics = true
