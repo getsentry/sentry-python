@@ -5,9 +5,10 @@ import httpx
 import pytest
 from cohere import ChatMessage, Client
 from httpx import Client as HTTPXClient
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
-from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.consts import OP
 from sentry_sdk.integrations.cohere import CohereIntegration
 
 
@@ -55,22 +56,23 @@ def test_nonstreaming_chat(
     assert len(items) == 1
     span = items[0].payload
 
-    assert span["attributes"]["sentry.op"] == OP.GEN_AI_CHAT
-    assert span["attributes"][SPANDATA.AI_MODEL_ID] == "some-model"
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT
+    assert span["attributes"][ATTRIBUTE.GEN_AI_OPERATION_NAME] == "chat"
+    assert span["attributes"][ATTRIBUTE._AI_MODEL_ID] == "some-model"
 
     assert (
         '{"role": "system", "content": "some context"}'
-        in span["attributes"][SPANDATA.AI_INPUT_MESSAGES]
+        in span["attributes"][ATTRIBUTE.AI_INPUT_MESSAGES]
     )
     assert (
         '{"role": "user", "content": "hello"}'
-        in span["attributes"][SPANDATA.AI_INPUT_MESSAGES]
+        in span["attributes"][ATTRIBUTE.AI_INPUT_MESSAGES]
     )
-    assert "the model response" in span["attributes"][SPANDATA.AI_RESPONSES]
+    assert "the model response" in span["attributes"][ATTRIBUTE.AI_RESPONSES]
 
-    assert span["attributes"]["gen_ai.usage.output_tokens"] == 10
-    assert span["attributes"]["gen_ai.usage.input_tokens"] == 20
-    assert span["attributes"]["gen_ai.usage.total_tokens"] == 30
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 10
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 20
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 30
 
 
 def test_nonstreaming_chat_no_sensitive_data(
@@ -117,15 +119,16 @@ def test_nonstreaming_chat_no_sensitive_data(
     assert len(items) == 1
     span = items[0].payload
 
-    assert span["attributes"]["sentry.op"] == OP.GEN_AI_CHAT
-    assert span["attributes"][SPANDATA.AI_MODEL_ID] == "some-model"
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT
+    assert span["attributes"][ATTRIBUTE.GEN_AI_OPERATION_NAME] == "chat"
+    assert span["attributes"][ATTRIBUTE._AI_MODEL_ID] == "some-model"
 
-    assert SPANDATA.AI_INPUT_MESSAGES not in span["attributes"]
-    assert SPANDATA.AI_RESPONSES not in span["attributes"]
+    assert ATTRIBUTE.AI_INPUT_MESSAGES not in span["attributes"]
+    assert ATTRIBUTE.AI_RESPONSES not in span["attributes"]
 
-    assert span["attributes"]["gen_ai.usage.output_tokens"] == 10
-    assert span["attributes"]["gen_ai.usage.input_tokens"] == 20
-    assert span["attributes"]["gen_ai.usage.total_tokens"] == 30
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 10
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 20
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 30
 
 
 def test_streaming_chat(
@@ -187,22 +190,23 @@ def test_streaming_chat(
     assert len(items) == 1
     span = items[0].payload
 
-    assert span["attributes"]["sentry.op"] == OP.GEN_AI_CHAT
-    assert span["attributes"][SPANDATA.AI_MODEL_ID] == "some-model"
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT
+    assert span["attributes"][ATTRIBUTE.GEN_AI_OPERATION_NAME] == "chat"
+    assert span["attributes"][ATTRIBUTE._AI_MODEL_ID] == "some-model"
 
     assert (
         '{"role": "system", "content": "some context"}'
-        in span["attributes"][SPANDATA.AI_INPUT_MESSAGES]
+        in span["attributes"][ATTRIBUTE.AI_INPUT_MESSAGES]
     )
     assert (
         '{"role": "user", "content": "hello"}'
-        in span["attributes"][SPANDATA.AI_INPUT_MESSAGES]
+        in span["attributes"][ATTRIBUTE.AI_INPUT_MESSAGES]
     )
-    assert "the model response" in span["attributes"][SPANDATA.AI_RESPONSES]
+    assert "the model response" in span["attributes"][ATTRIBUTE.AI_RESPONSES]
 
-    assert span["attributes"]["gen_ai.usage.output_tokens"] == 10
-    assert span["attributes"]["gen_ai.usage.input_tokens"] == 20
-    assert span["attributes"]["gen_ai.usage.total_tokens"] == 30
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 10
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 20
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 30
 
 
 def test_streaming_chat_no_sensitive_data(
@@ -264,15 +268,16 @@ def test_streaming_chat_no_sensitive_data(
     assert len(items) == 1
     span = items[0].payload
 
-    assert span["attributes"]["sentry.op"] == OP.GEN_AI_CHAT
-    assert span["attributes"][SPANDATA.AI_MODEL_ID] == "some-model"
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT
+    assert span["attributes"][ATTRIBUTE.GEN_AI_OPERATION_NAME] == "chat"
+    assert span["attributes"][ATTRIBUTE._AI_MODEL_ID] == "some-model"
 
-    assert SPANDATA.AI_INPUT_MESSAGES not in span["attributes"]
-    assert SPANDATA.AI_RESPONSES not in span["attributes"]
+    assert ATTRIBUTE.AI_INPUT_MESSAGES not in span["attributes"]
+    assert ATTRIBUTE.AI_RESPONSES not in span["attributes"]
 
-    assert span["attributes"]["gen_ai.usage.output_tokens"] == 10
-    assert span["attributes"]["gen_ai.usage.input_tokens"] == 20
-    assert span["attributes"]["gen_ai.usage.total_tokens"] == 30
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 10
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 20
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 30
 
 
 def test_embed(
@@ -317,11 +322,12 @@ def test_embed(
     assert len(items) == 1
     span = items[0].payload
 
-    assert span["attributes"]["sentry.op"] == OP.GEN_AI_EMBEDDINGS
-    assert "hello" in span["attributes"][SPANDATA.AI_INPUT_MESSAGES]
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_EMBEDDINGS
+    assert span["attributes"][ATTRIBUTE.GEN_AI_OPERATION_NAME] == "embeddings"
+    assert "hello" in span["attributes"][ATTRIBUTE.AI_INPUT_MESSAGES]
 
-    assert span["attributes"]["gen_ai.usage.input_tokens"] == 10
-    assert span["attributes"]["gen_ai.usage.total_tokens"] == 10
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 10
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 10
 
 
 def test_embed_no_sensitive_data(
@@ -366,11 +372,12 @@ def test_embed_no_sensitive_data(
     assert len(items) == 1
     span = items[0].payload
 
-    assert span["attributes"]["sentry.op"] == OP.GEN_AI_EMBEDDINGS
-    assert SPANDATA.AI_INPUT_MESSAGES not in span["attributes"]
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_EMBEDDINGS
+    assert span["attributes"][ATTRIBUTE.GEN_AI_OPERATION_NAME] == "embeddings"
+    assert ATTRIBUTE.AI_INPUT_MESSAGES not in span["attributes"]
 
-    assert span["attributes"]["gen_ai.usage.input_tokens"] == 10
-    assert span["attributes"]["gen_ai.usage.total_tokens"] == 10
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 10
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 10
 
 
 def test_bad_chat(sentry_init, capture_items):
@@ -449,7 +456,7 @@ def test_span_origin_chat(sentry_init, capture_items):
 
     sentry_sdk.flush()
     (span,) = (item.payload for item in items)
-    assert span["attributes"]["sentry.origin"] == "auto.ai.cohere"
+    assert span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.cohere"
 
 
 def test_span_origin_embed(sentry_init, capture_items):
@@ -482,7 +489,7 @@ def test_span_origin_embed(sentry_init, capture_items):
 
     sentry_sdk.flush()
     (span,) = (item.payload for item in items)
-    assert span["attributes"]["sentry.origin"] == "auto.ai.cohere"
+    assert span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.cohere"
 
 
 # data_collection config, expect_inputs, expect_outputs
@@ -568,26 +575,26 @@ def test_nonstreaming_chat_data_collection(
     assert len(items) == 1
     attributes = items[0].payload["attributes"]
 
-    assert attributes[SPANDATA.AI_MODEL_ID] == "some-model"
-    assert attributes["gen_ai.usage.input_tokens"] == 20
-    assert attributes["gen_ai.usage.output_tokens"] == 10
-    assert attributes["ai.generation_id"] == "gen-1"
+    assert attributes[ATTRIBUTE._AI_MODEL_ID] == "some-model"
+    assert attributes[ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 20
+    assert attributes[ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 10
+    assert attributes[ATTRIBUTE.AI_GENERATION_ID] == "gen-1"
 
     if expect_inputs:
         assert '{"role": "user", "content": "hello"}' in str(
-            attributes[SPANDATA.AI_INPUT_MESSAGES]
+            attributes[ATTRIBUTE.AI_INPUT_MESSAGES]
         )
-        assert attributes[SPANDATA.AI_PREAMBLE] == "be concise"
+        assert attributes[ATTRIBUTE.AI_PREAMBLE] == "be concise"
     else:
-        assert SPANDATA.AI_INPUT_MESSAGES not in attributes
-        assert SPANDATA.AI_PREAMBLE not in attributes
+        assert ATTRIBUTE.AI_INPUT_MESSAGES not in attributes
+        assert ATTRIBUTE.AI_PREAMBLE not in attributes
 
     if expect_outputs:
-        assert "the model response" in str(attributes[SPANDATA.AI_RESPONSES])
-        assert "doc-1" in str(attributes["ai.citations"])
+        assert "the model response" in str(attributes[ATTRIBUTE.AI_RESPONSES])
+        assert "doc-1" in str(attributes[ATTRIBUTE.AI_CITATIONS])
     else:
-        assert SPANDATA.AI_RESPONSES not in attributes
-        assert "ai.citations" not in attributes
+        assert ATTRIBUTE.AI_RESPONSES not in attributes
+        assert ATTRIBUTE.AI_CITATIONS not in attributes
 
 
 @pytest.mark.parametrize(
@@ -656,25 +663,25 @@ def test_streaming_chat_data_collection(
     assert len(items) == 1
     attributes = items[0].payload["attributes"]
 
-    assert attributes[SPANDATA.AI_MODEL_ID] == "some-model"
-    assert attributes["gen_ai.usage.input_tokens"] == 20
-    assert attributes["gen_ai.usage.output_tokens"] == 10
+    assert attributes[ATTRIBUTE._AI_MODEL_ID] == "some-model"
+    assert attributes[ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 20
+    assert attributes[ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 10
 
     if expect_inputs:
         assert '{"role": "user", "content": "hello"}' in str(
-            attributes[SPANDATA.AI_INPUT_MESSAGES]
+            attributes[ATTRIBUTE.AI_INPUT_MESSAGES]
         )
-        assert attributes[SPANDATA.AI_PREAMBLE] == "be concise"
+        assert attributes[ATTRIBUTE.AI_PREAMBLE] == "be concise"
     else:
-        assert SPANDATA.AI_INPUT_MESSAGES not in attributes
-        assert SPANDATA.AI_PREAMBLE not in attributes
+        assert ATTRIBUTE.AI_INPUT_MESSAGES not in attributes
+        assert ATTRIBUTE.AI_PREAMBLE not in attributes
 
     if expect_outputs:
-        assert "the model response" in str(attributes[SPANDATA.AI_RESPONSES])
-        assert "doc-1" in str(attributes["ai.citations"])
+        assert "the model response" in str(attributes[ATTRIBUTE.AI_RESPONSES])
+        assert "doc-1" in str(attributes[ATTRIBUTE.AI_CITATIONS])
     else:
-        assert SPANDATA.AI_RESPONSES not in attributes
-        assert "ai.citations" not in attributes
+        assert ATTRIBUTE.AI_RESPONSES not in attributes
+        assert ATTRIBUTE.AI_CITATIONS not in attributes
 
 
 @pytest.mark.parametrize(
@@ -717,10 +724,10 @@ def test_embed_data_collection(
     assert len(items) == 1
     attributes = items[0].payload["attributes"]
 
-    assert attributes[SPANDATA.AI_MODEL_ID] == "text-embedding-3-large"
-    assert attributes["gen_ai.usage.input_tokens"] == 10
+    assert attributes[ATTRIBUTE._AI_MODEL_ID] == "text-embedding-3-large"
+    assert attributes[ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 10
 
     if expect_inputs:
-        assert "hello" in str(attributes[SPANDATA.AI_INPUT_MESSAGES])
+        assert "hello" in str(attributes[ATTRIBUTE.AI_INPUT_MESSAGES])
     else:
-        assert SPANDATA.AI_INPUT_MESSAGES not in attributes
+        assert ATTRIBUTE.AI_INPUT_MESSAGES not in attributes
