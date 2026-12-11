@@ -1,5 +1,23 @@
 # Changelog
 
+## 3.2.0b1
+
+### New Features ✨
+
+- Water-fill metrics budget between trace-connected and other metrics by @alexander-alderman-webb in [#8493](https://github.com/getsentry/sentry-python/pull/8493)
+- Support rates per second below 0.4 by @alexander-alderman-webb in [#8492](https://github.com/getsentry/sentry-python/pull/8492)
+- Add `metrics_default_target_per_second` for window sampling by @alexander-alderman-webb with @sentry-release-bot in [#8442](https://github.com/getsentry/sentry-python/pull/8442)
+- Window sample all metrics with `metrics_target_per_second=True` by @alexander-alderman-webb with @sentry-release-bot in [#8428](https://github.com/getsentry/sentry-python/pull/8428)
+- Dual window for metrics with sampled spans by @alexander-alderman-webb in [#8427](https://github.com/getsentry/sentry-python/pull/8427)
+- Add per-metric windows to lock free metrics batcher by @alexander-alderman-webb with @sentry-release-bot in [#8327](https://github.com/getsentry/sentry-python/pull/8327)
+- Add basic lock-free metrics batcher by @alexander-alderman-webb with @claude in [#8326](https://github.com/getsentry/sentry-python/pull/8326)
+
+### Internal Changes 🔧
+
+- (metrics) Drop negatively sampled metrics immediately by @alexander-alderman-webb with @sentry-release-bot in [#8425](https://github.com/getsentry/sentry-python/pull/8425)
+- (python) Add sentry-conventions as dependency by @srothh with @claude in [#8402](https://github.com/getsentry/sentry-python/pull/8402)
+- Move locks into batcher subclasses by @alexander-alderman-webb in [#8325](https://github.com/getsentry/sentry-python/pull/8325)
+
 ## 3.1.0
 
 ### New Features ✨
