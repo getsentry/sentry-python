@@ -15,6 +15,7 @@
 ### Internal Changes 🔧
 
 - (metrics) Drop negatively sampled metrics immediately by @alexander-alderman-webb with @sentry-release-bot in [#8425](https://github.com/getsentry/sentry-python/pull/8425)
+- (python) Add sentry-conventions as dependency by @srothh with @claude in [#8402](https://github.com/getsentry/sentry-python/pull/8402)
 
 ## 3.1.0
 
@@ -95,13 +96,6 @@ sentry_sdk.init(
 - Add `litellm` to uv typing group by @alexander-alderman-webb in [#8444](https://github.com/getsentry/sentry-python/pull/8444)
 - Update contributing guidelines by @sentrivana in [#8424](https://github.com/getsentry/sentry-python/pull/8424)
 
-### Internal Changes 🔧
-
-- (deps) Lock file maintenance by @renovate in [#8421](https://github.com/getsentry/sentry-python/pull/8421)
-- (mcp) Remove unused \_extract_tool_result_content helper by @sentry-junior in [#8422](https://github.com/getsentry/sentry-python/pull/8422)
-- (metrics) Drop negatively sampled metrics immediately by @alexander-alderman-webb in [#8425](https://github.com/getsentry/sentry-python/pull/8425)
-- Update contributing guidelines by @sentrivana in [#8424](https://github.com/getsentry/sentry-python/pull/8424)
-- Move locks into batcher subclasses by @alexander-alderman-webb in [#8325](https://github.com/getsentry/sentry-python/pull/8325)
 
 ## 3.0.2
 
