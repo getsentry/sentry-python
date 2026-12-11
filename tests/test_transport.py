@@ -25,6 +25,8 @@ skip_under_gevent = pytest.mark.skipif(
     running_under_gevent, reason="Async tests not compatible with gevent"
 )
 
+from sentry_conventions.attributes import ATTRIBUTE
+
 import sentry_sdk
 from sentry_sdk import (
     Client,
@@ -486,6 +488,38 @@ def test_simple_rate_limits(sentry_init, capturing_server, make_client):
     assert not capturing_server.captured
 
 
+@pytest.mark.parametrize(
+    ("rate_limits_header", "disabled_categories"),
+    [
+        ("3600:error:organization, 0:error:project", {"error"}),
+        ("3600::organization, 0::project", {None}),
+    ],
+)
+def test_shorter_rate_limit_does_not_override_longer_one(
+    sentry_init, capturing_server, make_client, rate_limits_header, disabled_categories
+):
+    sentry_init()
+    client = make_client(send_client_reports=False)
+    capturing_server.respond_with(
+        code=429, headers={"X-Sentry-Rate-Limits": rate_limits_header}
+    )
+
+    client.capture_event({"type": "error"})
+    client.flush()
+
+    assert len(capturing_server.captured) == 1
+    assert capturing_server.captured[0].path == "/api/132/envelope/"
+    capturing_server.clear_captured()
+
+    assert set(client.transport._disabled_until) == disabled_categories
+
+    client.capture_event({"type": "error"})
+    client.capture_event({"type": "event"})
+    client.flush()
+
+    assert not capturing_server.captured
+
+
 @pytest.mark.parametrize("response_code", [200, 429])
 def test_data_category_limits(
     sentry_init, capturing_server, response_code, make_client, monkeypatch
@@ -711,31 +745,31 @@ def test_complex_limits_without_data_category(
                             ).timestamp(),
                             "trace_id": "00000000-0000-0000-0000-000000000000",
                             "attributes": {
-                                "sentry.environment": {
+                                ATTRIBUTE.SENTRY_ENVIRONMENT: {
                                     "value": "production",
                                     "type": "string",
                                 },
-                                "sentry.release": {
+                                ATTRIBUTE.SENTRY_RELEASE: {
                                     "value": "1.0.0",
                                     "type": "string",
                                 },
-                                "sentry.sdk.name": {
+                                ATTRIBUTE.SENTRY_SDK_NAME: {
                                     "value": "sentry.python",
                                     "type": "string",
                                 },
-                                "sentry.sdk.version": {
+                                ATTRIBUTE.SENTRY_SDK_VERSION: {
                                     "value": "2.45.0",
                                     "type": "string",
                                 },
-                                "sentry.severity_number": {
+                                ATTRIBUTE.SENTRY_SEVERITY_NUMBER: {
                                     "value": 9,
                                     "type": "integer",
                                 },
-                                "sentry.severity_text": {
+                                ATTRIBUTE.SENTRY_SEVERITY_TEXT: {
                                     "value": "info",
                                     "type": "string",
                                 },
-                                "server.address": {
+                                ATTRIBUTE.SERVER_ADDRESS: {
                                     "value": "test-server",
                                     "type": "string",
                                 },
@@ -753,35 +787,35 @@ def test_complex_limits_without_data_category(
                                     "value": 2.0,
                                     "type": "double",
                                 },
-                                "sentry.message.template": {
+                                ATTRIBUTE.SENTRY_MESSAGE_TEMPLATE: {
                                     "value": "The recorded value was '{float_var}'",
                                     "type": "string",
                                 },
-                                "sentry.sdk.name": {
+                                ATTRIBUTE.SENTRY_SDK_NAME: {
                                     "value": "sentry.python",
                                     "type": "string",
                                 },
-                                "sentry.sdk.version": {
+                                ATTRIBUTE.SENTRY_SDK_VERSION: {
                                     "value": "2.45.0",
                                     "type": "string",
                                 },
-                                "server.address": {
+                                ATTRIBUTE.SERVER_ADDRESS: {
                                     "value": "test-server",
                                     "type": "string",
                                 },
-                                "sentry.environment": {
+                                ATTRIBUTE.SENTRY_ENVIRONMENT: {
                                     "value": "production",
                                     "type": "string",
                                 },
-                                "sentry.release": {
+                                ATTRIBUTE.SENTRY_RELEASE: {
                                     "value": "1.0.0",
                                     "type": "string",
                                 },
-                                "sentry.severity_number": {
+                                ATTRIBUTE.SENTRY_SEVERITY_NUMBER: {
                                     "value": 13,
                                     "type": "integer",
                                 },
-                                "sentry.severity_text": {
+                                ATTRIBUTE.SENTRY_SEVERITY_TEXT: {
                                     "value": "warn",
                                     "type": "string",
                                 },
