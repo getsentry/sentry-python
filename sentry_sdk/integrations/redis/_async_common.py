@@ -36,6 +36,8 @@ def patch_redis_async_pipeline(
     set_db_data_fn: "Callable[[Span, Any], None]",
 ) -> None:
     old_execute = pipeline_cls.execute
+    if getattr(old_execute, "_sentry_patched", False):
+        return
 
     from sentry_sdk.integrations.redis import RedisIntegration  # noqa: PLC0415
 
@@ -71,6 +73,7 @@ def patch_redis_async_pipeline(
 
             return await old_execute(self, *args, **kwargs)
 
+    _sentry_execute._sentry_patched = True  # type: ignore[attr-defined]
     pipeline_cls.execute = _sentry_execute  # type: ignore
 
 
@@ -80,6 +83,8 @@ def patch_redis_async_client(
     set_db_data_fn: "Callable[[Span, Any], None]",
 ) -> None:
     old_execute_command = cls.execute_command
+    if getattr(old_execute_command, "_sentry_patched", False):
+        return
 
     from sentry_sdk.integrations.redis import RedisIntegration  # noqa: PLC0415
 
@@ -167,4 +172,5 @@ def patch_redis_async_client(
             if cache_span:
                 cache_span.end()
 
+    _sentry_execute_command._sentry_patched = True  # type: ignore[attr-defined]
     cls.execute_command = _sentry_execute_command  # type: ignore

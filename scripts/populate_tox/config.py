@@ -465,7 +465,7 @@ TEST_SUITE_CONFIG: dict[str, TestSuiteConfig] = {
         "package": "redis",
         "include": "!=8.2.0b1",
         "deps": {
-            "*": ["fakeredis!=1.7.4", "pytest<8.0.0", "pytest-asyncio"],
+            "*": ["fakeredis!=1.7.4", "pytest-asyncio"],
             ">=4.0,<5.0": ["fakeredis<2.31.0"],
             "py3.7,py3.8": ["fakeredis<2.26.0"],
         },
