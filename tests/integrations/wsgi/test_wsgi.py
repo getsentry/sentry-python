@@ -668,6 +668,39 @@ def test_segment_status_is_error_when_body_raises(
     assert span.payload["status"] == "error"
 
 
+def test_segment_status_is_error_when_closing_body_raises(
+    sentry_init, capture_items, capture_events
+):
+    def streaming_app(environ, start_response):
+        start_response("200 OK", [])
+        try:
+            yield b"first chunk"
+            yield b"last chunk"
+        finally:
+            raise ValueError("Releasing the upstream connection failed.")
+
+    sentry_init(traces_sample_rate=1.0)
+    events = capture_events()
+    items = capture_items("span")
+
+    response = SentryWsgiMiddleware(streaming_app)(
+        EnvironBuilder().get_environ(), lambda status, headers: None
+    )
+    assert next(iter(response)) == b"first chunk"
+    with pytest.raises(ValueError, match="Releasing the upstream connection failed."):
+        response.close()
+    sentry_sdk.flush()
+
+    (event,) = events
+    # The close() error chains the GeneratorExit it was raised during, so it comes last.
+    exception = event["exception"]["values"][-1]
+    assert exception["type"] == "ValueError"
+    assert exception["mechanism"]["type"] == "wsgi"
+    (span,) = items
+    assert span.payload["is_segment"] is True
+    assert span.payload["status"] == "error"
+
+
 def test_segment_ends_when_file_response_is_not_wrapped(sentry_init, capture_items):
     file_response = mock.MagicMock()
 
