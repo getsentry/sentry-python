@@ -383,3 +383,30 @@ def test_ignore_spans_cache_attributes(sentry_init, capture_items):
     ops = [item.payload["attributes"].get(ATTRIBUTE.SENTRY_OP) for item in items]
     assert OP.CACHE_GET not in ops
     assert OP.DB_QUERY in ops
+
+
+@pytest.mark.parametrize("value, expected_size", [(42, 2), (1.5, 3)])
+def test_cache_set_non_string_value(sentry_init, capture_items, value, expected_size):
+    sentry_init(
+        integrations=[RedisIntegration(cache_prefixes=["mycache"])],
+        traces_sample_rate=1.0,
+    )
+
+    connection = FakeRedis()
+
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name="custom parent"):
+        connection.set("mycachekey", value)
+
+    sentry_sdk.flush()
+
+    (cache_put_span,) = [
+        item.payload
+        for item in items
+        if item.payload["attributes"].get(ATTRIBUTE.SENTRY_OP) == OP.CACHE_PUT
+    ]
+    attributes = cache_put_span["attributes"]
+    assert attributes[ATTRIBUTE.CACHE_KEY] == ["mycachekey"]
+    assert attributes[ATTRIBUTE.CACHE_ITEM_SIZE] == expected_size
+    assert ATTRIBUTE.NETWORK_PEER_ADDRESS in attributes

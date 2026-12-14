@@ -89,7 +89,7 @@ def _get_cache_attributes(
     if properties["redis_command"] in SET_COMMANDS:
         if properties["value"] is not None:
             attributes[ATTRIBUTE.CACHE_ITEM_SIZE] = (
-                len(properties["value"].encode("utf-8"))
+                len(str(properties["value"]).encode("utf-8"))
                 if not isinstance(properties["value"], bytes)
                 else len(properties["value"])
             )
