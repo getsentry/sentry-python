@@ -10,7 +10,7 @@ from typing import (
 from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
-from sentry_sdk.consts import OP
+from sentry_sdk.consts import OP, GenAIOperationName
 from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
 from sentry_sdk.traces import SpanStatus
 from sentry_sdk.utils import parse_version
@@ -84,7 +84,7 @@ def _wrap_generate_content_stream(f: "Callable[..., Any]") -> "Callable[..., Any
             attributes={
                 ATTRIBUTE.SENTRY_OP: OP.GEN_AI_CHAT,
                 ATTRIBUTE.SENTRY_ORIGIN: ORIGIN,
-                ATTRIBUTE.GEN_AI_OPERATION_NAME: "chat",
+                ATTRIBUTE.GEN_AI_OPERATION_NAME: GenAIOperationName.CHAT,
                 ATTRIBUTE.GEN_AI_PROVIDER_NAME: GEN_AI_SYSTEM,
                 ATTRIBUTE.GEN_AI_REQUEST_MODEL: model_name,
                 ATTRIBUTE.GEN_AI_RESPONSE_STREAMING: True,
@@ -148,7 +148,7 @@ def _wrap_async_generate_content_stream(
             attributes={
                 ATTRIBUTE.SENTRY_OP: OP.GEN_AI_CHAT,
                 ATTRIBUTE.SENTRY_ORIGIN: ORIGIN,
-                ATTRIBUTE.GEN_AI_OPERATION_NAME: "chat",
+                ATTRIBUTE.GEN_AI_OPERATION_NAME: GenAIOperationName.CHAT,
                 ATTRIBUTE.GEN_AI_PROVIDER_NAME: GEN_AI_SYSTEM,
                 ATTRIBUTE.GEN_AI_REQUEST_MODEL: model_name,
                 ATTRIBUTE.GEN_AI_RESPONSE_STREAMING: True,
@@ -208,7 +208,7 @@ def _wrap_generate_content(f: "Callable[..., Any]") -> "Callable[..., Any]":
             attributes={
                 ATTRIBUTE.SENTRY_OP: OP.GEN_AI_CHAT,
                 ATTRIBUTE.SENTRY_ORIGIN: ORIGIN,
-                ATTRIBUTE.GEN_AI_OPERATION_NAME: "chat",
+                ATTRIBUTE.GEN_AI_OPERATION_NAME: GenAIOperationName.CHAT,
                 ATTRIBUTE.GEN_AI_PROVIDER_NAME: GEN_AI_SYSTEM,
                 ATTRIBUTE.GEN_AI_REQUEST_MODEL: model_name,
             },
@@ -251,7 +251,7 @@ def _wrap_async_generate_content(f: "Callable[..., Any]") -> "Callable[..., Any]
             attributes={
                 ATTRIBUTE.SENTRY_OP: OP.GEN_AI_CHAT,
                 ATTRIBUTE.SENTRY_ORIGIN: ORIGIN,
-                ATTRIBUTE.GEN_AI_OPERATION_NAME: "chat",
+                ATTRIBUTE.GEN_AI_OPERATION_NAME: GenAIOperationName.CHAT,
                 ATTRIBUTE.GEN_AI_PROVIDER_NAME: GEN_AI_SYSTEM,
                 ATTRIBUTE.GEN_AI_REQUEST_MODEL: model_name,
             },
@@ -288,7 +288,7 @@ def _wrap_embed_content(f: "Callable[..., Any]") -> "Callable[..., Any]":
             attributes={
                 ATTRIBUTE.SENTRY_OP: OP.GEN_AI_EMBEDDINGS,
                 ATTRIBUTE.SENTRY_ORIGIN: ORIGIN,
-                ATTRIBUTE.GEN_AI_OPERATION_NAME: "embeddings",
+                ATTRIBUTE.GEN_AI_OPERATION_NAME: GenAIOperationName.EMBEDDINGS,
                 ATTRIBUTE.GEN_AI_PROVIDER_NAME: GEN_AI_SYSTEM,
                 ATTRIBUTE.GEN_AI_REQUEST_MODEL: model_name,
             },
@@ -326,7 +326,7 @@ def _wrap_async_embed_content(f: "Callable[..., Any]") -> "Callable[..., Any]":
             attributes={
                 ATTRIBUTE.SENTRY_OP: OP.GEN_AI_EMBEDDINGS,
                 ATTRIBUTE.SENTRY_ORIGIN: ORIGIN,
-                ATTRIBUTE.GEN_AI_OPERATION_NAME: "embeddings",
+                ATTRIBUTE.GEN_AI_OPERATION_NAME: GenAIOperationName.EMBEDDINGS,
                 ATTRIBUTE.GEN_AI_PROVIDER_NAME: GEN_AI_SYSTEM,
                 ATTRIBUTE.GEN_AI_REQUEST_MODEL: model_name,
             },

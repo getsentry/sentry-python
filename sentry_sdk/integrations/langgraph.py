@@ -8,7 +8,7 @@ from sentry_sdk.ai.utils import (
     normalize_message_roles,
     set_data_normalized,
 )
-from sentry_sdk.consts import OP
+from sentry_sdk.consts import OP, GenAIOperationName
 from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
 
 # This is fine because langgraph depends on langchain-base, and LangchainIntegration only imports from langchain-base.
@@ -127,7 +127,7 @@ def _wrap_pregel_invoke(f: "Callable[..., Any]") -> "Callable[..., Any]":
             attributes={
                 ATTRIBUTE.SENTRY_OP: OP.GEN_AI_INVOKE_AGENT,
                 ATTRIBUTE.SENTRY_ORIGIN: LanggraphIntegration.origin,
-                ATTRIBUTE.GEN_AI_OPERATION_NAME: "invoke_agent",
+                ATTRIBUTE.GEN_AI_OPERATION_NAME: GenAIOperationName.INVOKE_AGENT,
             },
         ) as span:
             if graph_name:
@@ -174,7 +174,7 @@ def _wrap_pregel_ainvoke(f: "Callable[..., Any]") -> "Callable[..., Any]":
             attributes={
                 ATTRIBUTE.SENTRY_OP: OP.GEN_AI_INVOKE_AGENT,
                 ATTRIBUTE.SENTRY_ORIGIN: LanggraphIntegration.origin,
-                ATTRIBUTE.GEN_AI_OPERATION_NAME: "invoke_agent",
+                ATTRIBUTE.GEN_AI_OPERATION_NAME: GenAIOperationName.INVOKE_AGENT,
             },
         ) as span:
             if graph_name:

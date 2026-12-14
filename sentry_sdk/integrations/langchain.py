@@ -14,7 +14,7 @@ from sentry_sdk.ai.utils import (
     set_data_normalized,
     transform_content_part,
 )
-from sentry_sdk.consts import OP
+from sentry_sdk.consts import OP, GenAIOperationName
 from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
 from sentry_sdk.traces import Span, _AgentFrameworkChatGenerationContext
 from sentry_sdk.tracing_utils import (
@@ -337,7 +337,7 @@ class SentryLangchainCallback(BaseCallbackHandler):
                 origin=LangchainIntegration.origin,
             )
 
-            span.set_attribute(ATTRIBUTE.GEN_AI_OPERATION_NAME, "text_completion")
+            span.set_attribute(ATTRIBUTE.GEN_AI_OPERATION_NAME, GenAIOperationName.TEXT_COMPLETION)
 
             run_name = kwargs.get("name")
             if run_name:
@@ -472,7 +472,7 @@ class SentryLangchainCallback(BaseCallbackHandler):
             )
             span = context.span
 
-            span.set_attribute(ATTRIBUTE.GEN_AI_OPERATION_NAME, "chat")
+            span.set_attribute(ATTRIBUTE.GEN_AI_OPERATION_NAME, GenAIOperationName.CHAT)
             if model:
                 span.set_attribute(ATTRIBUTE.GEN_AI_REQUEST_MODEL, model)
 
@@ -721,7 +721,7 @@ class SentryLangchainCallback(BaseCallbackHandler):
                 origin=LangchainIntegration.origin,
             )
 
-            span.set_attribute(ATTRIBUTE.GEN_AI_OPERATION_NAME, "execute_tool")
+            span.set_attribute(ATTRIBUTE.GEN_AI_OPERATION_NAME, GenAIOperationName.EXECUTE_TOOL)
             span.set_attribute(ATTRIBUTE.GEN_AI_TOOL_NAME, tool_name)
 
             tool_description = serialized.get("description")
@@ -1150,7 +1150,7 @@ def _wrap_agent_executor_invoke(f: "Callable[..., Any]") -> "Callable[..., Any]"
             attributes={
                 ATTRIBUTE.SENTRY_OP: OP.GEN_AI_INVOKE_AGENT,
                 ATTRIBUTE.SENTRY_ORIGIN: LangchainIntegration.origin,
-                ATTRIBUTE.GEN_AI_OPERATION_NAME: "invoke_agent",
+                ATTRIBUTE.GEN_AI_OPERATION_NAME: GenAIOperationName.INVOKE_AGENT,
             },
         ) as span:
             if run_name:
@@ -1199,7 +1199,7 @@ def _wrap_agent_executor_stream(f: "Callable[..., Any]") -> "Callable[..., Any]"
             attributes={
                 ATTRIBUTE.SENTRY_OP: OP.GEN_AI_INVOKE_AGENT,
                 ATTRIBUTE.SENTRY_ORIGIN: LangchainIntegration.origin,
-                ATTRIBUTE.GEN_AI_OPERATION_NAME: "invoke_agent",
+                ATTRIBUTE.GEN_AI_OPERATION_NAME: GenAIOperationName.INVOKE_AGENT,
             },
         )
 

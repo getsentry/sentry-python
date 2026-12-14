@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING
 from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
-from sentry_sdk.consts import OP
+from sentry_sdk.consts import OP, GenAIOperationName
 from sentry_sdk.integrations import DidNotEnable
 from sentry_sdk.traces import Span, _AgentFrameworkChatGenerationContext
 
@@ -214,7 +214,7 @@ def ai_client_context(
         attributes={
             ATTRIBUTE.SENTRY_OP: OP.GEN_AI_CHAT,
             ATTRIBUTE.SENTRY_ORIGIN: SPAN_ORIGIN,
-            ATTRIBUTE.GEN_AI_OPERATION_NAME: "chat",
+            ATTRIBUTE.GEN_AI_OPERATION_NAME: GenAIOperationName.CHAT,
         },
     )
 

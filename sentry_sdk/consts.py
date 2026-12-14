@@ -28,6 +28,22 @@ class CompressionAlgo(Enum):
     BROTLI = "br"
 
 
+class GenAIOperationName(str, Enum):
+    """
+    Known values for the ``gen_ai.operation.name`` span attribute.
+    """
+
+    CHAT = "chat"
+    CREATE_AGENT = "create_agent"
+    DECIDE = "decide"
+    EMBEDDINGS = "embeddings"
+    EXECUTE_TOOL = "execute_tool"
+    HANDOFF = "handoff"
+    INVOKE_AGENT = "invoke_agent"
+    RESPONSES = "responses"
+    TEXT_COMPLETION = "text_completion"
+
+
 if TYPE_CHECKING:
     from typing import (
         Any,

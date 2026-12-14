@@ -8,7 +8,7 @@ from sentry_sdk.ai.utils import (
     normalize_message_roles,
     set_data_normalized,
 )
-from sentry_sdk.consts import OP
+from sentry_sdk.consts import OP, GenAIOperationName
 from sentry_sdk.traces import Span, _AgentFrameworkChatGenerationContext
 from sentry_sdk.utils import safe_serialize
 
@@ -286,7 +286,7 @@ def ai_client_context(
         attributes={
             ATTRIBUTE.SENTRY_OP: OP.GEN_AI_CHAT,
             ATTRIBUTE.SENTRY_ORIGIN: SPAN_ORIGIN,
-            ATTRIBUTE.GEN_AI_OPERATION_NAME: "chat",
+            ATTRIBUTE.GEN_AI_OPERATION_NAME: GenAIOperationName.CHAT,
         },
     )
 

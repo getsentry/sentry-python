@@ -7,7 +7,7 @@ from sentry_sdk.ai.utils import (
     normalize_message_roles,
     set_data_normalized,
 )
-from sentry_sdk.consts import OP
+from sentry_sdk.consts import OP, GenAIOperationName
 from sentry_sdk.traces import Span
 from sentry_sdk.utils import safe_serialize
 
@@ -29,7 +29,7 @@ def invoke_agent_span(
         attributes={
             ATTRIBUTE.SENTRY_OP: OP.GEN_AI_INVOKE_AGENT,
             ATTRIBUTE.SENTRY_ORIGIN: SPAN_ORIGIN,
-            ATTRIBUTE.GEN_AI_OPERATION_NAME: "invoke_agent",
+            ATTRIBUTE.GEN_AI_OPERATION_NAME: GenAIOperationName.INVOKE_AGENT,
         },
     )
 

@@ -3,7 +3,7 @@ from typing import TYPE_CHECKING
 from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
-from sentry_sdk.consts import OP
+from sentry_sdk.consts import OP, GenAIOperationName
 from sentry_sdk.traces import Span
 from sentry_sdk.utils import safe_serialize
 
@@ -36,7 +36,7 @@ def execute_tool_span(
         attributes={
             ATTRIBUTE.SENTRY_OP: OP.GEN_AI_EXECUTE_TOOL,
             ATTRIBUTE.SENTRY_ORIGIN: SPAN_ORIGIN,
-            ATTRIBUTE.GEN_AI_OPERATION_NAME: "execute_tool",
+            ATTRIBUTE.GEN_AI_OPERATION_NAME: GenAIOperationName.EXECUTE_TOOL,
             ATTRIBUTE.GEN_AI_TOOL_NAME: tool_name,
         },
     )

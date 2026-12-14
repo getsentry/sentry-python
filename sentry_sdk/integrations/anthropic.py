@@ -13,7 +13,7 @@ from sentry_sdk.ai.utils import (
     set_data_normalized,
     transform_anthropic_content_part,
 )
-from sentry_sdk.consts import OP
+from sentry_sdk.consts import OP, GenAIOperationName
 from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
 from sentry_sdk.traces import Span
 from sentry_sdk.utils import (
@@ -534,7 +534,7 @@ def _set_common_input_data(
     Set input data for the span based on the provided keyword arguments for the anthropic message creation.
     """
     span.set_attribute(ATTRIBUTE.GEN_AI_PROVIDER_NAME, "anthropic")
-    span.set_attribute(ATTRIBUTE.GEN_AI_OPERATION_NAME, "chat")
+    span.set_attribute(ATTRIBUTE.GEN_AI_OPERATION_NAME, GenAIOperationName.CHAT)
 
     if max_tokens is not None and _is_given(max_tokens):
         span.set_attribute(ATTRIBUTE.GEN_AI_REQUEST_MAX_TOKENS, max_tokens)

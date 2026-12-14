@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, cast
 from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
-from sentry_sdk.consts import OP
+from sentry_sdk.consts import OP, GenAIOperationName
 from sentry_sdk.integrations import DidNotEnable, Integration
 
 if TYPE_CHECKING:
@@ -236,7 +236,7 @@ def _wrap_complete(f: "Callable[..., Any]") -> "Callable[..., Any]":
                 ATTRIBUTE.SENTRY_OP: OP.GEN_AI_CHAT,
                 ATTRIBUTE.SENTRY_ORIGIN: MistralIntegration.origin,
                 ATTRIBUTE.GEN_AI_PROVIDER_NAME: "mistral",
-                ATTRIBUTE.GEN_AI_OPERATION_NAME: "chat",
+                ATTRIBUTE.GEN_AI_OPERATION_NAME: GenAIOperationName.CHAT,
             },
         ) as span:
             if model is not None:
@@ -356,7 +356,7 @@ def _wrap_complete_async(f: "Callable[..., Any]") -> "Callable[..., Any]":
                 ATTRIBUTE.SENTRY_OP: OP.GEN_AI_CHAT,
                 ATTRIBUTE.SENTRY_ORIGIN: MistralIntegration.origin,
                 ATTRIBUTE.GEN_AI_PROVIDER_NAME: "mistral",
-                ATTRIBUTE.GEN_AI_OPERATION_NAME: "chat",
+                ATTRIBUTE.GEN_AI_OPERATION_NAME: GenAIOperationName.CHAT,
             },
         ) as span:
             if model is not None:

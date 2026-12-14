@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, cast
 from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
-from sentry_sdk.consts import OP
+from sentry_sdk.consts import OP, GenAIOperationName
 from sentry_sdk.integrations import DidNotEnable, Integration
 
 if TYPE_CHECKING:
@@ -246,7 +246,7 @@ def _wrap_system_one(f: "Callable[..., Any]") -> "Callable[..., Any]":
                 ATTRIBUTE.SENTRY_OP: OP.GEN_AI_DECIDE,
                 ATTRIBUTE.SENTRY_ORIGIN: TypeSafeIntegration.origin,
                 ATTRIBUTE.GEN_AI_PROVIDER_NAME: "typesafe",
-                ATTRIBUTE.GEN_AI_OPERATION_NAME: "decide",
+                ATTRIBUTE.GEN_AI_OPERATION_NAME: GenAIOperationName.DECIDE,
             },
         ) as span:
             if model is not None:
@@ -334,7 +334,7 @@ def _wrap_system_one_async(f: "Callable[..., Any]") -> "Callable[..., Any]":
                 ATTRIBUTE.SENTRY_OP: OP.GEN_AI_DECIDE,
                 ATTRIBUTE.SENTRY_ORIGIN: TypeSafeIntegration.origin,
                 ATTRIBUTE.GEN_AI_PROVIDER_NAME: "typesafe",
-                ATTRIBUTE.GEN_AI_OPERATION_NAME: "decide",
+                ATTRIBUTE.GEN_AI_OPERATION_NAME: GenAIOperationName.DECIDE,
             },
         ) as span:
             if model is not None:

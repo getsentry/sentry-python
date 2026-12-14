@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 
 
 import sentry_sdk
+from sentry_sdk.consts import GenAIOperationName
 from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
 from sentry_sdk.utils import (
     capture_internal_exceptions,
@@ -182,7 +183,7 @@ def _wrap_chat(f: "Callable[..., Any]", streaming: bool) -> "Callable[..., Any]"
             name="cohere.client.Chat",
             attributes={
                 ATTRIBUTE.SENTRY_OP: consts.OP.GEN_AI_CHAT,
-                ATTRIBUTE.GEN_AI_OPERATION_NAME: "chat",
+                ATTRIBUTE.GEN_AI_OPERATION_NAME: GenAIOperationName.CHAT,
                 ATTRIBUTE.SENTRY_ORIGIN: CohereIntegration.origin,
             },
         )
@@ -277,7 +278,7 @@ def _wrap_embed(f: "Callable[..., Any]") -> "Callable[..., Any]":
             name="Cohere Embedding Creation",
             attributes={
                 ATTRIBUTE.SENTRY_OP: consts.OP.GEN_AI_EMBEDDINGS,
-                ATTRIBUTE.GEN_AI_OPERATION_NAME: "embeddings",
+                ATTRIBUTE.GEN_AI_OPERATION_NAME: GenAIOperationName.EMBEDDINGS,
                 ATTRIBUTE.SENTRY_ORIGIN: CohereIntegration.origin,
             },
         ) as span:

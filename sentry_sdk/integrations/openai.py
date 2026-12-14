@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, cast
 from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
+from sentry_sdk.consts import GenAIOperationName
 from sentry_sdk import consts
 from sentry_sdk.ai._openai_completions_api import (
     _get_system_instructions as _get_system_instructions_completions,
@@ -357,7 +358,7 @@ def _set_responses_api_input_data(
     kwargs: "dict[str, Any]",
     integration: "OpenAIIntegration",
 ) -> None:
-    set_data_normalized(span, ATTRIBUTE.GEN_AI_OPERATION_NAME, "chat")
+    set_data_normalized(span, ATTRIBUTE.GEN_AI_OPERATION_NAME, GenAIOperationName.CHAT)
 
     model = kwargs.get("model")
     if model is not None:
@@ -473,7 +474,7 @@ def _set_completions_api_input_data(
     kwargs: "dict[str, Any]",
     integration: "OpenAIIntegration",
 ) -> None:
-    set_data_normalized(span, ATTRIBUTE.GEN_AI_OPERATION_NAME, "chat")
+    set_data_normalized(span, ATTRIBUTE.GEN_AI_OPERATION_NAME, GenAIOperationName.CHAT)
 
     model = kwargs.get("model")
     if model is not None:
@@ -567,7 +568,7 @@ def _set_embeddings_input_data(
     integration: "OpenAIIntegration",
 ) -> None:
 
-    set_data_normalized(span, ATTRIBUTE.GEN_AI_OPERATION_NAME, "embeddings")
+    set_data_normalized(span, ATTRIBUTE.GEN_AI_OPERATION_NAME, GenAIOperationName.EMBEDDINGS)
 
     model = kwargs.get("model")
     if model is not None:

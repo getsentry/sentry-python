@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, cast
 from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
-from sentry_sdk.consts import OP
+from sentry_sdk.consts import OP, GenAIOperationName
 from sentry_sdk.integrations import DidNotEnable
 from sentry_sdk.integrations.boto3._services.base import _ServiceExtension
 from sentry_sdk.traces import SpanStatus, StreamedSpan
@@ -623,7 +623,7 @@ class _BedrockExtension(_ServiceExtension):
 
         attributes: "Attributes" = {
             ATTRIBUTE.GEN_AI_PROVIDER_NAME: "aws.bedrock",
-            ATTRIBUTE.GEN_AI_OPERATION_NAME: "chat",
+            ATTRIBUTE.GEN_AI_OPERATION_NAME: GenAIOperationName.CHAT,
             ATTRIBUTE.GEN_AI_RESPONSE_STREAMING: ctx.operation_name == "ConverseStream",
         }
 
