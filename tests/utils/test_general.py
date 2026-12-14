@@ -611,3 +611,30 @@ def test_normalize_data_with_pydantic_class():
     # Test with dict containing class
     result = _normalize_data({"schema": TestClass, "count": 5})
     assert result == {"schema": "<ClassType: TestClass>", "count": 5}
+
+
+def test_normalize_data_preserves_none():
+    from unittest.mock import MagicMock
+
+    from sentry_sdk.ai.utils import set_data_normalized
+
+    assert _normalize_data(None) is None
+    assert _normalize_data({"content": None, "role": "assistant"}) == {
+        "content": None,
+        "role": "assistant",
+    }
+    assert _normalize_data([None, "ok"]) == [None, "ok"]
+
+    span = MagicMock()
+    set_data_normalized(span, "gen_ai.response.text", None)
+    span.set_attribute.assert_not_called()
+
+    set_data_normalized(
+        span,
+        "gen_ai.response.text",
+        {"content": None, "role": "assistant"},
+    )
+    span.set_attribute.assert_called_once_with(
+        "gen_ai.response.text",
+        '{"content": null, "role": "assistant"}',
+    )

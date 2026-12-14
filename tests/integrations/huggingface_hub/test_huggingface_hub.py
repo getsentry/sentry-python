@@ -1165,7 +1165,7 @@ def test_chat_completion_with_tools(
         '[{"role": "user", "content": "What is the weather in Paris?"}]'
     )
     expected_data[ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS] = (
-        '[{"function": {"arguments": {"location": "Paris"}, "name": "get_weather", "description": "None"}, "id": "call_123", "type": "function"}]'
+        '[{"function": {"arguments": {"location": "Paris"}, "name": "get_weather", "description": null}, "id": "call_123", "type": "function"}]'
     )
 
     assert span["attributes"] == ApproxDict(expected_data)
@@ -1340,7 +1340,7 @@ def test_chat_completion_streaming_with_tools(
     )
     expected_data[ATTRIBUTE.GEN_AI_RESPONSE_TEXT] = "response with tool calls follows"
     expected_data[ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS] = (
-        '[{"function": {"arguments": {"location": "Paris"}, "name": "get_weather"}, "id": "call_123", "type": "function", "index": "None"}]'
+        '[{"function": {"arguments": {"location": "Paris"}, "name": "get_weather"}, "id": "call_123", "type": "function", "index": null}]'
     )
 
     assert span["attributes"] == ApproxDict(expected_data)
@@ -1665,7 +1665,7 @@ def test_chat_completion_data_collection_tools(
     expected_values = {
         ATTRIBUTE.GEN_AI_REQUEST_AVAILABLE_TOOLS: '[{"type": "function", "function": {"name": "get_weather", "description": "Get current weather", "parameters": {"type": "object", "properties": {"location": {"type": "string"}}, "required": ["location"]}}}]',
         ATTRIBUTE.GEN_AI_REQUEST_MESSAGES: '[{"role": "user", "content": "What is the weather in Paris?"}]',
-        ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS: '[{"function": {"arguments": {"location": "Paris"}, "name": "get_weather", "description": "None"}, "id": "call_123", "type": "function"}]',
+        ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS: '[{"function": {"arguments": {"location": "Paris"}, "name": "get_weather", "description": null}, "id": "call_123", "type": "function"}]',
     }
 
     for key in expected_present:
@@ -1756,7 +1756,7 @@ def test_chat_completion_streaming_data_collection_tools(
     expected_values = {
         ATTRIBUTE.GEN_AI_REQUEST_AVAILABLE_TOOLS: '[{"type": "function", "function": {"name": "get_weather", "description": "Get current weather", "parameters": {"type": "object", "properties": {"location": {"type": "string"}}, "required": ["location"]}}}]',
         ATTRIBUTE.GEN_AI_REQUEST_MESSAGES: '[{"role": "user", "content": "What is the weather in Paris?"}]',
-        ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS: '[{"function": {"arguments": {"location": "Paris"}, "name": "get_weather"}, "id": "call_123", "type": "function", "index": "None"}]',
+        ATTRIBUTE.GEN_AI_RESPONSE_TOOL_CALLS: '[{"function": {"arguments": {"location": "Paris"}, "name": "get_weather"}, "id": "call_123", "type": "function", "index": null}]',
         ATTRIBUTE.GEN_AI_RESPONSE_TEXT: "response with tool calls follows",
     }
 

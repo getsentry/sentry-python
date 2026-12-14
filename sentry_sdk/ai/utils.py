@@ -423,6 +423,9 @@ def transform_content_part(
 
 
 def _normalize_data(data: "Any", unpack: bool = True) -> "Any":
+    if data is None:
+        return None
+
     # convert pydantic data (e.g. OpenAI v1+) to json compatible format
     if hasattr(data, "model_dump"):
         # Check if it's a class (type) rather than an instance
@@ -456,7 +459,7 @@ def set_data_normalized(
     normalized = _normalize_data(value, unpack=unpack)
     if isinstance(normalized, (int, float, bool, str)):
         span.set_attribute(key, normalized)
-    else:
+    elif normalized is not None:
         span.set_attribute(key, json.dumps(normalized))
 
 
