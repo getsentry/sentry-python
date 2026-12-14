@@ -1,8 +1,15 @@
+import inspect
 import json
 from unittest import mock
 
+import httpx
 import pytest
 from sentry_conventions.attributes import ATTRIBUTE
+
+try:
+    import httpx2
+except ImportError:
+    httpx2 = None  # type: ignore[assignment]
 
 import sentry_sdk
 
@@ -16,6 +23,21 @@ except ImportError:
 
 
 from anthropic import Anthropic, AnthropicError, AsyncAnthropic
+
+try:
+    from anthropic import DefaultHttpxClient
+except ImportError:
+    DefaultHttpxClient = None  # type: ignore[assignment, misc]
+
+_ANTHROPIC_HTTPX = (
+    httpx2
+    if (
+        httpx2 is not None
+        and DefaultHttpxClient is not None
+        and issubclass(DefaultHttpxClient, httpx2.Client)
+    )
+    else httpx
+)
 from anthropic.types import MessageDeltaUsage, TextDelta, Usage
 from anthropic.types.content_block_delta_event import ContentBlockDeltaEvent
 from anthropic.types.content_block_start_event import ContentBlockStartEvent
@@ -5778,3 +5800,554 @@ def test_stream_messages_reasoning_tokens(
     assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 50
     assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 150
     assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS_REASONING] == 15
+
+
+def test_messages_with_raw_response_sync(
+    sentry_init,
+    capture_items,
+):
+    sentry_init(
+        integrations=[AnthropicIntegration()],
+        auto_enabling_integrations=False,
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+        data_collection={"gen_ai": {"inputs": True, "outputs": True}},
+    )
+
+    body = json.dumps(
+        {
+            "id": "msg_raw_sync",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-sonnet-4-5",
+            "content": [{"type": "text", "text": "hello raw sync"}],
+            "stop_reason": "end_turn",
+            "stop_sequence": None,
+            "usage": {"input_tokens": 7, "output_tokens": 3},
+        }
+    ).encode("utf-8")
+
+    client = Anthropic(
+        api_key="z",
+        http_client=_ANTHROPIC_HTTPX.Client(
+            transport=_ANTHROPIC_HTTPX.MockTransport(
+                lambda _req: _ANTHROPIC_HTTPX.Response(
+                    200,
+                    content=iter([body]),
+                    headers={"content-type": "application/json"},
+                )
+            )
+        ),
+    )
+    items = capture_items("span")
+
+    raw_response = client.messages.with_raw_response.create(
+        max_tokens=10,
+        messages=[{"role": "user", "content": "hello"}],
+        model="claude-sonnet-4-5",
+    )
+    parsed = raw_response.parse()
+
+    assert parsed.id == "msg_raw_sync"
+    sentry_sdk.flush()
+    (span,) = (item.payload for item in items)
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT
+    assert span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_MODEL] == "claude-sonnet-4-5"
+    assert span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_ID] == "msg_raw_sync"
+    assert span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_FINISH_REASONS] == ["end_turn"]
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 7
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 3
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 10
+    assert json.loads(span["attributes"][ATTRIBUTE.GEN_AI_OUTPUT_MESSAGES]) == [
+        {"role": "assistant", "parts": [{"type": "text", "content": "hello raw sync"}]}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_messages_with_raw_response_async(
+    sentry_init,
+    capture_items,
+    async_iterator,
+):
+    sentry_init(
+        integrations=[AnthropicIntegration()],
+        auto_enabling_integrations=False,
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+        data_collection={"gen_ai": {"inputs": True, "outputs": True}},
+    )
+
+    body = json.dumps(
+        {
+            "id": "msg_raw_async",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-sonnet-4-5",
+            "content": [{"type": "text", "text": "hello raw async"}],
+            "stop_reason": "end_turn",
+            "stop_sequence": None,
+            "usage": {"input_tokens": 11, "output_tokens": 4},
+        }
+    ).encode("utf-8")
+
+    client = AsyncAnthropic(
+        api_key="z",
+        http_client=_ANTHROPIC_HTTPX.AsyncClient(
+            transport=_ANTHROPIC_HTTPX.MockTransport(
+                lambda _req: _ANTHROPIC_HTTPX.Response(
+                    200,
+                    content=async_iterator([body]),
+                    headers={"content-type": "application/json"},
+                )
+            )
+        ),
+    )
+    items = capture_items("span")
+
+    raw_response = await client.messages.with_raw_response.create(
+        max_tokens=10,
+        messages=[{"role": "user", "content": "hello"}],
+        model="claude-sonnet-4-5",
+    )
+    parsed = raw_response.parse()
+    if inspect.isawaitable(parsed):
+        parsed = await parsed
+
+    assert parsed.id == "msg_raw_async"
+    sentry_sdk.flush()
+    (span,) = (item.payload for item in items)
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT
+    assert span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_MODEL] == "claude-sonnet-4-5"
+    assert span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_ID] == "msg_raw_async"
+    assert span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_FINISH_REASONS] == ["end_turn"]
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 11
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 4
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 15
+    assert json.loads(span["attributes"][ATTRIBUTE.GEN_AI_OUTPUT_MESSAGES]) == [
+        {"role": "assistant", "parts": [{"type": "text", "content": "hello raw async"}]}
+    ]
+
+
+def test_messages_with_streaming_response_sync(
+    sentry_init,
+    capture_items,
+):
+    sentry_init(
+        integrations=[AnthropicIntegration()],
+        auto_enabling_integrations=False,
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+        data_collection={"gen_ai": {"inputs": True, "outputs": True}},
+    )
+
+    body = json.dumps(
+        {
+            "id": "msg_stream_sync",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-sonnet-4-5",
+            "content": [{"type": "text", "text": "hello streaming sync"}],
+            "stop_reason": "end_turn",
+            "stop_sequence": None,
+            "usage": {"input_tokens": 8, "output_tokens": 5},
+        }
+    ).encode("utf-8")
+
+    client = Anthropic(
+        api_key="z",
+        http_client=_ANTHROPIC_HTTPX.Client(
+            transport=_ANTHROPIC_HTTPX.MockTransport(
+                lambda _req: _ANTHROPIC_HTTPX.Response(
+                    200,
+                    content=iter([body]),
+                    headers={"content-type": "application/json"},
+                )
+            )
+        ),
+    )
+    items = capture_items("span")
+
+    with client.messages.with_streaming_response.create(
+        max_tokens=10,
+        messages=[{"role": "user", "content": "hello"}],
+        model="claude-sonnet-4-5",
+    ) as streaming_response:
+        assert not streaming_response.http_response.is_stream_consumed
+        parsed = streaming_response.parse()
+        assert streaming_response.parse() is parsed
+
+    assert parsed.id == "msg_stream_sync"
+    sentry_sdk.flush()
+    (span,) = (item.payload for item in items)
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT
+    assert span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_MODEL] == "claude-sonnet-4-5"
+    assert span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_ID] == "msg_stream_sync"
+    assert span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_FINISH_REASONS] == ["end_turn"]
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 8
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 5
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 13
+    assert json.loads(span["attributes"][ATTRIBUTE.GEN_AI_OUTPUT_MESSAGES]) == [
+        {
+            "role": "assistant",
+            "parts": [{"type": "text", "content": "hello streaming sync"}],
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_messages_with_streaming_response_async(
+    sentry_init,
+    capture_items,
+    async_iterator,
+):
+    sentry_init(
+        integrations=[AnthropicIntegration()],
+        auto_enabling_integrations=False,
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+        data_collection={"gen_ai": {"inputs": True, "outputs": True}},
+    )
+
+    body = json.dumps(
+        {
+            "id": "msg_stream_async",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-sonnet-4-5",
+            "content": [{"type": "text", "text": "hello streaming async"}],
+            "stop_reason": "end_turn",
+            "stop_sequence": None,
+            "usage": {"input_tokens": 9, "output_tokens": 6},
+        }
+    ).encode("utf-8")
+
+    client = AsyncAnthropic(
+        api_key="z",
+        http_client=_ANTHROPIC_HTTPX.AsyncClient(
+            transport=_ANTHROPIC_HTTPX.MockTransport(
+                lambda _req: _ANTHROPIC_HTTPX.Response(
+                    200,
+                    content=async_iterator([body]),
+                    headers={"content-type": "application/json"},
+                )
+            )
+        ),
+    )
+    items = capture_items("span")
+
+    async with client.messages.with_streaming_response.create(
+        max_tokens=10,
+        messages=[{"role": "user", "content": "hello"}],
+        model="claude-sonnet-4-5",
+    ) as streaming_response:
+        assert not streaming_response.http_response.is_stream_consumed
+        parsed = await streaming_response.parse()
+        assert await streaming_response.parse() is parsed
+
+    assert parsed.id == "msg_stream_async"
+    sentry_sdk.flush()
+    (span,) = (item.payload for item in items)
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT
+    assert span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_MODEL] == "claude-sonnet-4-5"
+    assert span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_ID] == "msg_stream_async"
+    assert span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_FINISH_REASONS] == ["end_turn"]
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 9
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 6
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 15
+    assert json.loads(span["attributes"][ATTRIBUTE.GEN_AI_OUTPUT_MESSAGES]) == [
+        {
+            "role": "assistant",
+            "parts": [{"type": "text", "content": "hello streaming async"}],
+        }
+    ]
+
+
+def test_messages_with_streaming_response_closed_without_parse(
+    sentry_init,
+    capture_items,
+):
+    sentry_init(
+        integrations=[AnthropicIntegration()],
+        auto_enabling_integrations=False,
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+    )
+
+    body = b'{"id": "msg_unparsed"}'
+
+    client = Anthropic(
+        api_key="z",
+        http_client=_ANTHROPIC_HTTPX.Client(
+            transport=_ANTHROPIC_HTTPX.MockTransport(
+                lambda _req: _ANTHROPIC_HTTPX.Response(
+                    200,
+                    content=iter([body]),
+                    headers={"content-type": "application/json"},
+                )
+            )
+        ),
+    )
+    items = capture_items("span")
+
+    with client.messages.with_streaming_response.create(
+        max_tokens=10,
+        messages=[{"role": "user", "content": "hello"}],
+        model="claude-sonnet-4-5",
+    ) as streaming_response:
+        assert not streaming_response.http_response.is_stream_consumed
+        raw_bytes = streaming_response.read()
+
+    assert raw_bytes == body
+    sentry_sdk.flush()
+    (span,) = (item.payload for item in items)
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT
+    assert span["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MODEL] == "claude-sonnet-4-5"
+
+
+def test_messages_with_streaming_response_sse_stream_sync(
+    sentry_init,
+    capture_items,
+    server_side_event_chunks,
+    streaming_anthropic_text_response,
+):
+    sentry_init(
+        integrations=[AnthropicIntegration()],
+        auto_enabling_integrations=False,
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+        data_collection={"gen_ai": {"inputs": True, "outputs": True}},
+    )
+
+    chunks = list(server_side_event_chunks(streaming_anthropic_text_response))
+    client = Anthropic(
+        api_key="z",
+        http_client=_ANTHROPIC_HTTPX.Client(
+            transport=_ANTHROPIC_HTTPX.MockTransport(
+                lambda _req: _ANTHROPIC_HTTPX.Response(
+                    200,
+                    content=iter(chunks),
+                    headers={"content-type": "text/event-stream"},
+                )
+            )
+        ),
+    )
+    items = capture_items("span")
+
+    with client.messages.with_streaming_response.create(
+        max_tokens=10,
+        messages=[{"role": "user", "content": "hello"}],
+        model="claude-sonnet-4-5",
+        stream=True,
+    ) as streaming_response:
+        assert not streaming_response.http_response.is_stream_consumed
+        for _ in streaming_response.parse():
+            pass
+
+    sentry_sdk.flush()
+    (span,) = (item.payload for item in items)
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT
+    assert (
+        span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_ID]
+        == "msg_01XFDUDYJgAACzvnptvVoYEL"
+    )
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 10
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 10
+    assert json.loads(span["attributes"][ATTRIBUTE.GEN_AI_OUTPUT_MESSAGES]) == [
+        {"role": "assistant", "parts": [{"type": "text", "content": "Hi! I'm Claude!"}]}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_messages_with_streaming_response_parse_error_async(
+    sentry_init,
+    capture_items,
+    async_iterator,
+):
+    sentry_init(
+        integrations=[AnthropicIntegration()],
+        auto_enabling_integrations=False,
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+    )
+
+    client = AsyncAnthropic(
+        api_key="z",
+        http_client=_ANTHROPIC_HTTPX.AsyncClient(
+            transport=_ANTHROPIC_HTTPX.MockTransport(
+                lambda _req: _ANTHROPIC_HTTPX.Response(
+                    200,
+                    content=async_iterator([b"not-valid-json"]),
+                    headers={"content-type": "application/json"},
+                )
+            )
+        ),
+    )
+    items = capture_items("span")
+
+    with pytest.raises(json.JSONDecodeError):
+        async with client.messages.with_streaming_response.create(
+            max_tokens=10,
+            messages=[{"role": "user", "content": "hello"}],
+            model="claude-sonnet-4-5",
+        ) as streaming_response:
+            await streaming_response.parse()
+
+    sentry_sdk.flush()
+    (span,) = (item.payload for item in items)
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT
+    assert span["status"] == "error"
+
+
+@pytest.mark.asyncio
+async def test_messages_with_streaming_response_sse_stream_async(
+    sentry_init,
+    capture_items,
+    async_iterator,
+    server_side_event_chunks,
+    streaming_anthropic_text_response,
+):
+    sentry_init(
+        integrations=[AnthropicIntegration()],
+        auto_enabling_integrations=False,
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+        data_collection={"gen_ai": {"inputs": True, "outputs": True}},
+    )
+
+    chunks = list(server_side_event_chunks(streaming_anthropic_text_response))
+    client = AsyncAnthropic(
+        api_key="z",
+        http_client=_ANTHROPIC_HTTPX.AsyncClient(
+            transport=_ANTHROPIC_HTTPX.MockTransport(
+                lambda _req: _ANTHROPIC_HTTPX.Response(
+                    200,
+                    content=async_iterator(chunks),
+                    headers={"content-type": "text/event-stream"},
+                )
+            )
+        ),
+    )
+    items = capture_items("span")
+
+    async with client.messages.with_streaming_response.create(
+        max_tokens=10,
+        messages=[{"role": "user", "content": "hello"}],
+        model="claude-sonnet-4-5",
+        stream=True,
+    ) as streaming_response:
+        assert not streaming_response.http_response.is_stream_consumed
+        async for _ in await streaming_response.parse():
+            pass
+
+    sentry_sdk.flush()
+    (span,) = (item.payload for item in items)
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT
+    assert (
+        span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_ID]
+        == "msg_01XFDUDYJgAACzvnptvVoYEL"
+    )
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 10
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 10
+    assert json.loads(span["attributes"][ATTRIBUTE.GEN_AI_OUTPUT_MESSAGES]) == [
+        {"role": "assistant", "parts": [{"type": "text", "content": "Hi! I'm Claude!"}]}
+    ]
+
+
+def test_messages_with_raw_response_sse_stream_sync(
+    sentry_init,
+    capture_items,
+    server_side_event_chunks,
+    streaming_anthropic_text_response,
+):
+    sentry_init(
+        integrations=[AnthropicIntegration()],
+        auto_enabling_integrations=False,
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+        data_collection={"gen_ai": {"inputs": True, "outputs": True}},
+    )
+
+    chunks = list(server_side_event_chunks(streaming_anthropic_text_response))
+    client = Anthropic(
+        api_key="z",
+        http_client=_ANTHROPIC_HTTPX.Client(
+            transport=_ANTHROPIC_HTTPX.MockTransport(
+                lambda _req: _ANTHROPIC_HTTPX.Response(
+                    200,
+                    content=iter(chunks),
+                    headers={"content-type": "text/event-stream"},
+                )
+            )
+        ),
+    )
+    items = capture_items("span")
+
+    raw_response = client.messages.with_raw_response.create(
+        max_tokens=10,
+        messages=[{"role": "user", "content": "hello"}],
+        model="claude-sonnet-4-5",
+        stream=True,
+    )
+    for _ in raw_response.parse():
+        pass
+
+    sentry_sdk.flush()
+    (span,) = (item.payload for item in items)
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT
+    assert (
+        span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_ID]
+        == "msg_01XFDUDYJgAACzvnptvVoYEL"
+    )
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 10
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 10
+
+
+def test_messages_with_streaming_response_parse_to_dict(
+    sentry_init,
+    capture_items,
+):
+    sentry_init(
+        integrations=[AnthropicIntegration()],
+        auto_enabling_integrations=False,
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+    )
+
+    body = json.dumps(
+        {
+            "id": "msg_dict",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-sonnet-4-5",
+            "content": [{"type": "text", "text": "hello dict"}],
+            "stop_reason": "end_turn",
+            "stop_sequence": None,
+            "usage": {"input_tokens": 3, "output_tokens": 2},
+        }
+    ).encode("utf-8")
+    client = Anthropic(
+        api_key="z",
+        http_client=_ANTHROPIC_HTTPX.Client(
+            transport=_ANTHROPIC_HTTPX.MockTransport(
+                lambda _req: _ANTHROPIC_HTTPX.Response(
+                    200,
+                    content=iter([body]),
+                    headers={"content-type": "application/json"},
+                )
+            )
+        ),
+    )
+    items = capture_items("span")
+
+    with client.messages.with_streaming_response.create(
+        max_tokens=10,
+        messages=[{"role": "user", "content": "hello"}],
+        model="claude-sonnet-4-5",
+    ) as streaming_response:
+        parsed = streaming_response.parse(to=object)
+
+    assert isinstance(parsed, dict)
+    assert parsed["id"] == "msg_dict"
+    sentry_sdk.flush()
+    (span,) = (item.payload for item in items)
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT

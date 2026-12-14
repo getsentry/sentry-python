@@ -1,7 +1,14 @@
+import inspect
 import json
 
+import httpx
 import pytest
 from sentry_conventions.attributes import ATTRIBUTE
+
+try:
+    import httpx2
+except ImportError:
+    httpx2 = None  # type: ignore[assignment]
 
 import sentry_sdk
 from sentry_sdk.utils import package_version
@@ -17,6 +24,21 @@ except ImportError:
     Omit = None  # type: ignore[assignment, misc]
 
 from openai import AsyncOpenAI, AsyncStream, OpenAI, OpenAIError, Stream
+
+try:
+    from openai import DefaultHttpxClient
+except ImportError:
+    DefaultHttpxClient = None  # type: ignore[assignment, misc]
+
+_OPENAI_HTTPX = (
+    httpx2
+    if (
+        httpx2 is not None
+        and DefaultHttpxClient is not None
+        and issubclass(DefaultHttpxClient, httpx2.Client)
+    )
+    else httpx
+)
 from openai.types import CompletionUsage, CreateEmbeddingResponse, Embedding
 from openai.types.chat import (
     ChatCompletion,
@@ -4530,3 +4552,872 @@ async def test_streaming_responses_api_ttft_async(
 
     assert isinstance(ttft, float)
     assert ttft > 0
+
+
+@pytest.mark.skipif(
+    OPENAI_VERSION < (1, 8, 0),
+    reason="with_raw_response and with_streaming_response require openai >= 1.8.0",
+)
+def test_chat_completions_with_raw_response_sync(
+    sentry_init,
+    capture_items,
+):
+    sentry_init(
+        integrations=[OpenAIIntegration()],
+        auto_enabling_integrations=False,
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+        data_collection={"gen_ai": {"inputs": True, "outputs": True}},
+    )
+
+    body = json.dumps(
+        {
+            "id": "chatcmpl-raw-sync",
+            "object": "chat.completion",
+            "created": 10000000,
+            "model": "gpt-4o",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "hello raw sync"},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 12, "completion_tokens": 5, "total_tokens": 17},
+        }
+    ).encode("utf-8")
+
+    client = OpenAI(
+        api_key="z",
+        http_client=_OPENAI_HTTPX.Client(
+            transport=_OPENAI_HTTPX.MockTransport(
+                lambda _req: _OPENAI_HTTPX.Response(
+                    200,
+                    content=iter([body]),
+                    headers={"content-type": "application/json"},
+                )
+            )
+        ),
+    )
+    items = capture_items("span")
+
+    raw_response = client.chat.completions.with_raw_response.create(
+        model="gpt-4o",
+        messages=[{"role": "user", "content": "hello"}],
+    )
+    parsed = raw_response.parse()
+
+    assert parsed.id == "chatcmpl-raw-sync"
+    sentry_sdk.flush()
+    (span,) = (item.payload for item in items)
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT
+    assert span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_MODEL] == "gpt-4o"
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 12
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 5
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 17
+    assert "hello raw sync" in span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_TEXT]
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    OPENAI_VERSION < (1, 8, 0),
+    reason="with_raw_response and with_streaming_response require openai >= 1.8.0",
+)
+async def test_chat_completions_with_raw_response_async(
+    sentry_init,
+    capture_items,
+    async_iterator,
+):
+    sentry_init(
+        integrations=[OpenAIIntegration()],
+        auto_enabling_integrations=False,
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+        data_collection={"gen_ai": {"inputs": True, "outputs": True}},
+    )
+
+    body = json.dumps(
+        {
+            "id": "chatcmpl-raw-async",
+            "object": "chat.completion",
+            "created": 10000000,
+            "model": "gpt-4o",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "hello raw async"},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 14, "completion_tokens": 6, "total_tokens": 20},
+        }
+    ).encode("utf-8")
+
+    client = AsyncOpenAI(
+        api_key="z",
+        http_client=_OPENAI_HTTPX.AsyncClient(
+            transport=_OPENAI_HTTPX.MockTransport(
+                lambda _req: _OPENAI_HTTPX.Response(
+                    200,
+                    content=async_iterator([body]),
+                    headers={"content-type": "application/json"},
+                )
+            )
+        ),
+    )
+    items = capture_items("span")
+
+    raw_response = await client.chat.completions.with_raw_response.create(
+        model="gpt-4o",
+        messages=[{"role": "user", "content": "hello"}],
+    )
+    parsed = raw_response.parse()
+    if inspect.isawaitable(parsed):
+        parsed = await parsed
+
+    assert parsed.id == "chatcmpl-raw-async"
+    sentry_sdk.flush()
+    (span,) = (item.payload for item in items)
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT
+    assert span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_MODEL] == "gpt-4o"
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 14
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 6
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 20
+    assert "hello raw async" in span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_TEXT]
+
+
+@pytest.mark.skipif(
+    OPENAI_VERSION < (1, 8, 0),
+    reason="with_raw_response and with_streaming_response require openai >= 1.8.0",
+)
+def test_chat_completions_with_streaming_response_sync(
+    sentry_init,
+    capture_items,
+):
+    sentry_init(
+        integrations=[OpenAIIntegration()],
+        auto_enabling_integrations=False,
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+        data_collection={"gen_ai": {"inputs": True, "outputs": True}},
+    )
+
+    body = json.dumps(
+        {
+            "id": "chatcmpl-stream-sync",
+            "object": "chat.completion",
+            "created": 10000000,
+            "model": "gpt-4o",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {
+                        "role": "assistant",
+                        "content": "hello streaming sync",
+                    },
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 15, "completion_tokens": 7, "total_tokens": 22},
+        }
+    ).encode("utf-8")
+
+    client = OpenAI(
+        api_key="z",
+        http_client=_OPENAI_HTTPX.Client(
+            transport=_OPENAI_HTTPX.MockTransport(
+                lambda _req: _OPENAI_HTTPX.Response(
+                    200,
+                    content=iter([body]),
+                    headers={"content-type": "application/json"},
+                )
+            )
+        ),
+    )
+    items = capture_items("span")
+
+    with client.chat.completions.with_streaming_response.create(
+        model="gpt-4o",
+        messages=[{"role": "user", "content": "hello"}],
+    ) as streaming_response:
+        assert not streaming_response.http_response.is_stream_consumed
+        parsed = streaming_response.parse()
+        assert streaming_response.parse() is parsed
+
+    assert parsed.id == "chatcmpl-stream-sync"
+    sentry_sdk.flush()
+    (span,) = (item.payload for item in items)
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT
+    assert span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_MODEL] == "gpt-4o"
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 15
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 7
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 22
+    assert "hello streaming sync" in span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_TEXT]
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    OPENAI_VERSION < (1, 8, 0),
+    reason="with_raw_response and with_streaming_response require openai >= 1.8.0",
+)
+async def test_chat_completions_with_streaming_response_async(
+    sentry_init,
+    capture_items,
+    async_iterator,
+):
+    sentry_init(
+        integrations=[OpenAIIntegration()],
+        auto_enabling_integrations=False,
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+        data_collection={"gen_ai": {"inputs": True, "outputs": True}},
+    )
+
+    body = json.dumps(
+        {
+            "id": "chatcmpl-stream-async",
+            "object": "chat.completion",
+            "created": 10000000,
+            "model": "gpt-4o",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {
+                        "role": "assistant",
+                        "content": "hello streaming async",
+                    },
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 16, "completion_tokens": 8, "total_tokens": 24},
+        }
+    ).encode("utf-8")
+
+    client = AsyncOpenAI(
+        api_key="z",
+        http_client=_OPENAI_HTTPX.AsyncClient(
+            transport=_OPENAI_HTTPX.MockTransport(
+                lambda _req: _OPENAI_HTTPX.Response(
+                    200,
+                    content=async_iterator([body]),
+                    headers={"content-type": "application/json"},
+                )
+            )
+        ),
+    )
+    items = capture_items("span")
+
+    async with client.chat.completions.with_streaming_response.create(
+        model="gpt-4o",
+        messages=[{"role": "user", "content": "hello"}],
+    ) as streaming_response:
+        assert not streaming_response.http_response.is_stream_consumed
+        parsed = await streaming_response.parse()
+        assert await streaming_response.parse() is parsed
+
+    assert parsed.id == "chatcmpl-stream-async"
+    sentry_sdk.flush()
+    (span,) = (item.payload for item in items)
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT
+    assert span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_MODEL] == "gpt-4o"
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 16
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 8
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 24
+    assert "hello streaming async" in span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_TEXT]
+
+
+@pytest.mark.skipif(
+    OPENAI_VERSION < (1, 8, 0),
+    reason="with_raw_response and with_streaming_response require openai >= 1.8.0",
+)
+def test_chat_completions_with_streaming_response_closed_without_parse(
+    sentry_init,
+    capture_items,
+):
+    sentry_init(
+        integrations=[OpenAIIntegration()],
+        auto_enabling_integrations=False,
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+    )
+
+    body = b'{"id": "chatcmpl-unparsed"}'
+
+    client = OpenAI(
+        api_key="z",
+        http_client=_OPENAI_HTTPX.Client(
+            transport=_OPENAI_HTTPX.MockTransport(
+                lambda _req: _OPENAI_HTTPX.Response(
+                    200,
+                    content=iter([body]),
+                    headers={"content-type": "application/json"},
+                )
+            )
+        ),
+    )
+    items = capture_items("span")
+
+    with client.chat.completions.with_streaming_response.create(
+        model="gpt-4o",
+        messages=[{"role": "user", "content": "hello"}],
+    ) as streaming_response:
+        assert not streaming_response.http_response.is_stream_consumed
+        raw_bytes = streaming_response.read()
+
+    assert raw_bytes == body
+    sentry_sdk.flush()
+    (span,) = (item.payload for item in items)
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT
+    assert span["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MODEL] == "gpt-4o"
+
+
+@pytest.mark.skipif(
+    OPENAI_VERSION < (1, 8, 0),
+    reason="with_raw_response and with_streaming_response require openai >= 1.8.0",
+)
+def test_chat_completions_with_streaming_response_sse_stream_sync(
+    sentry_init,
+    capture_items,
+    server_side_event_chunks,
+    streaming_chat_completions_model_response,
+):
+    sentry_init(
+        integrations=[OpenAIIntegration()],
+        auto_enabling_integrations=False,
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+        data_collection={"gen_ai": {"inputs": True, "outputs": True}},
+    )
+
+    chunks = list(
+        server_side_event_chunks(
+            streaming_chat_completions_model_response(
+                usage=CompletionUsage(
+                    prompt_tokens=10, completion_tokens=5, total_tokens=15
+                ),
+                message_contents=iter(["Hello", " world"]),
+            ),
+            include_event_type=False,
+        )
+    )
+
+    client = OpenAI(
+        api_key="z",
+        http_client=_OPENAI_HTTPX.Client(
+            transport=_OPENAI_HTTPX.MockTransport(
+                lambda _req: _OPENAI_HTTPX.Response(
+                    200,
+                    content=iter(chunks),
+                    headers={"content-type": "text/event-stream"},
+                )
+            )
+        ),
+    )
+    items = capture_items("span")
+
+    with client.chat.completions.with_streaming_response.create(
+        model="gpt-3.5-turbo",
+        messages=[{"role": "user", "content": "hello"}],
+        stream=True,
+    ) as streaming_response:
+        assert not streaming_response.http_response.is_stream_consumed
+        for _ in streaming_response.parse():
+            pass
+
+    sentry_sdk.flush()
+    (span,) = (item.payload for item in items)
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 10
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 5
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 15
+    assert "Hello world" in span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_TEXT]
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    OPENAI_VERSION < (1, 8, 0),
+    reason="with_raw_response and with_streaming_response require openai >= 1.8.0",
+)
+async def test_chat_completions_with_streaming_response_parse_error_async(
+    sentry_init,
+    capture_items,
+    async_iterator,
+):
+    sentry_init(
+        integrations=[OpenAIIntegration()],
+        auto_enabling_integrations=False,
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+    )
+
+    client = AsyncOpenAI(
+        api_key="z",
+        http_client=_OPENAI_HTTPX.AsyncClient(
+            transport=_OPENAI_HTTPX.MockTransport(
+                lambda _req: _OPENAI_HTTPX.Response(
+                    200,
+                    content=async_iterator([b"not-valid-json"]),
+                    headers={"content-type": "application/json"},
+                )
+            )
+        ),
+    )
+    items = capture_items("span")
+
+    with pytest.raises(json.JSONDecodeError):
+        async with client.chat.completions.with_streaming_response.create(
+            model="gpt-4o",
+            messages=[{"role": "user", "content": "hello"}],
+        ) as streaming_response:
+            await streaming_response.parse()
+
+    sentry_sdk.flush()
+    (span,) = (item.payload for item in items)
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT
+    assert span["status"] == "error"
+
+
+@pytest.mark.skipif(
+    SKIP_RESPONSES_TESTS or OPENAI_VERSION < (1, 8, 0),
+    reason="Responses API or raw/streaming response wrappers not available",
+)
+def test_responses_with_raw_and_streaming_response_sync(
+    sentry_init,
+    capture_items,
+):
+    sentry_init(
+        integrations=[OpenAIIntegration()],
+        auto_enabling_integrations=False,
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+        data_collection={"gen_ai": {"inputs": True, "outputs": True}},
+    )
+
+    body = json.dumps(
+        EXAMPLE_RESPONSE.model_dump(by_alias=True, exclude_none=True)
+    ).encode("utf-8")
+
+    client = OpenAI(
+        api_key="z",
+        http_client=_OPENAI_HTTPX.Client(
+            transport=_OPENAI_HTTPX.MockTransport(
+                lambda _req: _OPENAI_HTTPX.Response(
+                    200,
+                    content=iter([body]),
+                    headers={"content-type": "application/json"},
+                )
+            )
+        ),
+    )
+    items = capture_items("span")
+
+    raw_response = client.responses.with_raw_response.create(
+        model="response-model-id",
+        input="hello",
+    )
+    assert raw_response.parse().id == "chat-id"
+
+    with client.responses.with_streaming_response.create(
+        model="response-model-id",
+        input="hello",
+    ) as streaming_response:
+        assert not streaming_response.http_response.is_stream_consumed
+        assert streaming_response.parse().id == "chat-id"
+
+    sentry_sdk.flush()
+    raw_span, streaming_span = (item.payload for item in items)
+    for span in (raw_span, streaming_span):
+        assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT
+        assert (
+            span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_MODEL] == "response-model-id"
+        )
+        assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 20
+        assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 10
+        assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 30
+        assert (
+            "the model response" in span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_TEXT]
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    SKIP_RESPONSES_TESTS or OPENAI_VERSION < (1, 8, 0),
+    reason="Responses API or raw/streaming response wrappers not available",
+)
+async def test_responses_with_raw_and_streaming_response_async(
+    sentry_init,
+    capture_items,
+    async_iterator,
+):
+    sentry_init(
+        integrations=[OpenAIIntegration()],
+        auto_enabling_integrations=False,
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+        data_collection={"gen_ai": {"inputs": True, "outputs": True}},
+    )
+
+    body = json.dumps(
+        EXAMPLE_RESPONSE.model_dump(by_alias=True, exclude_none=True)
+    ).encode("utf-8")
+
+    client = AsyncOpenAI(
+        api_key="z",
+        http_client=_OPENAI_HTTPX.AsyncClient(
+            transport=_OPENAI_HTTPX.MockTransport(
+                lambda _req: _OPENAI_HTTPX.Response(
+                    200,
+                    content=async_iterator([body]),
+                    headers={"content-type": "application/json"},
+                )
+            )
+        ),
+    )
+    items = capture_items("span")
+
+    raw_response = await client.responses.with_raw_response.create(
+        model="response-model-id",
+        input="hello",
+    )
+    parsed = raw_response.parse()
+    if inspect.isawaitable(parsed):
+        parsed = await parsed
+    assert parsed.id == "chat-id"
+
+    async with client.responses.with_streaming_response.create(
+        model="response-model-id",
+        input="hello",
+    ) as streaming_response:
+        assert not streaming_response.http_response.is_stream_consumed
+        parsed_stream = await streaming_response.parse()
+        assert parsed_stream.id == "chat-id"
+
+    sentry_sdk.flush()
+    raw_span, streaming_span = (item.payload for item in items)
+    for span in (raw_span, streaming_span):
+        assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT
+        assert (
+            span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_MODEL] == "response-model-id"
+        )
+        assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 20
+        assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 10
+        assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 30
+        assert (
+            "the model response" in span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_TEXT]
+        )
+
+
+@pytest.mark.skipif(
+    OPENAI_VERSION < (1, 8, 0),
+    reason="with_raw_response and with_streaming_response require openai >= 1.8.0",
+)
+def test_embeddings_with_raw_and_streaming_response_sync(
+    sentry_init,
+    capture_items,
+):
+    sentry_init(
+        integrations=[OpenAIIntegration()],
+        auto_enabling_integrations=False,
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+    )
+
+    body = json.dumps(
+        {
+            "object": "list",
+            "data": [{"object": "embedding", "index": 0, "embedding": [0.1, 0.2]}],
+            "model": "text-embedding-3-small",
+            "usage": {"prompt_tokens": 9, "total_tokens": 9},
+        }
+    ).encode("utf-8")
+
+    client = OpenAI(
+        api_key="z",
+        http_client=_OPENAI_HTTPX.Client(
+            transport=_OPENAI_HTTPX.MockTransport(
+                lambda _req: _OPENAI_HTTPX.Response(
+                    200,
+                    content=iter([body]),
+                    headers={"content-type": "application/json"},
+                )
+            )
+        ),
+    )
+    items = capture_items("span")
+
+    raw_response = client.embeddings.with_raw_response.create(
+        model="text-embedding-3-small",
+        input="hello",
+    )
+    assert raw_response.parse().model == "text-embedding-3-small"
+
+    with client.embeddings.with_streaming_response.create(
+        model="text-embedding-3-small",
+        input="hello",
+    ) as streaming_response:
+        assert not streaming_response.http_response.is_stream_consumed
+        assert streaming_response.parse().model == "text-embedding-3-small"
+
+    sentry_sdk.flush()
+    raw_span, streaming_span = (item.payload for item in items)
+    for span in (raw_span, streaming_span):
+        assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_EMBEDDINGS
+        assert (
+            span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_MODEL]
+            == "text-embedding-3-small"
+        )
+        assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 9
+        assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 9
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    OPENAI_VERSION < (1, 8, 0),
+    reason="with_raw_response and with_streaming_response require openai >= 1.8.0",
+)
+async def test_embeddings_with_raw_and_streaming_response_async(
+    sentry_init,
+    capture_items,
+    async_iterator,
+):
+    sentry_init(
+        integrations=[OpenAIIntegration()],
+        auto_enabling_integrations=False,
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+    )
+
+    body = json.dumps(
+        {
+            "object": "list",
+            "data": [{"object": "embedding", "index": 0, "embedding": [0.1, 0.2]}],
+            "model": "text-embedding-3-small",
+            "usage": {"prompt_tokens": 9, "total_tokens": 9},
+        }
+    ).encode("utf-8")
+
+    client = AsyncOpenAI(
+        api_key="z",
+        http_client=_OPENAI_HTTPX.AsyncClient(
+            transport=_OPENAI_HTTPX.MockTransport(
+                lambda _req: _OPENAI_HTTPX.Response(
+                    200,
+                    content=async_iterator([body]),
+                    headers={"content-type": "application/json"},
+                )
+            )
+        ),
+    )
+    items = capture_items("span")
+
+    raw_response = await client.embeddings.with_raw_response.create(
+        model="text-embedding-3-small",
+        input="hello",
+    )
+    parsed = raw_response.parse()
+    if inspect.isawaitable(parsed):
+        parsed = await parsed
+    assert parsed.model == "text-embedding-3-small"
+
+    async with client.embeddings.with_streaming_response.create(
+        model="text-embedding-3-small",
+        input="hello",
+    ) as streaming_response:
+        assert not streaming_response.http_response.is_stream_consumed
+        parsed_stream = await streaming_response.parse()
+        assert parsed_stream.model == "text-embedding-3-small"
+
+    sentry_sdk.flush()
+    raw_span, streaming_span = (item.payload for item in items)
+    for span in (raw_span, streaming_span):
+        assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_EMBEDDINGS
+        assert (
+            span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_MODEL]
+            == "text-embedding-3-small"
+        )
+        assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 9
+        assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 9
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    OPENAI_VERSION < (1, 8, 0),
+    reason="with_raw_response and with_streaming_response require openai >= 1.8.0",
+)
+async def test_chat_completions_with_streaming_response_sse_stream_async(
+    sentry_init,
+    capture_items,
+    async_iterator,
+    server_side_event_chunks,
+    streaming_chat_completions_model_response,
+):
+    sentry_init(
+        integrations=[OpenAIIntegration()],
+        auto_enabling_integrations=False,
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+        data_collection={"gen_ai": {"inputs": True, "outputs": True}},
+    )
+
+    chunks = list(
+        server_side_event_chunks(
+            streaming_chat_completions_model_response(
+                usage=CompletionUsage(
+                    prompt_tokens=10, completion_tokens=5, total_tokens=15
+                ),
+                message_contents=iter(["Hello", " async"]),
+            ),
+            include_event_type=False,
+        )
+    )
+
+    client = AsyncOpenAI(
+        api_key="z",
+        http_client=_OPENAI_HTTPX.AsyncClient(
+            transport=_OPENAI_HTTPX.MockTransport(
+                lambda _req: _OPENAI_HTTPX.Response(
+                    200,
+                    content=async_iterator(chunks),
+                    headers={"content-type": "text/event-stream"},
+                )
+            )
+        ),
+    )
+    items = capture_items("span")
+
+    async with client.chat.completions.with_streaming_response.create(
+        model="gpt-3.5-turbo",
+        messages=[{"role": "user", "content": "hello"}],
+        stream=True,
+    ) as streaming_response:
+        assert not streaming_response.http_response.is_stream_consumed
+        async for _ in await streaming_response.parse():
+            pass
+
+    sentry_sdk.flush()
+    (span,) = (item.payload for item in items)
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 10
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 5
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 15
+    assert "Hello async" in span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_TEXT]
+
+
+@pytest.mark.skipif(
+    OPENAI_VERSION < (1, 8, 0),
+    reason="with_raw_response and with_streaming_response require openai >= 1.8.0",
+)
+def test_chat_completions_with_raw_response_sse_stream_sync(
+    sentry_init,
+    capture_items,
+    server_side_event_chunks,
+    streaming_chat_completions_model_response,
+):
+    sentry_init(
+        integrations=[OpenAIIntegration()],
+        auto_enabling_integrations=False,
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+        data_collection={"gen_ai": {"inputs": True, "outputs": True}},
+    )
+
+    chunks = list(
+        server_side_event_chunks(
+            streaming_chat_completions_model_response(
+                usage=CompletionUsage(
+                    prompt_tokens=10, completion_tokens=5, total_tokens=15
+                ),
+                message_contents=iter(["Hello", " raw"]),
+            ),
+            include_event_type=False,
+        )
+    )
+
+    client = OpenAI(
+        api_key="z",
+        http_client=_OPENAI_HTTPX.Client(
+            transport=_OPENAI_HTTPX.MockTransport(
+                lambda _req: _OPENAI_HTTPX.Response(
+                    200,
+                    content=iter(chunks),
+                    headers={"content-type": "text/event-stream"},
+                )
+            )
+        ),
+    )
+    items = capture_items("span")
+
+    raw_response = client.chat.completions.with_raw_response.create(
+        model="gpt-3.5-turbo",
+        messages=[{"role": "user", "content": "hello"}],
+        stream=True,
+    )
+    for _ in raw_response.parse():
+        pass
+
+    sentry_sdk.flush()
+    (span,) = (item.payload for item in items)
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 10
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 5
+    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 15
+    assert "Hello raw" in span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_TEXT]
+
+
+@pytest.mark.skipif(
+    OPENAI_VERSION < (1, 8, 0),
+    reason="with_raw_response and with_streaming_response require openai >= 1.8.0",
+)
+def test_chat_completions_with_streaming_response_parse_to_dict(
+    sentry_init,
+    capture_items,
+):
+    sentry_init(
+        integrations=[OpenAIIntegration()],
+        auto_enabling_integrations=False,
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+    )
+
+    body = json.dumps(
+        {
+            "id": "chatcmpl-dict",
+            "object": "chat.completion",
+            "created": 10000000,
+            "model": "gpt-4o",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "hello dict"},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6},
+        }
+    ).encode("utf-8")
+
+    client = OpenAI(
+        api_key="z",
+        http_client=_OPENAI_HTTPX.Client(
+            transport=_OPENAI_HTTPX.MockTransport(
+                lambda _req: _OPENAI_HTTPX.Response(
+                    200,
+                    content=iter([body]),
+                    headers={"content-type": "application/json"},
+                )
+            )
+        ),
+    )
+    items = capture_items("span")
+
+    with client.chat.completions.with_streaming_response.create(
+        model="gpt-4o",
+        messages=[{"role": "user", "content": "hello"}],
+    ) as streaming_response:
+        parsed = streaming_response.parse(to=object)
+
+    assert isinstance(parsed, dict)
+    assert parsed["id"] == "chatcmpl-dict"
+    sentry_sdk.flush()
+    (span,) = (item.payload for item in items)
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT
