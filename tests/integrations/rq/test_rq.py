@@ -389,3 +389,34 @@ def test_span_origin(
     )
 
     assert span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.queue.rq"
+
+
+def test_ignore_spans_code_function_name(sentry_init, capture_items):
+    sentry_init(
+        integrations=[RqIntegration()],
+        traces_sample_rate=1.0,
+        ignore_spans=[
+            {
+                "attributes": {
+                    ATTRIBUTE.CODE_FUNCTION_NAME: "tests.integrations.rq.test_rq.do_trick"
+                }
+            }
+        ],
+    )
+
+    queue = rq.Queue(connection=FakeRedis())
+    worker = rq.SimpleWorker([queue], connection=queue.connection)
+    items = capture_items("span")
+
+    queue.enqueue(do_trick, "Maisey", trick="kangaroo")
+    queue.enqueue(chew_up_shoes, "Charlie", "Katie", shoes="pumps")
+    worker.work(burst=True)
+
+    sentry_sdk.flush()
+
+    task_span_names = [
+        item.payload["name"]
+        for item in items
+        if item.payload["attributes"].get(ATTRIBUTE.SENTRY_OP) == OP.QUEUE_PROCESS
+    ]
+    assert task_span_names == ["tests.integrations.rq.test_rq.chew_up_shoes"]
