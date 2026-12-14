@@ -1862,6 +1862,24 @@ def test_transaction_http_method_default(
     assert spans[2]["attributes"][ATTRIBUTE.HTTP_REQUEST_METHOD] == "GET"
 
 
+def test_segment_ends_after_streaming_response_body_is_read(
+    sentry_init, client, capture_items
+):
+    sentry_init(integrations=[DjangoIntegration()], traces_sample_rate=1.0)
+    items = capture_items("span")
+
+    response = client.get("/streaming")
+    sentry_sdk.flush()
+    assert not [item for item in items if item.payload["is_segment"]]
+
+    assert response.get_data() == b"first chunklast chunk"
+    sentry_sdk.flush()
+
+    (segment,) = (item.payload for item in items if item.payload["is_segment"])
+    assert segment["name"] == "/streaming"
+    assert segment["status"] == "ok"
+
+
 def test_transaction_http_method_custom(
     sentry_init,
     client,

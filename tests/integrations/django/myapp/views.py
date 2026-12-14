@@ -12,6 +12,7 @@ from django.http import (
     HttpResponse,
     HttpResponseNotFound,
     HttpResponseServerError,
+    StreamingHttpResponse,
 )
 from django.shortcuts import render
 from django.template import Context, Template
@@ -134,6 +135,11 @@ def message(request):
 @csrf_exempt
 def nomessage(request):
     return HttpResponse("ok")
+
+
+@csrf_exempt
+def streaming(request):
+    return StreamingHttpResponse(iter([b"first chunk", b"last chunk"]))
 
 
 @csrf_exempt

@@ -1,5 +1,5 @@
+import inspect
 import sys
-from contextlib import nullcontext
 from contextvars import ContextVar
 from functools import partial
 from typing import TYPE_CHECKING
@@ -28,7 +28,6 @@ if TYPE_CHECKING:
     from typing import (
         Any,
         Callable,
-        ContextManager,
         Dict,
         Iterator,
         Optional,
@@ -146,7 +145,7 @@ class SentryWsgiMiddleware:
 
                     method = environ.get("REQUEST_METHOD", "").upper()
 
-                    span_ctx: "ContextManager[Union[Span, None]]" = nullcontext()
+                    span: "Optional[Span]" = None
                     if method in self.http_methods_to_capture:
                         sentry_sdk.continue_trace(dict(_get_headers(environ)))
                         Scope.set_custom_sampling_context({"wsgi_environ": environ})
@@ -164,7 +163,7 @@ class SentryWsgiMiddleware:
                                 environ, self.use_x_forwarded_for
                             )
 
-                        span_ctx = sentry_sdk.start_span(
+                        span = sentry_sdk.start_span(
                             name=_DEFAULT_TRANSACTION_NAME,
                             attributes={
                                 **request_attributes,
@@ -174,16 +173,31 @@ class SentryWsgiMiddleware:
                             },
                             parent_span=None,
                         )
-                        scope.get_current_scope()._server_segment_span = span_ctx
+                        scope.get_current_scope()._server_segment_span = span
 
-                    with span_ctx as span:
-                        try:
-                            response = self.app(
-                                environ,
-                                partial(_sentry_start_response, start_response, span),
-                            )
-                        except BaseException:
-                            reraise(*_capture_exception())
+                    try:
+                        response = self.app(
+                            environ,
+                            partial(_sentry_start_response, start_response, span),
+                        )
+                    except BaseException:
+                        exc_info = _capture_exception()
+                        if span is not None:
+                            span.__exit__(*exc_info)
+                        reraise(*exc_info)
+
+                    is_file_response = (
+                        environ.get("wsgi.file_wrapper")
+                        and getattr(response, "fileno", None) is not None
+                    )
+                    # The server reads a streamed body after we return, so _ScopedResponse
+                    # ends the span once the body has been read or closed. uWSGI sends a file
+                    # response itself.
+                    if span is not None and (
+                        is_file_response or not _is_streamed(response)
+                    ):
+                        span.end()
+                        span = None
         finally:
             _wsgi_middleware_applied.set(False)
 
@@ -204,13 +218,17 @@ class SentryWsgiMiddleware:
         #
         # If all conditions are met, we return the original response object directly,
         # allowing uWSGI to handle it as intended.
-        if (
-            environ.get("wsgi.file_wrapper")
-            and getattr(response, "fileno", None) is not None
-        ):
+        if is_file_response:
             return response
 
-        return _ScopedResponse(scope, response)
+        return _ScopedResponse(scope, response, span)
+
+
+def _is_streamed(response: "Any") -> bool:
+    # We only wait for a body we know is produced lazily. Others, such as werkzeug's
+    # ClosingIterator, are usually complete when the app returns, and test clients often
+    # never read them, so their span would never end.
+    return inspect.isgenerator(response) or getattr(response, "streaming", None) is True
 
 
 def _sentry_start_response(
@@ -303,13 +321,17 @@ class _ScopedResponse:
     - WSGI servers streaming responses interleaved from the same thread
     """
 
-    __slots__ = ("_response", "_scope")
+    __slots__ = ("_response", "_scope", "_span")
 
     def __init__(
-        self, scope: "sentry_sdk.scope.Scope", response: "Iterator[bytes]"
+        self,
+        scope: "sentry_sdk.scope.Scope",
+        response: "Iterator[bytes]",
+        span: "Optional[Span]" = None,
     ) -> None:
         self._scope = scope
         self._response = response
+        self._span = span
 
     def __iter__(self) -> "Iterator[bytes]":
         iterator = iter(self._response)
@@ -321,9 +343,14 @@ class _ScopedResponse:
                 except StopIteration:
                     break
                 except BaseException:
-                    reraise(*_capture_exception())
+                    exc_info = _capture_exception()
+                    self._end_span(exc_info)
+                    reraise(*exc_info)
 
             yield chunk
+
+        # We don't wait for close(), because test clients often never call it.
+        self._end_span()
 
     def close(self) -> None:
         with use_isolation_scope(self._scope):
@@ -332,7 +359,17 @@ class _ScopedResponse:
             except AttributeError:
                 pass
             except BaseException:
-                reraise(*_capture_exception())
+                exc_info = _capture_exception()
+                self._end_span(exc_info)
+                reraise(*exc_info)
+        # The server closes a body it stopped reading, e.g. when the client went away.
+        self._end_span()
+
+    def _end_span(self, exc_info: "ExcInfo" = (None, None, None)) -> None:
+        if self._span is not None:
+            # The span takes the request's attributes from the isolation scope as it ends.
+            with use_isolation_scope(self._scope):
+                self._span.__exit__(*exc_info)
 
 
 def _make_wsgi_event_processor(

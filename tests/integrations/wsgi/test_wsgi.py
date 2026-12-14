@@ -3,7 +3,7 @@ from unittest import mock
 
 import pytest
 from sentry_conventions.attributes import ATTRIBUTE
-from werkzeug.test import Client
+from werkzeug.test import Client, EnvironBuilder
 
 import sentry_sdk
 from sentry_sdk import capture_message
@@ -593,6 +593,100 @@ def test_file_response_wrapping(
         assert isinstance(result, _ScopedResponse)
     else:
         assert result is response_mock
+
+
+def streaming_app(environ, start_response):
+    start_response("200 OK", [])
+    yield b"first chunk"
+    yield b"last chunk"
+
+
+def test_segment_ends_when_streamed_body_is_read(sentry_init, capture_items):
+    sentry_init(traces_sample_rate=1.0)
+    items = capture_items("span")
+
+    # A WSGI server reads the body after the app returns.
+    response = SentryWsgiMiddleware(streaming_app)(
+        EnvironBuilder().get_environ(), lambda status, headers: None
+    )
+    sentry_sdk.flush()
+    assert items == []
+
+    assert list(response) == [b"first chunk", b"last chunk"]
+    sentry_sdk.flush()
+
+    (span,) = items
+    assert span.payload["is_segment"] is True
+    assert span.payload["status"] == "ok"
+    # Set on the request's isolation scope, which has been left by the time the body is read.
+    assert span.payload["attributes"][ATTRIBUTE.SENTRY_IS_LOCALHOST] is True
+
+
+def test_segment_ends_when_server_closes_unread_body(sentry_init, capture_items):
+    sentry_init(traces_sample_rate=1.0)
+    items = capture_items("span")
+
+    response = SentryWsgiMiddleware(streaming_app)(
+        EnvironBuilder().get_environ(), lambda status, headers: None
+    )
+    assert next(iter(response)) == b"first chunk"
+    sentry_sdk.flush()
+    assert items == []
+
+    # A server stops reading and closes the body when the client goes away.
+    response.close()
+    sentry_sdk.flush()
+
+    (span,) = items
+    assert span.payload["is_segment"] is True
+
+
+def test_segment_status_is_error_when_body_raises(
+    sentry_init, capture_items, capture_events
+):
+    def streaming_app(environ, start_response):
+        start_response("200 OK", [])
+        yield b"first chunk"
+        raise ValueError("The upstream went away.")
+
+    sentry_init(traces_sample_rate=1.0)
+    events = capture_events()
+    items = capture_items("span")
+
+    response = SentryWsgiMiddleware(streaming_app)(
+        EnvironBuilder().get_environ(), lambda status, headers: None
+    )
+    with pytest.raises(ValueError, match="The upstream went away."):
+        list(response)
+    response.close()
+    sentry_sdk.flush()
+
+    (event,) = events
+    assert event["exception"]["values"][0]["mechanism"]["type"] == "wsgi"
+    (span,) = items
+    assert span.payload["is_segment"] is True
+    assert span.payload["status"] == "error"
+
+
+def test_segment_ends_when_file_response_is_not_wrapped(sentry_init, capture_items):
+    file_response = mock.MagicMock()
+
+    def file_app(environ, start_response):
+        start_response("200 OK", [])
+        return file_response
+
+    sentry_init(traces_sample_rate=1.0)
+    items = capture_items("span")
+
+    # uWSGI serves the file itself, so the response never reaches _ScopedResponse.close().
+    environ = EnvironBuilder().get_environ()
+    environ["wsgi.file_wrapper"] = mock.MagicMock()
+    result = SentryWsgiMiddleware(file_app)(environ, lambda status, headers: None)
+    sentry_sdk.flush()
+
+    assert result is file_response
+    (span,) = items
+    assert span.payload["is_segment"] is True
 
 
 @pytest.mark.parametrize(
