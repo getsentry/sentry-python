@@ -3,6 +3,7 @@ import inspect
 import sys
 import threading
 import weakref
+from types import MethodType
 
 from sentry_conventions.attributes import ATTRIBUTE
 
@@ -239,13 +240,27 @@ class DjangoIntegration(Integration):
             except Exception:
                 return NotImplemented
 
+            # The repr of a bound method contains the repr of the object it is
+            # bound to, so a method of a query set evaluates the query set too.
+            method = None
+            if isinstance(value, MethodType):
+                method, value = value, value.__self__
+
             if not isinstance(value, QuerySet) or value._result_cache:
                 return NotImplemented
 
-            return "<%s from %s at 0x%x>" % (
+            queryset_repr = "<%s from %s at 0x%x>" % (
                 value.__class__.__name__,
                 value.__module__,
                 id(value),
+            )
+
+            if method is None:
+                return queryset_repr
+
+            return "<bound method %s of %s>" % (
+                getattr(method.__func__, "__qualname__", "?"),
+                queryset_repr,
             )
 
         _patch_channels()
