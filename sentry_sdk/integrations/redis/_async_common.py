@@ -9,6 +9,7 @@ from sentry_sdk.integrations.redis.consts import (
 )
 from sentry_sdk.integrations.redis.modules.caches import (
     _compile_cache_span_properties,
+    _get_cache_attributes,
     _set_cache_data,
 )
 from sentry_sdk.integrations.redis.modules.queries import _compile_db_span_properties
@@ -26,6 +27,7 @@ if TYPE_CHECKING:
     from redis.asyncio.client import Pipeline, Redis
     from redis.asyncio.cluster import ClusterPipeline, RedisCluster
 
+    from sentry_sdk._types import Attributes
     from sentry_sdk.traces import Span
 
 
@@ -119,7 +121,7 @@ def patch_redis_async_client(
             integration,
         )
 
-        additional_cache_span_attributes = {}
+        additional_cache_span_attributes: "Attributes" = {}
         with capture_internal_exceptions():
             additional_cache_span_attributes[ATTRIBUTE.DB_QUERY_TEXT] = (
                 _get_safe_command(name, args)
@@ -127,6 +129,11 @@ def patch_redis_async_client(
 
         cache_span: "Optional[Span]" = None
         if cache_properties["is_cache_key"] and cache_properties["op"] is not None:
+            with capture_internal_exceptions():
+                additional_cache_span_attributes.update(
+                    _get_cache_attributes(self, cache_properties)
+                )
+
             cache_span = sentry_sdk.start_span(
                 name=cache_properties["description"],
                 attributes={
@@ -158,7 +165,7 @@ def patch_redis_async_client(
             value = await old_execute_command(self, name, *args, **kwargs)
 
             if cache_span:
-                _set_cache_data(cache_span, self, cache_properties, value)
+                _set_cache_data(cache_span, cache_properties, value)
 
             return value
         finally:

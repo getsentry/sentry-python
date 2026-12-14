@@ -359,3 +359,27 @@ def test_get_safe_key(method_name, args, kwargs, expected_key):
 )
 def test_key_as_string(key, expected_key):
     assert _key_as_string(key) == expected_key
+
+
+def test_ignore_spans_cache_attributes(sentry_init, capture_items):
+    sentry_init(
+        integrations=[RedisIntegration(cache_prefixes=["mycache"])],
+        traces_sample_rate=1.0,
+        ignore_spans=[{"attributes": {ATTRIBUTE.NETWORK_PEER_PORT: 63791}}],
+    )
+
+    connection = FakeRedis()
+    connection.connection_pool.connection_kwargs.update(
+        {"host": "localhost", "port": 63791}
+    )
+
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name="custom parent"):
+        connection.get("mycachekey")
+
+    sentry_sdk.flush()
+
+    ops = [item.payload["attributes"].get(ATTRIBUTE.SENTRY_OP) for item in items]
+    assert OP.CACHE_GET not in ops
+    assert OP.DB_QUERY in ops

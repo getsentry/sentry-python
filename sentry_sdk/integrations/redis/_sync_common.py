@@ -9,6 +9,7 @@ from sentry_sdk.integrations.redis.consts import (
 )
 from sentry_sdk.integrations.redis.modules.caches import (
     _compile_cache_span_properties,
+    _get_cache_attributes,
     _set_cache_data,
 )
 from sentry_sdk.integrations.redis.modules.queries import _compile_db_span_properties
@@ -23,6 +24,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from typing import Any, Optional
 
+    from sentry_sdk._types import Attributes
     from sentry_sdk.traces import Span
 
 
@@ -120,7 +122,7 @@ def patch_redis_client(
             integration,
         )
 
-        additional_cache_span_attributes = {}
+        additional_cache_span_attributes: "Attributes" = {}
         with capture_internal_exceptions():
             additional_cache_span_attributes[ATTRIBUTE.DB_QUERY_TEXT] = (
                 _get_safe_command(name, args)
@@ -128,6 +130,11 @@ def patch_redis_client(
 
         cache_span: "Optional[Span]" = None
         if cache_properties["is_cache_key"] and cache_properties["op"] is not None:
+            with capture_internal_exceptions():
+                additional_cache_span_attributes.update(
+                    _get_cache_attributes(self, cache_properties)
+                )
+
             cache_span = sentry_sdk.start_span(
                 name=cache_properties["description"],
                 attributes={
@@ -160,7 +167,7 @@ def patch_redis_client(
         db_span.end()
 
         if cache_span:
-            _set_cache_data(cache_span, self, cache_properties, value)
+            _set_cache_data(cache_span, cache_properties, value)
             cache_span.end()
 
         return value
