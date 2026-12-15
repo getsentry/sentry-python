@@ -29,17 +29,6 @@ ES_URL = "http://{}:9200".format(ES_HOST)
 HAS_ENDPOINT_METADATA = elasticsearch.__version__ >= (8, 12, 0)
 
 
-def expected_span_names(index):
-    if HAS_ENDPOINT_METADATA:
-        return ["index", "indices.refresh", "search"]
-
-    return [
-        "PUT /{}/_doc/1".format(index),
-        "POST /{}/_refresh".format(index),
-        "POST /{}/_search".format(index),
-    ]
-
-
 @pytest.fixture
 def index():
     client = Elasticsearch(ES_URL)
@@ -68,7 +57,18 @@ def test_breadcrumbs(sentry_init, capture_events, index) -> None:
         if crumb["category"] == "query"
     ]
 
-    assert [crumb["message"] for crumb in crumbs] == expected_span_names(index)
+    if HAS_ENDPOINT_METADATA:
+        assert [crumb["message"] for crumb in crumbs] == [
+            "index",
+            "indices.refresh",
+            "search",
+        ]
+    else:
+        assert [crumb["message"] for crumb in crumbs] == [
+            "PUT /{}/_doc/1".format(index),
+            "POST /{}/_refresh".format(index),
+            "POST /{}/_search".format(index),
+        ]
     for crumb in crumbs:
         assert crumb["data"] == ApproxDict(
             {
@@ -102,7 +102,18 @@ def test_spans(sentry_init, capture_items, index) -> None:
         if item.payload["attributes"].get(ATTRIBUTE.SENTRY_OP) == "db"
     ]
 
-    assert [span["name"] for span in spans] == expected_span_names(index)
+    if HAS_ENDPOINT_METADATA:
+        assert [span["name"] for span in spans] == [
+            "index",
+            "indices.refresh",
+            "search",
+        ]
+    else:
+        assert [span["name"] for span in spans] == [
+            "PUT /{}/_doc/1".format(index),
+            "POST /{}/_refresh".format(index),
+            "POST /{}/_search".format(index),
+        ]
     for span in spans:
         assert span["trace_id"] == segment.trace_id
         assert span["parent_span_id"] == segment.span_id
@@ -221,7 +232,18 @@ async def test_async_breadcrumbs(sentry_init, capture_events, index) -> None:
         if crumb["category"] == "query"
     ]
 
-    assert [crumb["message"] for crumb in crumbs] == expected_span_names(index)
+    if HAS_ENDPOINT_METADATA:
+        assert [crumb["message"] for crumb in crumbs] == [
+            "index",
+            "indices.refresh",
+            "search",
+        ]
+    else:
+        assert [crumb["message"] for crumb in crumbs] == [
+            "PUT /{}/_doc/1".format(index),
+            "POST /{}/_refresh".format(index),
+            "POST /{}/_search".format(index),
+        ]
     for crumb in crumbs:
         assert crumb["data"] == ApproxDict(
             {
