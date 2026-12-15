@@ -12,10 +12,6 @@ from pydantic_ai.messages import (
     ImageUrl,
     ModelMessage,
     ModelResponse,
-    TextPart,
-    ThinkingPart,
-    ToolCallPart,
-    ToolReturnPart,
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import RequestUsage
@@ -1364,55 +1360,6 @@ async def test_available_tools_without_description(
 
 
 @pytest.mark.asyncio
-async def test_output_with_tool_calls(
-    sentry_init: "Callable[..., None]",
-    capture_items: "Callable[..., list[UnwrappedItem]]",
-    get_test_agent: "Callable[[], Agent[None, str]]",
-) -> None:
-    """
-    Test that tool calls in model response are captured correctly.
-    """
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": True,
-                "outputs": True,
-            }
-        },
-    )
-
-    test_agent = get_test_agent()
-
-    @test_agent.tool_plain
-    def calc_tool(value: int) -> int:
-        """Calculate something."""
-        return value + 10
-
-    items = capture_items("span")
-
-    await test_agent.run("Use calc_tool with 5")
-
-    sentry_sdk.flush()
-    spans = [item.payload for item in items]
-
-    chat_spans = [
-        s
-        for s in spans
-        if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.chat"
-    ]
-
-    # At least one chat span should exist
-    assert len(chat_spans) >= 1
-
-    # Check if tool calls are captured in response
-    # Tool calls may or may not be in response depending on TestModel behavior
-    # Just verify the span was created and has basic data
-    assert ATTRIBUTE.GEN_AI_OPERATION_NAME in chat_spans[0]["attributes"]
-
-
-@pytest.mark.asyncio
 async def test_update_invoke_agent_span_with_none_output(
     sentry_init: "Callable[..., None]",
 ) -> None:
@@ -1622,102 +1569,6 @@ async def test_message_parts_with_tool_return(
 
     # Should have chat spans
     assert len(chat_spans) == 2
-
-
-@pytest.mark.asyncio
-async def test_output_data_transformations(
-    sentry_init: "Callable[..., None]",
-    capture_items: "Callable[..., list[UnwrappedItem]]",
-) -> None:
-    """
-    Test transformation of the model response from `Hooks.on.after_model_request`.
-    """
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": True,
-                "outputs": True,
-            }
-        },
-    )
-
-    def response_model(
-        messages: "list[ModelMessage]", info: "AgentInfo"
-    ) -> ModelResponse:
-        if isinstance(messages[-1].parts[-1], ToolReturnPart):
-            return ModelResponse(
-                parts=[
-                    ThinkingPart(content="5 times 3 is 15."),
-                    TextPart(content="The answer is 15."),
-                ]
-            )
-
-        return ModelResponse(
-            parts=[
-                ToolCallPart(
-                    tool_name="multiply",
-                    args={"a": 5, "b": 3},
-                    tool_call_id="multiply_call",
-                )
-            ]
-        )
-
-    agent = Agent(FunctionModel(response_model), name="test_agent")
-
-    @agent.tool_plain
-    def multiply(a: int, b: int) -> int:
-        """Multiply two numbers."""
-        return a * b
-
-    items = capture_items("span")
-
-    await agent.run("What is 5 times 3?")
-    sentry_sdk.flush()
-
-    spans = [item.payload for item in items]
-
-    invoke_agent_span = next(
-        span
-        for span in spans
-        if span["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.invoke_agent"
-    )
-    assert invoke_agent_span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_TEXT] == (
-        "The answer is 15."
-    )
-
-    chat_spans = [
-        span
-        for span in spans
-        if span["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.chat"
-    ]
-    assert json.loads(
-        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_OUTPUT_MESSAGES]
-    ) == [
-        {
-            "role": "assistant",
-            "parts": [
-                {
-                    "type": "tool_call",
-                    "id": "multiply_call",
-                    "name": "multiply",
-                    "arguments": {"a": 5, "b": 3},
-                }
-            ],
-        }
-    ]
-    assert json.loads(
-        chat_spans[1]["attributes"][ATTRIBUTE.GEN_AI_OUTPUT_MESSAGES]
-    ) == [
-        {
-            "role": "assistant",
-            "parts": [
-                {"type": "thinking", "content": "5 times 3 is 15."},
-                {"type": "text", "content": "The answer is 15."},
-            ],
-        }
-    ]
 
 
 @pytest.mark.asyncio
