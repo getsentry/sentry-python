@@ -11,11 +11,10 @@ from sentry_sdk.consts import OP
 from sentry_sdk.integrations import DidNotEnable
 from sentry_sdk.traces import Span
 
-from ..consts import SPAN_ORIGIN
+from ..consts import OTEL_INSTRUMENTATION_SETTINGS, SPAN_ORIGIN
 from ..utils import (
     _set_agent_data,
 )
-from .ai_client import OTEL_INSTRUMENTATION_SETTINGS
 
 if TYPE_CHECKING:
     from typing import Any, Optional, Sequence, Union

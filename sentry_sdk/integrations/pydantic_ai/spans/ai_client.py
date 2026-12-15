@@ -13,7 +13,7 @@ from sentry_sdk.integrations import DidNotEnable
 from sentry_sdk.traces import Span, _AgentFrameworkChatGenerationContext
 from sentry_sdk.utils import safe_serialize
 
-from ..consts import SPAN_ORIGIN
+from ..consts import OTEL_INSTRUMENTATION_SETTINGS, SPAN_ORIGIN
 from ..utils import (
     _get_model_name,
     _set_agent_data,
@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from sentry_sdk import _types
 
 try:
-    from pydantic_ai import InstrumentationSettings, ModelRequest, ModelResponse
+    from pydantic_ai import ModelRequest, ModelResponse
 except ImportError:
     raise DidNotEnable("pydantic-ai not installed")
 
@@ -56,10 +56,6 @@ except ImportError:
     TextPart = None  # type: ignore[misc,assignment]
     ThinkingPart = None  # type: ignore[misc,assignment]
     ThinkingPart = None  # type: ignore[misc,assignment]
-
-OTEL_INSTRUMENTATION_SETTINGS = InstrumentationSettings(
-    include_binary_content=False,
-)
 
 
 def _transform_system_instructions(
@@ -131,9 +127,6 @@ def _set_input_messages(span: "Span", messages: "list[ModelMessage]") -> None:
             if isinstance(msg, ModelRequest):
                 for part in msg.parts:
                     if isinstance(part, SystemPromptPart):
-                        continue
-
-                    if not hasattr(part, "otel_message_parts"):
                         continue
 
                     parts = part.otel_message_parts(OTEL_INSTRUMENTATION_SETTINGS)
