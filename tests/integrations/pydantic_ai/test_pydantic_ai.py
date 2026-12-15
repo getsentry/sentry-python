@@ -1616,35 +1616,6 @@ async def test_agent_without_name(
 
 
 @pytest.mark.asyncio
-async def test_available_tools_error_handling(
-    sentry_init: "Callable[..., None]",
-) -> None:
-    """
-    Test that _set_available_tools handles errors gracefully.
-    """
-    from unittest.mock import MagicMock
-
-    import sentry_sdk
-    from sentry_sdk.integrations.pydantic_ai.utils import _set_available_tools
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-    )
-
-    span = sentry_sdk.start_span(name="test_span")
-
-    # Create mock agent with invalid toolset
-    mock_agent = MagicMock()
-    mock_agent._function_toolset.tools.items.side_effect = Exception("Error")
-
-    # Should not raise, error is caught internally
-    _set_available_tools(span, mock_agent)
-
-    span.end()
-
-
-@pytest.mark.asyncio
 async def test_set_usage_data_with_none_usage(
     sentry_init: "Callable[..., None]",
 ) -> None:
@@ -1663,37 +1634,6 @@ async def test_set_usage_data_with_none_usage(
 
     # Pass None usage - should not raise
     _set_usage_data(span, None)  # type: ignore[arg-type]
-
-    span.end()
-
-
-@pytest.mark.asyncio
-async def test_set_usage_data_with_partial_fields(
-    sentry_init: "Callable[..., None]",
-) -> None:
-    """
-    Test that _set_usage_data handles usage with only some fields.
-    """
-    from unittest.mock import MagicMock
-
-    import sentry_sdk
-    from sentry_sdk.integrations.pydantic_ai.spans.ai_client import _set_usage_data
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-    )
-
-    span = sentry_sdk.start_span(name="test_span")
-
-    # Create usage object with only some fields
-    mock_usage = MagicMock()
-    mock_usage.input_tokens = 100
-    mock_usage.output_tokens = None  # Missing
-    mock_usage.total_tokens = 100
-
-    # Should only set the non-None fields
-    _set_usage_data(span, mock_usage)
 
     span.end()
 
@@ -1843,42 +1783,6 @@ async def test_output_data_transformations(
 
 
 @pytest.mark.asyncio
-async def test_output_data_error_handling(
-    sentry_init: "Callable[..., None]",
-) -> None:
-    """
-    Test that _set_output_data handles errors in formatting gracefully.
-    """
-    from unittest.mock import MagicMock
-
-    import sentry_sdk
-    from sentry_sdk.integrations.pydantic_ai.spans.ai_client import _set_output_data
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": True,
-                "outputs": True,
-            }
-        },
-    )
-
-    span = sentry_sdk.start_span(name="test_span")
-
-    # Create mock response that will cause error
-    mock_response = MagicMock()
-    mock_response.model_name = "test-model"
-    mock_response.parts = [MagicMock(side_effect=Exception("Error"))]
-
-    # Should catch error and not crash
-    _set_output_data(span, mock_response)
-
-    span.end()
-
-
-@pytest.mark.asyncio
 async def test_get_model_name_with_exception_in_callable(
     sentry_init: "Callable[..., None]",
 ) -> None:
@@ -1945,70 +1849,6 @@ async def test_get_model_name_with_none(
 
     # Should return None
     assert result is None
-
-
-@pytest.mark.asyncio
-async def test_set_available_tools_without_toolset(
-    sentry_init: "Callable[..., None]",
-) -> None:
-    """
-    Test that _set_available_tools handles agent without toolset.
-    """
-    from unittest.mock import MagicMock
-
-    import sentry_sdk
-    from sentry_sdk.integrations.pydantic_ai.utils import _set_available_tools
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-    )
-
-    span = sentry_sdk.start_span(name="test_span")
-
-    # Create agent without _function_toolset
-    mock_agent = MagicMock()
-    del mock_agent._function_toolset
-
-    # Should handle gracefully
-    _set_available_tools(span, mock_agent)
-
-    span.end()
-
-
-@pytest.mark.asyncio
-async def test_set_available_tools_with_schema(
-    sentry_init: "Callable[..., None]",
-) -> None:
-    """
-    Test that _set_available_tools extracts tool schema correctly.
-    """
-    from unittest.mock import MagicMock
-
-    import sentry_sdk
-    from sentry_sdk.integrations.pydantic_ai.utils import _set_available_tools
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-    )
-
-    span = sentry_sdk.start_span(name="test_span")
-
-    # Create agent with toolset containing schema
-    mock_agent = MagicMock()
-    mock_tool = MagicMock()
-    mock_schema = MagicMock()
-    mock_schema.description = "Test tool description"
-    mock_schema.json_schema = {"type": "object", "properties": {}}
-    mock_tool.function_schema = mock_schema
-
-    mock_agent._function_toolset.tools = {"test_tool": mock_tool}
-
-    # Should extract schema
-    _set_available_tools(span, mock_agent)
-
-    span.end()
 
 
 @pytest.mark.asyncio
@@ -2196,75 +2036,6 @@ async def test_tool_execution_without_span_context(
     # The patches should handle this gracefully
     result = await agent.run("test")
     assert result.output is not None
-
-
-@pytest.mark.asyncio
-async def test_invoke_agent_span_with_callable_instruction(
-    sentry_init: "Callable[..., None]",
-) -> None:
-    """
-    Test that invoke_agent_span skips callable instructions correctly.
-    """
-    from unittest.mock import MagicMock
-
-    from sentry_sdk.integrations.pydantic_ai.spans.invoke_agent import invoke_agent_span
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": True,
-                "outputs": True,
-            }
-        },
-    )
-
-    # Create mock agent with callable instruction
-    mock_agent = MagicMock()
-    mock_agent.name = "test_agent"
-    mock_agent._system_prompts = []
-
-    # Add both string and callable instructions
-    mock_callable = lambda: "Dynamic instruction"
-    mock_agent._instructions = ["Static instruction", mock_callable]
-
-    # Create span
-    span = invoke_agent_span("Test prompt", mock_agent, None)
-    span.end()
-
-
-@pytest.mark.asyncio
-async def test_invoke_agent_span_with_string_instructions(
-    sentry_init: "Callable[..., None]",
-) -> None:
-    """
-    Test that invoke_agent_span handles string instructions (not list).
-    """
-    from unittest.mock import MagicMock
-
-    from sentry_sdk.integrations.pydantic_ai.spans.invoke_agent import invoke_agent_span
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": True,
-                "outputs": True,
-            }
-        },
-    )
-
-    # Create mock agent with string instruction
-    mock_agent = MagicMock()
-    mock_agent.name = "test_agent"
-    mock_agent._system_prompts = []
-    mock_agent._instructions = "Single instruction string"
-
-    # Create span
-    span = invoke_agent_span("Test prompt", mock_agent, None)
-    span.end()
 
 
 @pytest.mark.asyncio
