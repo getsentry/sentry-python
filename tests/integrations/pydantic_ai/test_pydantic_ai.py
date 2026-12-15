@@ -225,10 +225,6 @@ async def test_agent_run_inputs(
     assert json.loads(
         invoke_agent_spans[0]["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]
     ) == [
-        {
-            "role": "system",
-            "content": [{"type": "text", "text": "You are a helpful test assistant."}],
-        },
         {"role": "user", "parts": user_parts},
     ]
     assert json.loads(
@@ -2646,10 +2642,16 @@ async def test_agent_with_tools_inputs(
         for message in json.loads(
             chat_span["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]
         )
-        if message["role"] == "tool"
+        if any(
+            part["type"] == "tool_call_response" for part in message.get("parts", [])
+        )
     ]
 
+    assert PYDANTIC_AI_VERSION is not None
     assert len(tool_messages) >= 1
+    assert tool_messages[0]["role"] == (
+        "tool" if PYDANTIC_AI_VERSION >= (2, 32) else "user"
+    )
     assert tool_messages[0]["parts"] == [
         {
             "type": "tool_call_response",
