@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from pydantic_ai.settings import ModelSettings
 
 try:
-    from pydantic_ai.messages import UserPromptPart
+    from pydantic_ai.messages import ModelRequest, UserPromptPart
 except ImportError:
     raise DidNotEnable("pydantic-ai not installed")
 
@@ -55,55 +55,17 @@ def invoke_agent_span(
     if not sentry_sdk.get_client().options["data_collection"]["gen_ai"]["inputs"]:
         return span
 
-    messages = []
+    if user_prompt is None:
+        return span
 
-    # Add system prompts (both instructions and system_prompt)
-    system_texts = []
-
-    if agent:
-        system_prompts = getattr(agent, "_system_prompts", None) or []
-        for prompt in system_prompts:
-            if isinstance(prompt, str):
-                system_texts.append(prompt)
-
-        # Check for instructions (stored in _instructions)
-        instructions = getattr(agent, "_instructions", None)
-        if instructions:
-            if isinstance(instructions, str):
-                system_texts.append(instructions)
-            elif isinstance(instructions, (list, tuple)):
-                for instr in instructions:
-                    if isinstance(instr, str):
-                        system_texts.append(instr)
-                    elif callable(instr):
-                        # Skip dynamic/callable instructions
-                        pass
-
-    # Add all system texts as system messages
-    for system_text in system_texts:
-        messages.append(
-            {
-                "content": [{"text": system_text, "type": "text"}],
-                "role": "system",
-            }
-        )
-
-    # Add user prompt
-    if user_prompt:
-        messages.append(
-            {
-                "role": "user",
-                "parts": UserPromptPart(user_prompt).otel_message_parts(
-                    OTEL_INSTRUMENTATION_SETTINGS
-                ),
-            }
-        )
-
-    if messages:
-        span.set_attribute(
-            ATTRIBUTE.GEN_AI_REQUEST_MESSAGES,
-            json.dumps(messages),
-        )
+    span.set_attribute(
+        ATTRIBUTE.GEN_AI_REQUEST_MESSAGES,
+        json.dumps(
+            OTEL_INSTRUMENTATION_SETTINGS.messages_to_otel_messages(
+                [ModelRequest(parts=[UserPromptPart(user_prompt)])]
+            )
+        ),
+    )
 
     return span
 
