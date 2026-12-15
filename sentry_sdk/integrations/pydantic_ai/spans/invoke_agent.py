@@ -90,11 +90,14 @@ def invoke_agent_span(
 
     # Add user prompt
     if user_prompt:
-        parts = UserPromptPart(user_prompt).otel_message_parts(
-            OTEL_INSTRUMENTATION_SETTINGS
+        messages.append(
+            {
+                "role": "user",
+                "parts": UserPromptPart(user_prompt).otel_message_parts(
+                    OTEL_INSTRUMENTATION_SETTINGS
+                ),
+            }
         )
-        if parts:
-            messages.append({"role": "user", "parts": parts})
 
     if messages:
         span.set_attribute(

@@ -123,23 +123,26 @@ def _set_input_messages(span: "Span", messages: "list[ModelMessage]") -> None:
                     if isinstance(part, SystemPromptPart):
                         continue
 
-                    parts = part.otel_message_parts(OTEL_INSTRUMENTATION_SETTINGS)
-                    if parts:
-                        formatted_messages.append(
-                            {
-                                "role": "tool"
-                                if isinstance(part, BaseToolReturnPart)
-                                else "user",
-                                "parts": parts,
-                            }
-                        )
+                    formatted_messages.append(
+                        {
+                            "role": "tool"
+                            if isinstance(part, BaseToolReturnPart)
+                            else "user",
+                            "parts": part.otel_message_parts(
+                                OTEL_INSTRUMENTATION_SETTINGS
+                            ),
+                        }
+                    )
 
             if not isinstance(msg, ModelResponse):
                 continue
 
-            parts = msg.otel_message_parts(OTEL_INSTRUMENTATION_SETTINGS)
-            if parts:
-                formatted_messages.append({"role": "assistant", "parts": parts})
+            formatted_messages.append(
+                {
+                    "role": "assistant",
+                    "parts": msg.otel_message_parts(OTEL_INSTRUMENTATION_SETTINGS),
+                }
+            )
 
         if formatted_messages:
             span.set_attribute(
