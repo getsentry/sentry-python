@@ -186,6 +186,28 @@ def asgi3_app_with_span():
 
 
 @pytest.mark.asyncio
+async def test_delivers_logs_before_acknowledging_shutdown(
+    sentry_init, capture_items, asgi3_app
+):
+    sentry_init()
+    logs = capture_items("log")
+
+    async def receive():
+        return {"type": "lifespan.shutdown"}
+
+    acknowledgements = []
+
+    async def send(message):
+        acknowledgements.append(
+            (message["type"], [item.payload["body"] for item in logs])
+        )
+
+    sentry_sdk.logger.warning("last request")
+    await SentryAsgiMiddleware(asgi3_app)({"type": "lifespan"}, receive, send)
+    assert acknowledgements == [("lifespan.shutdown.complete", ["last request"])]
+
+
+@pytest.mark.asyncio
 async def test_capture_transaction(
     sentry_init,
     asgi3_app,

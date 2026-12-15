@@ -4,6 +4,7 @@ An ASGI middleware.
 Based on Tom Christie's `sentry-asgi <https://github.com/encode/sentry-asgi>`.
 """
 
+import asyncio
 import inspect
 import sys
 from contextlib import nullcontext
@@ -34,6 +35,7 @@ from sentry_sdk.traces import (
     SegmentNameSource,
     Span,
 )
+from sentry_sdk.transport import AsyncHttpTransport
 from sentry_sdk.utils import (
     _get_installed_modules,
     _is_localhost,
@@ -61,6 +63,24 @@ if sys.version_info >= (3, 14):
     from inspect import iscoroutinefunction
 else:
     from asyncio import iscoroutinefunction
+
+
+async def _send_lifespan(send: "Any", message: "Dict[str, Any]") -> None:
+    if message["type"] == "lifespan.shutdown.complete":
+        # Uvicorn can re-raise SIGTERM as soon as it receives this message, bypassing atexit.
+        with capture_internal_exceptions():
+            client = sentry_sdk.get_client()
+            if isinstance(client.transport, AsyncHttpTransport):
+                await client.flush_async()
+            elif client.transport is not None:
+                try:
+                    loop = asyncio.get_running_loop()
+                except RuntimeError:
+                    # ASGI servers can also run on Trio.
+                    pass
+                else:
+                    await loop.run_in_executor(None, client.flush)
+    await send(message)
 
 
 def _capture_exception(exc: "Any", mechanism_type: str = "asgi") -> None:
@@ -167,6 +187,8 @@ class SentryAsgiMiddleware:
         is_recursive_asgi_middleware = _asgi_middleware_applied.get(False)
         is_lifespan = scope["type"] == "lifespan"
         if is_recursive_asgi_middleware or is_lifespan:
+            if is_lifespan and not is_recursive_asgi_middleware:
+                send = partial(_send_lifespan, send)
             try:
                 if asgi_version == 2:
                     return await self.app(scope)(receive, send)
