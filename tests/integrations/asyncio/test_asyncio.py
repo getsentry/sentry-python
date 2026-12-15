@@ -876,4 +876,10 @@ def test_task_name(sentry_init, eager):
         await asyncio.gather(named_task, unnamed_task)
         return named_task.get_name(), unnamed_task.get_name()
 
-    assert asyncio.run(main()) == ("named task", "foo (Sentry-wrapped)")
+    named_task_name, unnamed_task_name = asyncio.run(main())
+
+    assert named_task_name == "named task"
+    # Python 3.13's create_task() renames tasks created by any task factory to
+    # "None" if no name is passed
+    if sys.version_info[:2] != (3, 13):
+        assert unnamed_task_name == "foo (Sentry-wrapped)"
