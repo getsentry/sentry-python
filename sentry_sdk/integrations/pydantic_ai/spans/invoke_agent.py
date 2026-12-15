@@ -1,19 +1,21 @@
+import json
 from typing import TYPE_CHECKING
 
 from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.ai.utils import (
-    normalize_message_roles,
     set_data_normalized,
 )
 from sentry_sdk.consts import OP
+from sentry_sdk.integrations import DidNotEnable
 from sentry_sdk.traces import Span
 
 from ..consts import SPAN_ORIGIN
 from ..utils import (
     _set_agent_data,
 )
+from .ai_client import OTEL_INSTRUMENTATION_SETTINGS
 
 if TYPE_CHECKING:
     from typing import Any, Optional, Sequence, Union
@@ -23,10 +25,9 @@ if TYPE_CHECKING:
     from pydantic_ai.settings import ModelSettings
 
 try:
-    from pydantic_ai.messages import BinaryContent, ImageUrl
+    from pydantic_ai.messages import UserPromptPart
 except ImportError:
-    BinaryContent = None  # type: ignore[misc,assignment]
-    ImageUrl = None  # type: ignore[misc,assignment]
+    raise DidNotEnable("pydantic-ai not installed")
 
 
 def invoke_agent_span(
@@ -90,44 +91,16 @@ def invoke_agent_span(
 
     # Add user prompt
     if user_prompt:
-        if isinstance(user_prompt, str):
-            messages.append(
-                {
-                    "content": [{"text": user_prompt, "type": "text"}],
-                    "role": "user",
-                }
-            )
-        elif isinstance(user_prompt, list):
-            content = []
-            for item in user_prompt:
-                if isinstance(item, str):
-                    content.append({"text": item, "type": "text"})
-                elif ImageUrl is not None and isinstance(item, ImageUrl):
-                    content.append(
-                        {"type": "uri", "modality": "image", "uri": item.url}
-                    )
-                elif BinaryContent is not None and isinstance(item, BinaryContent):
-                    content.append(
-                        {
-                            "type": "blob",
-                            "mime_type": item.media_type,
-                        }
-                    )
-            if content:
-                messages.append(
-                    {
-                        "content": content,
-                        "role": "user",
-                    }
-                )
+        parts = UserPromptPart(user_prompt).otel_message_parts(
+            OTEL_INSTRUMENTATION_SETTINGS
+        )
+        if parts:
+            messages.append({"role": "user", "parts": parts})
 
     if messages:
-        normalized_messages = normalize_message_roles(messages)
-        set_data_normalized(
-            span,
+        span.set_attribute(
             ATTRIBUTE.GEN_AI_REQUEST_MESSAGES,
-            normalized_messages,
-            unpack=False,
+            json.dumps(messages),
         )
 
     return span

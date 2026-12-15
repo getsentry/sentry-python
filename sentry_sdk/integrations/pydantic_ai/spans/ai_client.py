@@ -59,7 +59,6 @@ except ImportError:
 
 OTEL_INSTRUMENTATION_SETTINGS = InstrumentationSettings(
     include_binary_content=False,
-    version=5,
 )
 
 
@@ -125,6 +124,8 @@ def _set_input_messages(span: "Span", messages: "list[ModelMessage]") -> None:
 
     try:
         formatted_messages = []
+        content: "List[Dict[str, Any] | str]"
+        message: "Dict[str, Any]"
 
         for msg in messages:
             if isinstance(msg, ModelRequest):
@@ -166,7 +167,7 @@ def _set_input_messages(span: "Span", messages: "list[ModelMessage]") -> None:
                 ):
                     role = "tool"
 
-                content: "List[Dict[str, Any] | str]" = []
+                content = []
                 tool_calls = None
                 tool_call_id = None
 
@@ -189,7 +190,7 @@ def _set_input_messages(span: "Span", messages: "list[ModelMessage]") -> None:
                         content.append({"type": "text", "text": str(part.content)})
                 # Add message if we have content or tool calls
                 if content or tool_calls:
-                    message: "Dict[str, Any]" = {"role": role}
+                    message = {"role": role}
                     if content:
                         message["content"] = content
                     if tool_calls:

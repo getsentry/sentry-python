@@ -130,14 +130,14 @@ async def test_agent_run_async(
     assert json.loads(chat_span["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]) == [
         {
             "role": "user",
-            "content": [
+            "parts": [
                 {
                     "type": "text",
-                    "text": "Message demonstrating the absence of truncation.",
+                    "content": "Message demonstrating the absence of truncation.",
                 },
                 {
                     "type": "text",
-                    "text": "Test input",
+                    "content": "Test input",
                 },
             ],
         }
@@ -190,14 +190,16 @@ async def test_agent_run_inputs(
     assert len(invoke_agent_spans) == 1
     assert len(chat_spans) == 1
 
-    user_content = [
-        {"type": "text", "text": "First part"},
-        {"type": "text", "text": "Second part"},
-        {"type": "uri", "modality": "image", "uri": "https://example.com/image.jpg"},
+    user_parts = [
+        {"type": "text", "content": "First part"},
+        {"type": "text", "content": "Second part"},
         {
-            "type": "blob",
+            "type": "uri",
+            "modality": "image",
             "mime_type": "image/jpeg",
+            "uri": "https://example.com/image.jpg",
         },
+        {"type": "blob", "modality": "image", "mime_type": "image/jpeg"},
     ]
 
     assert json.loads(
@@ -207,25 +209,12 @@ async def test_agent_run_inputs(
             "role": "system",
             "content": [{"type": "text", "text": "You are a helpful test assistant."}],
         },
-        {"role": "user", "content": user_content},
+        {"role": "user", "parts": user_parts},
     ]
     assert json.loads(
         chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]
     ) == [
-        {
-            "role": "user",
-            "parts": [
-                {"type": "text", "content": "First part"},
-                {"type": "text", "content": "Second part"},
-                {
-                    "type": "uri",
-                    "modality": "image",
-                    "mime_type": "image/jpeg",
-                    "uri": "https://example.com/image.jpg",
-                },
-                {"type": "blob", "modality": "image", "mime_type": "image/jpeg"},
-            ],
-        },
+        {"role": "user", "parts": user_parts},
     ]
     assert json.loads(
         chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS]
@@ -394,14 +383,14 @@ async def test_agent_run_stream(
     ) == [
         {
             "role": "user",
-            "content": [
+            "parts": [
                 {
                     "type": "text",
-                    "text": "Message demonstrating the absence of truncation.",
+                    "content": "Message demonstrating the absence of truncation.",
                 },
                 {
                     "type": "text",
-                    "text": "Test input",
+                    "content": "Test input",
                 },
             ],
         }
@@ -2726,7 +2715,7 @@ async def test_agent_with_tools_inputs(
     tool_input = json.loads(
         tool_span["attributes"][ATTRIBUTE.GEN_AI_TOOL_CALL_ARGUMENTS]
     )
-    expected_tool_return = str(tool_input["a"] + tool_input["b"])
+    expected_tool_return = tool_input["a"] + tool_input["b"]
 
     tool_messages = [
         message
@@ -2738,7 +2727,11 @@ async def test_agent_with_tools_inputs(
     ]
 
     assert len(tool_messages) >= 1
-    assert tool_messages[0]["tool_call_id"] == "add_numbers"
-    assert tool_messages[0]["content"] == [
-        {"type": "text", "text": expected_tool_return}
+    assert tool_messages[0]["parts"] == [
+        {
+            "type": "tool_call_response",
+            "id": "pyd_ai_tool_call_id__add_numbers",
+            "name": "add_numbers",
+            "result": expected_tool_return,
+        }
     ]
