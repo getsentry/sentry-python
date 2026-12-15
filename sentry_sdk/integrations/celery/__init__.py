@@ -4,9 +4,11 @@ from contextlib import nullcontext
 from functools import wraps
 from typing import TYPE_CHECKING
 
+from sentry_conventions.attributes import ATTRIBUTE
+
 import sentry_sdk
 from sentry_sdk import isolation_scope
-from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.consts import OP
 from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
 from sentry_sdk.integrations.celery.beat import (
     _patch_beat_apply_entry,
@@ -29,7 +31,7 @@ from sentry_sdk.utils import (
 if TYPE_CHECKING:
     from typing import Any, Callable, List, Optional, TypeVar
 
-    from sentry_sdk._types import Event, EventProcessor, ExcInfo, Hint
+    from sentry_sdk._types import Attributes, Event, EventProcessor, ExcInfo, Hint
 
     F = TypeVar("F", bound=Callable[..., Any])
 
@@ -271,8 +273,8 @@ def _wrap_task_run(f: "F") -> "F":
             span = sentry_sdk.start_span(
                 name=task_name,
                 attributes={
-                    "sentry.op": OP.QUEUE_PUBLISH,
-                    "sentry.origin": CeleryIntegration.origin,
+                    ATTRIBUTE.SENTRY_OP: OP.QUEUE_PUBLISH,
+                    ATTRIBUTE.SENTRY_ORIGIN: CeleryIntegration.origin,
                 },
             )
 
@@ -331,9 +333,9 @@ def _wrap_tracer(task: "Any", f: "F") -> "F":
                     name=task_name,
                     parent_span=None,  # make this a segment
                     attributes={
-                        "sentry.origin": CeleryIntegration.origin,
-                        "sentry.segment.name.source": SegmentNameSource.TASK.value,
-                        "sentry.op": OP.QUEUE_PROCESS,
+                        ATTRIBUTE.SENTRY_ORIGIN: CeleryIntegration.origin,
+                        ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE: SegmentNameSource.TASK.value,
+                        ATTRIBUTE.SENTRY_OP: OP.QUEUE_PROCESS,
                     },
                 )
 
@@ -343,16 +345,16 @@ def _wrap_tracer(task: "Any", f: "F") -> "F":
     return _inner  # type: ignore
 
 
-def _set_messaging_destination_name(task: "Any", span: "Span") -> None:
-    """Set "messaging.destination.name" tag for span"""
-    with capture_internal_exceptions():
-        delivery_info = task.request.delivery_info
-        if delivery_info:
-            routing_key = delivery_info.get("routing_key")
-            if delivery_info.get("exchange") == "" and routing_key is not None:
-                # Empty exchange indicates the default exchange, meaning the tasks
-                # are sent to the queue with the same name as the routing key.
-                span.set_attribute(SPANDATA.MESSAGING_DESTINATION_NAME, routing_key)
+def _get_messaging_destination_name(task: "Any") -> "Optional[str]":
+    delivery_info = task.request.delivery_info
+    if delivery_info:
+        routing_key = delivery_info.get("routing_key")
+        if delivery_info.get("exchange") == "" and routing_key is not None:
+            # Empty exchange indicates the default exchange, meaning the tasks
+            # are sent to the queue with the same name as the routing key.
+            return routing_key
+
+    return None
 
 
 def _wrap_task_call(task: "Any", f: "F") -> "F":
@@ -369,47 +371,43 @@ def _wrap_task_call(task: "Any", f: "F") -> "F":
             if sentry_sdk.get_current_span() is None:
                 return f(*args, **kwargs)
 
-            with sentry_sdk.start_span(
-                name=task.name,
-                attributes={
-                    "sentry.op": OP.QUEUE_PROCESS,
-                    "sentry.origin": CeleryIntegration.origin,
-                },
-            ) as span:
-                _set_messaging_destination_name(task, span)
+            attributes: "Attributes" = {
+                ATTRIBUTE.SENTRY_OP: OP.QUEUE_PROCESS,
+                ATTRIBUTE.SENTRY_ORIGIN: CeleryIntegration.origin,
+            }
 
-                latency = None
-                with capture_internal_exceptions():
-                    if (
-                        task.request.headers is not None
-                        and "sentry-task-enqueued-time" in task.request.headers
-                    ):
-                        latency = _now_seconds_since_epoch() - task.request.headers.pop(
-                            "sentry-task-enqueued-time"
-                        )
+            with capture_internal_exceptions():
+                destination_name = _get_messaging_destination_name(task)
+                if destination_name is not None:
+                    attributes[ATTRIBUTE.MESSAGING_DESTINATION_NAME] = destination_name
 
-                if latency is not None:
-                    latency *= 1000  # milliseconds
-                    span.set_attribute(
-                        SPANDATA.MESSAGING_MESSAGE_RECEIVE_LATENCY, latency
+            latency = None
+            with capture_internal_exceptions():
+                if (
+                    task.request.headers is not None
+                    and "sentry-task-enqueued-time" in task.request.headers
+                ):
+                    latency = _now_seconds_since_epoch() - task.request.headers.pop(
+                        "sentry-task-enqueued-time"
                     )
 
-                with capture_internal_exceptions():
-                    span.set_attribute(SPANDATA.MESSAGING_MESSAGE_ID, task.request.id)
+            if latency is not None:
+                latency *= 1000  # milliseconds
+                attributes[ATTRIBUTE.MESSAGING_MESSAGE_RECEIVE_LATENCY] = latency
 
-                with capture_internal_exceptions():
-                    span.set_attribute(
-                        SPANDATA.MESSAGING_MESSAGE_RETRY_COUNT,
-                        task.request.retries,
-                    )
+            with capture_internal_exceptions():
+                attributes[ATTRIBUTE.MESSAGING_MESSAGE_ID] = task.request.id
 
-                with capture_internal_exceptions():
-                    with task.app.connection() as conn:
-                        span.set_attribute(
-                            SPANDATA.MESSAGING_SYSTEM,
-                            conn.transport.driver_type,
-                        )
+            with capture_internal_exceptions():
+                attributes[ATTRIBUTE.MESSAGING_MESSAGE_RETRY_COUNT] = (
+                    task.request.retries
+                )
 
+            with capture_internal_exceptions():
+                with task.app.connection() as conn:
+                    attributes[ATTRIBUTE.MESSAGING_SYSTEM] = conn.transport.driver_type
+
+            with sentry_sdk.start_span(name=task.name, attributes=attributes):
                 return f(*args, **kwargs)
 
         except Exception:
@@ -499,29 +497,28 @@ def _patch_producer_publish() -> None:
         if sentry_sdk.get_current_span() is None:
             return original_publish(self, *args, **kwargs)
 
-        with sentry_sdk.start_span(
-            name=task_name,
-            attributes={
-                "sentry.op": OP.QUEUE_PUBLISH,
-                "sentry.origin": CeleryIntegration.origin,
-            },
-        ) as span:
-            if task_id is not None:
-                span.set_attribute(SPANDATA.MESSAGING_MESSAGE_ID, task_id)
+        attributes: "Attributes" = {
+            ATTRIBUTE.SENTRY_OP: OP.QUEUE_PUBLISH,
+            ATTRIBUTE.SENTRY_ORIGIN: CeleryIntegration.origin,
+        }
 
-            if exchange == "" and routing_key is not None:
-                # Empty exchange indicates the default exchange, meaning messages are
-                # routed to the queue with the same name as the routing key.
-                span.set_attribute(SPANDATA.MESSAGING_DESTINATION_NAME, routing_key)
+        if task_id is not None:
+            attributes[ATTRIBUTE.MESSAGING_MESSAGE_ID] = task_id
 
-            if retries is not None:
-                span.set_attribute(SPANDATA.MESSAGING_MESSAGE_RETRY_COUNT, retries)
+        if exchange == "" and routing_key is not None:
+            # Empty exchange indicates the default exchange, meaning messages are
+            # routed to the queue with the same name as the routing key.
+            attributes[ATTRIBUTE.MESSAGING_DESTINATION_NAME] = routing_key
 
-            with capture_internal_exceptions():
-                span.set_attribute(
-                    SPANDATA.MESSAGING_SYSTEM, self.connection.transport.driver_type
-                )
+        if retries is not None:
+            attributes[ATTRIBUTE.MESSAGING_MESSAGE_RETRY_COUNT] = retries
 
+        with capture_internal_exceptions():
+            attributes[ATTRIBUTE.MESSAGING_SYSTEM] = (
+                self.connection.transport.driver_type
+            )
+
+        with sentry_sdk.start_span(name=task_name, attributes=attributes):
             return original_publish(self, *args, **kwargs)
 
     Producer.publish = sentry_publish

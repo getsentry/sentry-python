@@ -17,7 +17,7 @@ Use **tox** for testing (not pytest directly):
 ## Type Checking
 
 Mypy and its type stubs live in the opt-in `typing` dependency group:
-- Run `uv run --group typing mypy sentry_sdk tests` before committing (must pass with zero errors)
+- Run `uv run --group typing mypy` before committing (must pass with zero errors)
 - Strict mode enabled (`check_untyped_defs`, `disallow_untyped_defs`)
 
 ## Linting & Formatting
@@ -70,8 +70,8 @@ When integrating with a package:
     4) Other approaches only if the above fails
 - A mix of the approaches above is also acceptable.
 - **Minimize state.**
-    - If you need to store state (for instance, a running span), prefer storing it on an object of the package that gets passed around "for free".
-    - Keeping state manually (e.g., implementing lookup tables) should be a last resort option.
+    - If you need to store state (for instance, a running span), prefer storing it on an object of the package that already gets passed around "for free", such as an executor, worker or task instance. Patch there and keep any state on that object.
+    - Don't build a global registry.
 - Write code for the most common usecase. Keep scope small. Features can always be added later, if requested. Don't design for special cases.
 - Don't mutate object references or alter function signatures.
 - Take into account that packages evolve and change.
@@ -98,4 +98,5 @@ When integrating with a package:
 - Avoid testing things that can't realistically break.
 - Avoid duplicating tests (extend an existing one or use `parametrize`).
 - Assert on what Sentry captures with `capture_events`/`capture_items`.
+- Tests repeating boilerplate is ok. Each test should have its own `sentry_init` (if applicable), `capture_items`, etc. Don't pull these basic building blocks into a helper function.
 - When adding regression tests, they must fail without the fix. Verify that that's the case before committing them.

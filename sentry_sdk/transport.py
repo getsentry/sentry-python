@@ -301,7 +301,10 @@ class HttpTransportCore(Transport):
         header = self._get_header_value(response, "x-sentry-rate-limits")
         if header:
             logger.warning("Rate-limited via x-sentry-rate-limits")
-            self._disabled_until.update(_parse_rate_limits(header))
+            for category, until in _parse_rate_limits(header):
+                self._disabled_until[category] = max(
+                    until, self._disabled_until.get(category, until)
+                )
 
         # old sentries only communicate global rate limit hits via the
         # retry-after header on 429.  This header can also be emitted on new
@@ -314,8 +317,9 @@ class HttpTransportCore(Transport):
                 if retry_after_value is not None
                 else None
             ) or 60
-            self._disabled_until[None] = datetime.now(timezone.utc) + timedelta(
-                seconds=retry_after
+            until = datetime.now(timezone.utc) + timedelta(seconds=retry_after)
+            self._disabled_until[None] = max(
+                until, self._disabled_until.get(None, until)
             )
 
     def _handle_request_error(

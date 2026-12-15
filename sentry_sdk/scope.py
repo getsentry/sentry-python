@@ -11,13 +11,14 @@ from functools import wraps
 from itertools import chain
 from typing import TYPE_CHECKING
 
+from sentry_conventions.attributes import ATTRIBUTE
+
 import sentry_sdk
 from sentry_sdk._types import AnnotatedValue
 from sentry_sdk.attachments import Attachment
 from sentry_sdk.consts import (
     DEFAULT_MAX_BREADCRUMBS,
     FALSE_VALUES,
-    SPANDATA,
 )
 from sentry_sdk.feature_flags import DEFAULT_FLAG_CAPACITY, FlagBuffer
 from sentry_sdk.session import Session
@@ -343,15 +344,15 @@ class Scope:
         return _global_scope
 
     def set_global_attributes(self) -> None:
-        self.set_attribute(SPANDATA.SENTRY_SDK_NAME, SDK_INFO["name"])
-        self.set_attribute(SPANDATA.SENTRY_SDK_VERSION, SDK_INFO["version"])
+        self.set_attribute(ATTRIBUTE.SENTRY_SDK_NAME, SDK_INFO["name"])
+        self.set_attribute(ATTRIBUTE.SENTRY_SDK_VERSION, SDK_INFO["version"])
 
         self.set_attribute(
-            "process.runtime.name",
+            ATTRIBUTE.PROCESS_RUNTIME_NAME,
             platform.python_implementation(),
         )
         self.set_attribute(
-            "process.runtime.version",
+            ATTRIBUTE.PROCESS_RUNTIME_VERSION,
             f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
         )
 
@@ -359,15 +360,15 @@ class Scope:
 
         server_name = options.get("server_name")
         if server_name:
-            self.set_attribute(SPANDATA.SERVER_ADDRESS, server_name)
+            self.set_attribute(ATTRIBUTE.SERVER_ADDRESS, server_name)
 
         environment = options.get("environment")
         if environment:
-            self.set_attribute(SPANDATA.SENTRY_ENVIRONMENT, environment)
+            self.set_attribute(ATTRIBUTE.SENTRY_ENVIRONMENT, environment)
 
         release = options.get("release")
         if release:
-            self.set_attribute(SPANDATA.SENTRY_RELEASE, release)
+            self.set_attribute(ATTRIBUTE.SENTRY_RELEASE, release)
 
     @classmethod
     def last_event_id(cls) -> "Optional[str]":
@@ -704,7 +705,8 @@ class Scope:
             self._span._segment.name = name
             if source:
                 self._span._segment.set_attribute(
-                    "sentry.segment.name.source", getattr(source, "value", source)
+                    ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE,
+                    getattr(source, "value", source),
                 )
 
         if source:
@@ -734,18 +736,18 @@ class Scope:
 
         if type(span) is Span:
             self._transaction = span.name
-            if span._attributes.get("sentry.segment.name.source"):
+            if span._attributes.get(ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE):
                 self._transaction_info["source"] = str(
-                    span._attributes["sentry.segment.name.source"]
+                    span._attributes[ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE]
                 )
             return
 
         if type(span) is NoOpSpan:
             if span._name is not None:
                 self._transaction = span.name
-            if span._attributes.get("sentry.segment.name.source"):
+            if span._attributes.get(ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE):
                 self._transaction_info["source"] = str(
-                    span._attributes["sentry.segment.name.source"]
+                    span._attributes[ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE]
                 )
 
     def set_tag(self, key: str, value: "Any") -> None:
@@ -918,6 +920,7 @@ class Scope:
         parent_span: "Optional[Span]",
         active: bool,
         links: "Optional[list[SpanLink]]" = None,
+        start_timestamp: "Optional[Union[float, datetime]]" = None,
     ) -> "Span":
         """
         Start a span.
@@ -972,6 +975,10 @@ class Scope:
             e.g. in other traces. More can be added with `span.add_link()` or
             `span.add_links()`.
         :type links: "Optional[list[SpanLink]]"
+
+        :param start_timestamp: Timestamp that should be used as this span's
+            start. Defaults to current time if not provided.
+        :type start_timestamp: "Optional[Union[float, datetime]]"
 
         :return: The span that has been started.
         :rtype: Span
@@ -1040,6 +1047,7 @@ class Scope:
                 active=active,
                 scope=self,
                 segment=None,
+                start_timestamp=start_timestamp,
                 trace_id=propagation_context.trace_id,
                 parent_span_id=propagation_context.parent_span_id,
                 parent_sampled=propagation_context.parent_sampled,
@@ -1079,6 +1087,7 @@ class Scope:
                 active=active,
                 scope=self,
                 segment=parent_span._segment,
+                start_timestamp=start_timestamp,
                 trace_id=parent_span.trace_id,
                 parent_span_id=parent_span.span_id,
                 parent_sampled=parent_span.sampled,
@@ -1439,10 +1448,10 @@ class Scope:
             return
 
         for attribute_name, user_attribute in (
-            ("user.id", "id"),
-            ("user.name", "username"),
-            ("user.email", "email"),
-            ("user.ip_address", "ip_address"),
+            (ATTRIBUTE.USER_ID, "id"),
+            (ATTRIBUTE.USER_NAME, "username"),
+            (ATTRIBUTE.USER_EMAIL, "email"),
+            (ATTRIBUTE.USER_IP_ADDRESS, "ip_address"),
         ):
             if (
                 user_attribute in self._user

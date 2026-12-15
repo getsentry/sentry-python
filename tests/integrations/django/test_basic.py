@@ -22,19 +22,20 @@ try:
 except ImportError:
     from django.core.urlresolvers import reverse
 
+from sentry_conventions.attributes import ATTRIBUTE
+
 import sentry_sdk
 from sentry_sdk import capture_exception, capture_message
 from sentry_sdk._compat import PY310
-from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.consts import OP
 from sentry_sdk.integrations.django import (
     DjangoIntegration,
     DjangoRequestExtractor,
-    _set_db_data,
+    _get_db_attributes,
 )
 from sentry_sdk.integrations.django.signals_handlers import _get_receiver_name
 from sentry_sdk.integrations.executing import ExecutingIntegration
 from sentry_sdk.profiler.utils import get_frame_name
-from sentry_sdk.traces import Span
 from tests.conftest import unpack_werkzeug_response
 from tests.integrations.django.myapp.signals import myapp_custom_signal_silenced
 from tests.integrations.django.myapp.wsgi import application
@@ -356,9 +357,9 @@ def test_materialized_user_captured(
     spans = [item.payload for item in items]
     (span,) = (span for span in spans if span["name"] == "/template-test")
 
-    assert span["attributes"][SPANDATA.USER_ID] == "1"
-    assert span["attributes"][SPANDATA.USER_EMAIL] == "lennon@thebeatles.com"
-    assert span["attributes"][SPANDATA.USER_NAME] == "john"
+    assert span["attributes"][ATTRIBUTE.USER_ID] == "1"
+    assert span["attributes"][ATTRIBUTE.USER_EMAIL] == "lennon@thebeatles.com"
+    assert span["attributes"][ATTRIBUTE.USER_NAME] == "john"
 
 
 @pytest.mark.forked
@@ -705,9 +706,9 @@ def test_django_connect_trace(
     spans = [item.payload for item in items]
 
     for span in spans:
-        if span["attributes"].get("sentry.op") == "db":
+        if span["attributes"].get(ATTRIBUTE.SENTRY_OP) == "db":
             attributes = span.get("attributes")
-            assert attributes.get(SPANDATA.DB_SYSTEM_NAME) == "postgresql"
+            assert attributes.get(ATTRIBUTE.DB_SYSTEM_NAME) == "postgresql"
 
     assert '- sentry.op="db": name="connect"' in render_span_tree(spans)
 
@@ -790,23 +791,23 @@ def test_db_connection_span_data(
     spans = [item.payload for item in items]
 
     for span in spans:
-        if span["attributes"].get("sentry.op") == "db":
+        if span["attributes"].get(ATTRIBUTE.SENTRY_OP) == "db":
             attributes = span.get("attributes")
-            assert attributes.get(SPANDATA.DB_SYSTEM_NAME) == "postgresql"
+            assert attributes.get(ATTRIBUTE.DB_SYSTEM_NAME) == "postgresql"
             conn_params = connections["postgres"].get_connection_params()
-            assert attributes.get(SPANDATA.DB_NAMESPACE) is not None
-            assert attributes.get(SPANDATA.DB_NAMESPACE) == conn_params.get(
+            assert attributes.get(ATTRIBUTE.DB_NAMESPACE) is not None
+            assert attributes.get(ATTRIBUTE.DB_NAMESPACE) == conn_params.get(
                 "database"
             ) or conn_params.get("dbname")
-            assert attributes.get(SPANDATA.SERVER_ADDRESS) == os.environ.get(
+            assert attributes.get(ATTRIBUTE.SERVER_ADDRESS) == os.environ.get(
                 "SENTRY_PYTHON_TEST_POSTGRES_HOST", "localhost"
             )
-            assert attributes.get(SPANDATA.SERVER_PORT) == os.environ.get(
+            assert attributes.get(ATTRIBUTE.SERVER_PORT) == os.environ.get(
                 "SENTRY_PYTHON_TEST_POSTGRES_PORT", "5432"
             )
 
 
-def test_set_db_data_custom_backend():
+def test_get_db_attributes_custom_backend():
     class DummyBackend:
         # https://github.com/mongodb/mongo-python-driver/blob/6ffae5522c960252b8c9adfe2a19b29ff28187cb/pymongo/collection.py#L126
         def __getattr__(self, attr):
@@ -819,7 +820,7 @@ def test_set_db_data_custom_backend():
             return {}
 
     try:
-        _set_db_data(Span(name="name", scope=sentry_sdk.Scope()), DummyBackend())
+        _get_db_attributes(DummyBackend())
     except TypeError:
         pytest.fail("A TypeError was raised")
 
@@ -853,7 +854,9 @@ def test_segment_name(
     spans = [item.payload for item in items if item.type == "span"]
 
     assert spans[2]["is_segment"] is True
-    assert spans[2]["attributes"]["sentry.segment.name.source"] == expected_source
+    assert (
+        spans[2]["attributes"][ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE] == expected_source
+    )
 
     (event,) = (item.payload for item in items if item.type == "event")
 
@@ -905,7 +908,7 @@ def test_http_route(
 
     sentry_sdk.flush()
     (segment,) = (item.payload for item in items if item.payload.get("is_segment"))
-    assert segment["attributes"][SPANDATA.HTTP_ROUTE] == "/message"
+    assert segment["attributes"][ATTRIBUTE.HTTP_ROUTE] == "/message"
 
 
 def test_request_body(
@@ -1100,6 +1103,41 @@ def test_request_body_already_read(
 
     assert event["message"] == "hi"
     assert "data" not in event["request"]
+
+
+@pytest.mark.parametrize(
+    "route, expected_data",
+    [
+        (
+            "sensitive_post_parameters",
+            {"name": "Jane", "credit_card_number": "[Filtered]"},
+        ),
+        (
+            "sensitive_post_parameters_all",
+            {"name": "[Filtered]", "credit_card_number": "[Filtered]"},
+        ),
+        (
+            "rest_framework_sensitive_post_parameters",
+            {"name": "Jane", "credit_card_number": "[Filtered]"},
+        ),
+    ],
+)
+def test_sensitive_post_parameters(
+    sentry_init, client, capture_events, route, expected_data
+):
+    if route == "rest_framework_sensitive_post_parameters":
+        pytest.importorskip("rest_framework")
+
+    sentry_init(integrations=[DjangoIntegration()])
+    events = capture_events()
+
+    client.post(
+        reverse(route),
+        data={"name": "Jane", "credit_card_number": "4111111111111111"},
+    )
+
+    (event,) = events
+    assert event["request"]["data"] == expected_data
 
 
 def test_template_tracing_meta(
@@ -1576,10 +1614,10 @@ def test_signals_spans(
 """
     )
 
-    assert spans[0]["attributes"]["sentry.op"] == OP.FUNCTION
+    assert spans[0]["attributes"][ATTRIBUTE.SENTRY_OP] == OP.FUNCTION
     assert spans[0]["name"] == "django.db.reset_queries"
 
-    assert spans[1]["attributes"]["sentry.op"] == OP.FUNCTION
+    assert spans[1]["attributes"][ATTRIBUTE.SENTRY_OP] == OP.FUNCTION
     assert spans[1]["name"] == "django.db.close_old_connections"
 
 
@@ -1641,13 +1679,13 @@ def test_signals_spans_filtering(
 """
     )
 
-    assert spans[0]["attributes"]["sentry.op"] == OP.FUNCTION
+    assert spans[0]["attributes"][ATTRIBUTE.SENTRY_OP] == OP.FUNCTION
     assert spans[0]["name"] == "django.db.reset_queries"
 
-    assert spans[1]["attributes"]["sentry.op"] == OP.FUNCTION
+    assert spans[1]["attributes"][ATTRIBUTE.SENTRY_OP] == OP.FUNCTION
     assert spans[1]["name"] == "django.db.close_old_connections"
 
-    assert spans[2]["attributes"]["sentry.op"] == OP.FUNCTION
+    assert spans[2]["attributes"][ATTRIBUTE.SENTRY_OP] == OP.FUNCTION
     assert spans[2]["name"] == "tests.integrations.django.myapp.signals.signal_handler"
 
 
@@ -1789,11 +1827,11 @@ def test_span_origin(
     sentry_sdk.flush()
     spans = [item.payload for item in items]
 
-    assert spans[-1]["attributes"]["sentry.origin"] == "auto.http.django"
+    assert spans[-1]["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.http.django"
 
     for span in spans:
-        assert span["attributes"]["sentry.origin"] == "auto.http.django"
-        if span["attributes"]["sentry.op"] == OP.FUNCTION:
+        assert span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.http.django"
+        if span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.FUNCTION:
             signal_span_found = True
 
     assert signal_span_found
@@ -1820,7 +1858,7 @@ def test_transaction_http_method_default(
     sentry_sdk.flush()
     spans = [item.payload for item in items]
 
-    assert spans[2]["attributes"][SPANDATA.HTTP_REQUEST_METHOD] == "GET"
+    assert spans[2]["attributes"][ATTRIBUTE.HTTP_REQUEST_METHOD] == "GET"
 
 
 def test_transaction_http_method_custom(
@@ -1847,14 +1885,14 @@ def test_transaction_http_method_custom(
     sentry_sdk.flush()
     spans = [item.payload for item in items]
 
-    assert spans[2]["attributes"][SPANDATA.HTTP_REQUEST_METHOD] == "OPTIONS"
+    assert spans[2]["attributes"][ATTRIBUTE.HTTP_REQUEST_METHOD] == "OPTIONS"
 
     client.head("/nomessage")
 
     sentry_sdk.flush()
     spans = [item.payload for item in items]
 
-    assert spans[5]["attributes"][SPANDATA.HTTP_REQUEST_METHOD] == "HEAD"
+    assert spans[5]["attributes"][ATTRIBUTE.HTTP_REQUEST_METHOD] == "HEAD"
 
 
 def test_get_frame_name_when_in_lazy_object():

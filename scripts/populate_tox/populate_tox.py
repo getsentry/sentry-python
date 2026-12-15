@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone  # noqa: F401
 from importlib.metadata import PackageMetadata, distributions
 from pathlib import Path
-from typing import Optional, Union
+from typing import Any, Optional, Sequence, TypedDict, Union
 
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
@@ -54,8 +54,19 @@ PYPI_PROJECT_URL = "https://pypi.python.org/pypi/{project}/json"
 PYPI_VERSION_URL = "https://pypi.python.org/pypi/{project}/{version}/json"
 CLASSIFIER_PREFIX = "Programming Language :: Python :: "
 
-CACHE = defaultdict(dict)
-DEPENDENCIES_CACHE = defaultdict(dict)
+MIN_PYTHON_VERSION: Version
+MAX_PYTHON_VERSION: Version
+
+
+class DependenciesCacheEntry(TypedDict):
+    dependencies: list[dict[str, Any]]
+    _accessed: bool
+
+
+CACHE: defaultdict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
+DEPENDENCIES_CACHE: defaultdict[str, dict[str, DependenciesCacheEntry]] = defaultdict(
+    dict
+)
 
 IGNORE = {
     # Do not try auto-generating the tox entries for these. They will be
@@ -93,7 +104,17 @@ class PackageVersion(Version):
     # attributes on a Version in toxgen, but we can't because the class now
     # defines __slots__. By rewrapping Version in this custom class, we get
     # around that.
-    pass
+    python_versions: "list[ThreadedVersion]"
+    rendered_python_versions: str
+    transitive_dependencies: list[list[str]]
+
+
+class ResolvedTestSuite(TypedDict):
+    name: str
+    package: str
+    extra: Optional[str]
+    releases: list[PackageVersion]
+    integration_name: str
 
 
 @dataclass(order=True)
@@ -101,14 +122,14 @@ class ThreadedVersion:
     version: Version
     no_gil: bool
 
-    def __init__(self, version: str | Version, no_gil=False):
+    def __init__(self, version: str | Version, no_gil: bool = False) -> None:
         self.version = Version(version) if isinstance(version, str) else version
         self.no_gil = no_gil
 
-    def __hash__(self):
+    def __hash__(self) -> int:
         return hash((self.version, self.no_gil))
 
-    def __str__(self):
+    def __str__(self) -> str:
         version = f"{self.version.major}.{self.version.minor}"
         if self.no_gil:
             version += "t"
@@ -118,12 +139,12 @@ class ThreadedVersion:
 
 def _fetch_sdk_metadata() -> PackageMetadata:
     (dist,) = distributions(
-        name="sentry-sdk", path=[Path(__file__).parent.parent.parent]
+        name="sentry-sdk", path=[str(Path(__file__).parent.parent.parent)]
     )
     return dist.metadata
 
 
-def fetch_url(url: str) -> Optional[dict]:
+def fetch_url(url: str) -> Any:
     for attempt in range(3):
         pypi_data = requests.get(url)
 
@@ -140,14 +161,14 @@ def fetch_url(url: str) -> Optional[dict]:
 
 
 @functools.cache
-def fetch_package(package: str) -> Optional[dict]:
+def fetch_package(package: str) -> Optional[dict[str, Any]]:
     """Fetch package metadata from PyPI."""
     url = PYPI_PROJECT_URL.format(project=package)
     return fetch_url(url)
 
 
 @functools.cache
-def fetch_release(package: str, version: Version) -> Optional[dict]:
+def fetch_release(package: str, version: Version) -> Optional[dict[str, Any]]:
     """Fetch release metadata from cache or, failing that, PyPI."""
     release = _fetch_from_cache(package, version)
     if release is not None:
@@ -188,7 +209,7 @@ def fetch_package_dependencies(
     version: Version,
     python_version: ThreadedVersion,
     install_additional_targets: bool = False,
-) -> dict:
+) -> list[dict[str, Any]]:
     """
     Fetch package dependencies metadata from cache or, failing that, PyPI.
 
@@ -256,7 +277,7 @@ def fetch_package_dependencies(
     return dependencies_info
 
 
-def _fetch_from_cache(package: str, version: Version) -> Optional[dict]:
+def _fetch_from_cache(package: str, version: Version) -> Optional[dict[str, Any]]:
     package = _normalize_name(package)
     if package in CACHE and str(version) in CACHE[package]:
         CACHE[package][str(version)]["_accessed"] = True
@@ -270,7 +291,7 @@ def _fetch_package_dependencies_from_cache(
     version: Version,
     python_version: ThreadedVersion,
     install_targets_hash: str,
-) -> Optional[dict]:
+) -> Optional[list[dict[str, Any]]]:
     package = _normalize_name(package)
     cache_entry = DEPENDENCIES_CACHE[str(python_version)].get(install_targets_hash)
     if cache_entry is not None:
@@ -280,7 +301,7 @@ def _fetch_package_dependencies_from_cache(
     return None
 
 
-def _save_to_cache(package: str, version: Version, release: Optional[dict]) -> None:
+def _save_to_cache(package: str, version: Version, release: dict[str, Any]) -> None:
     with open(RELEASES_CACHE_FILE, "a") as releases_cache:
         releases_cache.write(json.dumps(_normalize_release(release)) + "\n")
 
@@ -292,7 +313,7 @@ def _save_to_package_dependencies_cache(
     package: str,
     version: Version,
     python_version: ThreadedVersion,
-    release: Optional[dict],
+    release: list[dict[str, Any]],
     install_targets_hash: str,
 ) -> None:
     normalized_dependencies = _normalize_package_dependencies(release)
@@ -317,7 +338,7 @@ def _save_to_package_dependencies_cache(
 
 def _prefilter_releases(
     integration: str,
-    releases: dict[str, dict],
+    releases: dict[str, list[dict[str, Any]]],
 ) -> tuple[list[PackageVersion], Optional[PackageVersion]]:
     """
     Filter `releases`, removing releases that are for sure unsupported.
@@ -351,7 +372,7 @@ def _prefilter_releases(
             TEST_SUITE_CONFIG[integration]["include"], prereleases=True
         )
 
-    filtered_releases = []
+    filtered_releases: list[PackageVersion] = []
     last_prerelease = None
 
     for release, data in releases.items():
@@ -408,7 +429,7 @@ def _prefilter_releases(
 
 
 def get_supported_releases(
-    integration: str, pypi_data: dict
+    integration: str, pypi_data: dict[str, Any]
 ) -> tuple[list[PackageVersion], Optional[PackageVersion]]:
     """
     Get a list of releases that are currently supported by the SDK.
@@ -456,8 +477,10 @@ def get_supported_releases(
 
 
 def pick_releases_to_test(
-    integration: str, releases: list[Version], last_prerelease: Optional[Version]
-) -> list[Version]:
+    integration: str,
+    releases: list[PackageVersion],
+    last_prerelease: Optional[PackageVersion],
+) -> list[PackageVersion]:
     """Pick a handful of releases to test from a sorted list of supported releases."""
     # If the package has majors (or major-like releases, even if they don't do
     # semver), we want to make sure we're testing them all. If it doesn't have
@@ -480,7 +503,7 @@ def pick_releases_to_test(
         filtered_releases.add(releases[0])
 
         # Find out the max release by each major
-        releases_by_major = {}
+        releases_by_major: dict[int, PackageVersion] = {}
         for release in releases:
             if (
                 release.major not in releases_by_major
@@ -507,11 +530,11 @@ def pick_releases_to_test(
 
 
 def _pick_releases(
-    releases: list[Version], num_versions: Optional[int]
-) -> set[Version]:
+    releases: list[PackageVersion], num_versions: Optional[int]
+) -> set[PackageVersion]:
     num_versions = num_versions or 4
 
-    versions = {
+    versions: set[PackageVersion] = {
         releases[0],  # oldest version supported
         releases[-1],  # latest
     }
@@ -634,7 +657,7 @@ def pick_python_versions_to_test(
     return versions_to_test
 
 
-def _parse_python_versions_from_classifiers(classifiers: list[str]) -> list[Version]:
+def _parse_python_versions_from_classifiers(classifiers: list[Any]) -> list[Version]:
     python_versions = []
     for classifier in classifiers:
         if classifier.startswith(CLASSIFIER_PREFIX):
@@ -652,7 +675,9 @@ def _parse_python_versions_from_classifiers(classifiers: list[str]) -> list[Vers
     return python_versions
 
 
-def determine_python_versions(pypi_data: dict) -> Union[SpecifierSet, list[Version]]:
+def determine_python_versions(
+    pypi_data: dict[str, Any],
+) -> Union[SpecifierSet, list[Version]]:
     """
     Determine the Python versions supported by the package from PyPI data.
 
@@ -675,6 +700,7 @@ def determine_python_versions(pypi_data: dict) -> Union[SpecifierSet, list[Versi
     # We only use `requires_python` if there are no classifiers. This is because
     # `requires_python` doesn't tell us anything about the upper bound, which
     # implicitly depends on when the release first came out.
+    requires_python = None
     try:
         requires_python = pypi_data["info"]["requires_python"]
     except (AttributeError, KeyError):
@@ -698,7 +724,7 @@ def _get_abi_tag(wheel_filename: str) -> str:
     return wheel_filename.removesuffix(".whl").split("-")[-2]
 
 
-def _get_abi_tag_version(python_version: Version):
+def _get_abi_tag_version(python_version: Version) -> str:
     return f"{python_version.major}{python_version.minor}"
 
 
@@ -732,6 +758,9 @@ def _has_free_threading_dependencies(
 
             pypi_data = fetch_release(dependency_name, Version(dependency_version))
             supports_free_threading = False
+
+            if pypi_data is None:
+                return False
 
             for download in pypi_data["urls"]:
                 abi_tag = _get_abi_tag(download["filename"])
@@ -767,7 +796,7 @@ def _supports_free_threading(
     package_name: str,
     release: Version,
     python_version: Version,
-    pypi_data: dict,
+    pypi_data: dict[str, Any],
 ) -> bool:
     """
     Check if the package version supports free-threading on the given Python minor
@@ -803,8 +832,8 @@ def _render_python_versions(python_versions: list[ThreadedVersion]) -> str:
     return "{" + ",".join(f"py{str(version)}" for version in python_versions) + "}"
 
 
-def _render_dependencies(integration: str, releases: list[Version]) -> list[str]:
-    rendered = []
+def _render_dependencies(integration: str, releases: Sequence[Version]) -> list[str]:
+    rendered: list[str] = []
 
     if TEST_SUITE_CONFIG[integration].get("deps") is None:
         return rendered
@@ -826,7 +855,9 @@ def _render_dependencies(integration: str, releases: list[Version]) -> list[str]
     return rendered
 
 
-def _render_prerelease_setenv(integration: str, releases: list[Version]) -> list[str]:
+def _render_prerelease_setenv(
+    integration: str, releases: Sequence[Version]
+) -> list[str]:
     return [
         f"{integration}-v{r}: UV_PRERELEASE=allow" for r in releases if r.is_prerelease
     ]
@@ -839,7 +870,7 @@ def _render_latest_dependencies(integration: str, latest_release: Version) -> li
     env via tox factor matching, so only version-specific constraints need
     to be duplicated here.
     """
-    rendered = []
+    rendered: list[str] = []
 
     if TEST_SUITE_CONFIG[integration].get("deps") is None:
         return rendered
@@ -855,16 +886,14 @@ def _render_latest_dependencies(integration: str, latest_release: Version) -> li
     return rendered
 
 
-def write_tox_file(packages: dict) -> None:
+def write_tox_file(packages: dict[str, list[ResolvedTestSuite]]) -> None:
     template = ENV.get_template("tox.jinja")
 
-    context = {
-        "groups": {},
-        "testpaths": [],
-    }
+    groups: dict[str, list[dict[str, Any]]] = {}
+    testpaths: list[tuple[str, str]] = []
 
     for group, integrations in packages.items():
-        context["groups"][group] = []
+        groups[group] = []
         for integration in integrations:
             # Find the highest stable (non-prerelease) release for the
             # -latest alias.  Prereleases are always appended last by
@@ -896,7 +925,7 @@ def write_tox_file(packages: dict) -> None:
                         continue
                     transitive_dependencies.append(dependencies)
 
-            context["groups"][group].append(
+            groups[group].append(
                 {
                     "name": integration["name"],
                     "package": integration["package"],
@@ -917,16 +946,16 @@ def write_tox_file(packages: dict) -> None:
                     ),
                 }
             )
-            context["testpaths"].append(
+            testpaths.append(
                 (
                     integration["name"],
                     f"tests/integrations/{integration['integration_name']}",
                 )
             )
 
-    context["testpaths"].sort()
+    testpaths.sort()
 
-    rendered = template.render(context)
+    rendered = template.render(groups=groups, testpaths=testpaths)
 
     with open(TOX_FILE, "w") as file:
         file.write(rendered)
@@ -944,7 +973,7 @@ def _get_package_name(integration: str) -> tuple[str, Optional[str]]:
 
 
 def _compare_min_version_with_defined(
-    integration: str, releases: list[Version]
+    integration: str, releases: Sequence[Version]
 ) -> None:
     defined_min_version = _MIN_VERSIONS.get(integration)
     if defined_min_version:
@@ -1049,17 +1078,17 @@ def _normalize_name(package: str) -> str:
     return re.sub(r"[-_.]+", "_", package).lower()
 
 
-def _extract_wheel_info_to_cache(wheel: dict):
+def _extract_wheel_info_to_cache(wheel: dict[str, Any]) -> dict[str, Any]:
     return {
         "packagetype": wheel["packagetype"],
         "filename": wheel["filename"],
     }
 
 
-def _normalize_release(release: dict) -> dict:
+def _normalize_release(release: dict[str, Any]) -> dict[str, Any]:
     """Filter out unneeded parts of the release JSON."""
     urls = [_extract_wheel_info_to_cache(wheel) for wheel in release["urls"]]
-    normalized = {
+    normalized: dict[str, Any] = {
         "info": {
             "classifiers": release["info"]["classifiers"],
             "name": release["info"]["name"],
@@ -1072,9 +1101,11 @@ def _normalize_release(release: dict) -> dict:
     return normalized
 
 
-def _normalize_package_dependencies(package_dependencies: list[dict]) -> list[dict]:
+def _normalize_package_dependencies(
+    package_dependencies: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
     """Filter out unneeded parts of the package dependencies JSON."""
-    normalized = [
+    normalized: list[dict[str, Any]] = [
         {
             "metadata": {
                 "name": dependency["metadata"]["name"],
@@ -1088,7 +1119,7 @@ def _normalize_package_dependencies(package_dependencies: list[dict]) -> list[di
     return normalized
 
 
-def _exit_if_not_free_threaded_interpreter():
+def _exit_if_not_free_threaded_interpreter() -> None:
     if "free-threading build" not in sys.version:
         exc = Exception("Running with a free-threaded interpreter is required.")
         exc.add_note(
@@ -1097,7 +1128,7 @@ def _exit_if_not_free_threaded_interpreter():
         raise exc
 
 
-def _exit_if_pip_unavailable():
+def _exit_if_pip_unavailable() -> None:
     pip_help_return_code = subprocess.run(
         [
             sys.executable,
@@ -1147,7 +1178,7 @@ def get_existing_releases_to_test(integration: str) -> list[PackageVersion]:
     return sorted(releases.values())
 
 
-def get_releases_to_test(integration, package) -> list[Version] | None:
+def get_releases_to_test(integration: str, package: str) -> list[PackageVersion] | None:
     # Fetch data for the main package
     pypi_data = fetch_package(package)
     if pypi_data is None:
@@ -1191,7 +1222,7 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def main() -> dict[str, list]:
+def main() -> dict[str, list[ResolvedTestSuite]]:
     """
     Generate tox.ini from the tox.jinja template.
     """
@@ -1201,9 +1232,12 @@ def main() -> dict[str, list]:
     _exit_if_pip_unavailable()
 
     meta = _fetch_sdk_metadata()
-    sdk_python_versions = _parse_python_versions_from_classifiers(
-        meta.get_all("Classifier")
-    )
+    classifiers = meta.get_all("Classifier")
+    if classifiers is None:
+        raise Exception("Failed to determine the Python versions supported by the SDK.")
+
+    sdk_python_versions = _parse_python_versions_from_classifiers(classifiers)
+
     MIN_PYTHON_VERSION = sdk_python_versions[0]
     MAX_PYTHON_VERSION = sdk_python_versions[-1]
     print(
@@ -1263,7 +1297,7 @@ def main() -> dict[str, list]:
         print(f"Skipping updates for {' '.join(skip_update)}.")
 
     # Process packages
-    packages = defaultdict(list)
+    packages: defaultdict[str, list[ResolvedTestSuite]] = defaultdict(list)
 
     for group, integrations in GROUPS.items():
         for integration in integrations:

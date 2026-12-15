@@ -1,34 +1,35 @@
 import ast
 import pathlib
 from collections import defaultdict
+from collections.abc import Iterator
 
 
 class RaiseFromNoneVisitor(ast.NodeVisitor):
-    line_numbers = defaultdict(list)
+    line_numbers: defaultdict[pathlib.Path, list[int]] = defaultdict(list)
 
-    def __init__(self, filename):
+    def __init__(self, filename: pathlib.Path) -> None:
         self.filename = filename
 
-    def visit_Raise(self, node: ast.Raise):
+    def visit_Raise(self, node: ast.Raise) -> None:
         if node.cause is not None:
             if isinstance(node.cause, ast.Constant) and node.cause.value is None:
                 RaiseFromNoneVisitor.line_numbers[self.filename].append(node.lineno)
         self.generic_visit(node)
 
 
-def scan_file(module_path: pathlib.Path):
+def scan_file(module_path: pathlib.Path) -> None:
     source = pathlib.Path(module_path).read_text(encoding="utf-8")
     tree = ast.parse(source, filename=module_path)
 
     RaiseFromNoneVisitor(module_path).visit(tree)
 
 
-def walk_package_modules():
+def walk_package_modules() -> Iterator[pathlib.Path]:
     for p in pathlib.Path("sentry_sdk").rglob("*.py"):
         yield p
 
 
-def format_detected_raises(line_numbers) -> str:
+def format_detected_raises(line_numbers: dict[pathlib.Path, list[int]]) -> str:
     lines = []
     for filepath, line_numbers_in_file in line_numbers.items():
         lines_string = ", ".join(f"line {ln}" for ln in sorted(line_numbers_in_file))
@@ -38,7 +39,7 @@ def format_detected_raises(line_numbers) -> str:
     return "\n".join(lines)
 
 
-def main():
+def main() -> None:
     for module_path in walk_package_modules():
         scan_file(module_path)
 

@@ -41,6 +41,8 @@ try:
 except (ImportError, RuntimeError):
     TestClient = None  # type: ignore[assignment, misc]
 
+from sentry_conventions.attributes import ATTRIBUTE
+
 import sentry_sdk
 import sentry_sdk.utils
 from sentry_sdk.envelope import Envelope, parse_json
@@ -556,7 +558,7 @@ def render_span_tree():
 
         def render_span(span):
             yield "- sentry.op={}: name={}".format(
-                json.dumps(span["attributes"].get("sentry.op")),
+                json.dumps(span["attributes"].get(ATTRIBUTE.SENTRY_OP)),
                 json.dumps(span["name"]),
             )
 
@@ -1152,28 +1154,6 @@ def get_model_response():
             request=model_request,
             content=response_content,
             headers={"Content-Type": "application/json"},
-        )
-
-        return response
-
-    return inner
-
-
-@pytest.fixture
-def get_rate_limit_model_response():
-    def inner(request_headers=None):
-        if request_headers is None:
-            request_headers = {}
-
-        model_request = HttpxRequest(
-            "POST",
-            "/responses",
-            headers=request_headers,
-        )
-
-        response = HttpxResponse(
-            429,
-            request=model_request,
         )
 
         return response
