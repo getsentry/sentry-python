@@ -13,7 +13,7 @@ from sentry_sdk.integrations import DidNotEnable
 from sentry_sdk.traces import Span, _AgentFrameworkChatGenerationContext
 from sentry_sdk.utils import safe_serialize
 
-from ..consts import OTEL_INSTRUMENTATION_SETTINGS, SPAN_ORIGIN
+from ..consts import SPAN_ORIGIN
 from ..utils import (
     _get_model_name,
     _set_agent_data,
@@ -42,6 +42,8 @@ try:
     from pydantic_ai.messages import (
         BaseToolCallPart,
         BaseToolReturnPart,
+        BinaryContent,
+        ImageUrl,
         SystemPromptPart,
         TextPart,
         ThinkingPart,
@@ -55,6 +57,8 @@ except ImportError:
     UserPromptPart = None  # type: ignore[misc,assignment]
     TextPart = None  # type: ignore[misc,assignment]
     ThinkingPart = None  # type: ignore[misc,assignment]
+    BinaryContent = None  # type: ignore[misc,assignment]
+    ImageUrl = None  # type: ignore[misc,assignment]
     ThinkingPart = None  # type: ignore[misc,assignment]
 
 
@@ -92,15 +96,70 @@ def _set_input_messages(span: "Span", messages: "list[ModelMessage]") -> None:
         )
 
     try:
-        formatted_messages: "list[Any]" = []
+        formatted_messages = []
         content: "List[Dict[str, Any] | str]"
         message: "Dict[str, Any]"
 
         for msg in messages:
             if isinstance(msg, ModelRequest):
-                formatted_messages.extend(
-                    OTEL_INSTRUMENTATION_SETTINGS.messages_to_otel_messages([msg])
-                )
+                for part in msg.parts:
+                    role = "user"
+                    # Use isinstance checks with proper base classes
+                    if SystemPromptPart is not None and isinstance(
+                        part, SystemPromptPart
+                    ):
+                        role = "system"
+                    elif BaseToolReturnPart is not None and isinstance(
+                        part, BaseToolReturnPart
+                    ):
+                        role = "tool"
+
+                    content = []
+                    tool_call_id = None
+
+                    # Handle ToolReturnPart (tool result)
+                    if BaseToolReturnPart is not None and isinstance(
+                        part, BaseToolReturnPart
+                    ):
+                        tool_call_id = part.tool_name
+                        content.append({"type": "text", "text": str(part.content)})
+                    # Handle regular content
+                    elif hasattr(part, "content"):
+                        if isinstance(part.content, str):
+                            content.append({"type": "text", "text": part.content})
+                        elif isinstance(part.content, list):
+                            for item in part.content:
+                                if isinstance(item, str):
+                                    content.append({"type": "text", "text": item})
+                                elif ImageUrl is not None and isinstance(
+                                    item, ImageUrl
+                                ):
+                                    content.append(
+                                        {
+                                            "type": "uri",
+                                            "modality": "image",
+                                            "uri": item.url,
+                                        }
+                                    )
+                                elif BinaryContent is not None and isinstance(
+                                    item, BinaryContent
+                                ):
+                                    content.append(
+                                        {
+                                            "type": "blob",
+                                            "mime_type": item.media_type,
+                                        }
+                                    )
+                                else:
+                                    content.append(safe_serialize(item))
+                        else:
+                            content.append({"type": "text", "text": str(part.content)})
+                    if content:
+                        message = {"role": role}
+                        message["content"] = content
+                        if tool_call_id:
+                            message["tool_call_id"] = tool_call_id
+                        formatted_messages.append(message)
 
             if not isinstance(msg, ModelResponse):
                 continue

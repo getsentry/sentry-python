@@ -1,17 +1,16 @@
-import json
 from typing import TYPE_CHECKING
 
 from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.ai.utils import (
+    normalize_message_roles,
     set_data_normalized,
 )
 from sentry_sdk.consts import OP
-from sentry_sdk.integrations import DidNotEnable
 from sentry_sdk.traces import Span
 
-from ..consts import OTEL_INSTRUMENTATION_SETTINGS, SPAN_ORIGIN
+from ..consts import SPAN_ORIGIN
 from ..utils import (
     _set_agent_data,
 )
@@ -24,9 +23,10 @@ if TYPE_CHECKING:
     from pydantic_ai.settings import ModelSettings
 
 try:
-    from pydantic_ai.messages import ModelRequest, UserPromptPart
+    from pydantic_ai.messages import BinaryContent, ImageUrl
 except ImportError:
-    raise DidNotEnable("pydantic-ai not installed")
+    BinaryContent = None  # type: ignore[misc,assignment]
+    ImageUrl = None  # type: ignore[misc,assignment]
 
 
 def invoke_agent_span(
@@ -55,17 +55,80 @@ def invoke_agent_span(
     if not sentry_sdk.get_client().options["data_collection"]["gen_ai"]["inputs"]:
         return span
 
-    if user_prompt is None:
-        return span
+    messages = []
 
-    span.set_attribute(
-        ATTRIBUTE.GEN_AI_REQUEST_MESSAGES,
-        json.dumps(
-            OTEL_INSTRUMENTATION_SETTINGS.messages_to_otel_messages(
-                [ModelRequest(parts=[UserPromptPart(user_prompt)])]
+    # Add system prompts (both instructions and system_prompt)
+    system_texts = []
+
+    if agent:
+        system_prompts = getattr(agent, "_system_prompts", None) or []
+        for prompt in system_prompts:
+            if isinstance(prompt, str):
+                system_texts.append(prompt)
+
+        # Check for instructions (stored in _instructions)
+        instructions = getattr(agent, "_instructions", None)
+        if instructions:
+            if isinstance(instructions, str):
+                system_texts.append(instructions)
+            elif isinstance(instructions, (list, tuple)):
+                for instr in instructions:
+                    if isinstance(instr, str):
+                        system_texts.append(instr)
+                    elif callable(instr):
+                        # Skip dynamic/callable instructions
+                        pass
+
+    # Add all system texts as system messages
+    for system_text in system_texts:
+        messages.append(
+            {
+                "content": [{"text": system_text, "type": "text"}],
+                "role": "system",
+            }
+        )
+
+    # Add user prompt
+    if user_prompt:
+        if isinstance(user_prompt, str):
+            messages.append(
+                {
+                    "content": [{"text": user_prompt, "type": "text"}],
+                    "role": "user",
+                }
             )
-        ),
-    )
+        elif isinstance(user_prompt, list):
+            content = []
+            for item in user_prompt:
+                if isinstance(item, str):
+                    content.append({"text": item, "type": "text"})
+                elif ImageUrl is not None and isinstance(item, ImageUrl):
+                    content.append(
+                        {"type": "uri", "modality": "image", "uri": item.url}
+                    )
+                elif BinaryContent is not None and isinstance(item, BinaryContent):
+                    content.append(
+                        {
+                            "type": "blob",
+                            "mime_type": item.media_type,
+                        }
+                    )
+            if content:
+                messages.append(
+                    {
+                        "content": content,
+                        "role": "user",
+                    }
+                )
+
+    if messages:
+        normalized_messages = normalize_message_roles(messages)
+        set_data_normalized(
+            span,
+            ATTRIBUTE.GEN_AI_REQUEST_MESSAGES,
+            normalized_messages,
+            unpack=False,
+        )
 
     return span
 

@@ -137,18 +137,18 @@ async def test_agent_run_async(
     assert json.loads(chat_span["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]) == [
         {
             "role": "system",
-            "parts": [{"type": "text", "content": "You are a helpful test assistant."}],
+            "content": [{"type": "text", "text": "You are a helpful test assistant."}],
         },
         {
             "role": "user",
-            "parts": [
+            "content": [
                 {
                     "type": "text",
-                    "content": "Message demonstrating the absence of truncation.",
+                    "text": "Message demonstrating the absence of truncation.",
                 },
                 {
                     "type": "text",
-                    "content": "Test input",
+                    "text": "Test input",
                 },
             ],
         },
@@ -209,31 +209,33 @@ async def test_agent_run_inputs(
     assert len(invoke_agent_spans) == 1
     assert len(chat_spans) == 1
 
-    user_parts = [
-        {"type": "text", "content": "First part"},
-        {"type": "text", "content": "Second part"},
+    user_content = [
+        {"type": "text", "text": "First part"},
+        {"type": "text", "text": "Second part"},
+        {"type": "uri", "modality": "image", "uri": "https://example.com/image.jpg"},
         {
-            "type": "uri",
-            "modality": "image",
+            "type": "blob",
             "mime_type": "image/jpeg",
-            "uri": "https://example.com/image.jpg",
         },
-        {"type": "blob", "modality": "image", "mime_type": "image/jpeg"},
     ]
 
     assert json.loads(
         invoke_agent_spans[0]["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]
     ) == [
-        {"role": "user", "parts": user_parts},
+        {
+            "role": "system",
+            "content": [{"type": "text", "text": "You are a helpful test assistant."}],
+        },
+        {"role": "user", "content": user_content},
     ]
     assert json.loads(
         chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]
     ) == [
         {
             "role": "system",
-            "parts": [{"type": "text", "content": "You are a helpful test assistant."}],
+            "content": [{"type": "text", "text": "You are a helpful test assistant."}],
         },
-        {"role": "user", "parts": user_parts},
+        {"role": "user", "content": user_content},
     ]
 
 
@@ -397,18 +399,18 @@ async def test_agent_run_stream(
     ) == [
         {
             "role": "system",
-            "parts": [{"type": "text", "content": "You are a helpful test assistant."}],
+            "content": [{"type": "text", "text": "You are a helpful test assistant."}],
         },
         {
             "role": "user",
-            "parts": [
+            "content": [
                 {
                     "type": "text",
-                    "content": "Message demonstrating the absence of truncation.",
+                    "text": "Message demonstrating the absence of truncation.",
                 },
                 {
                     "type": "text",
-                    "content": "Test input",
+                    "text": "Test input",
                 },
             ],
         },
@@ -2460,7 +2462,7 @@ async def test_agent_with_tools_inputs(
     tool_input = json.loads(
         tool_span["attributes"][ATTRIBUTE.GEN_AI_TOOL_CALL_ARGUMENTS]
     )
-    expected_tool_return = tool_input["a"] + tool_input["b"]
+    expected_tool_return = str(tool_input["a"] + tool_input["b"])
 
     tool_messages = [
         message
@@ -2468,21 +2470,11 @@ async def test_agent_with_tools_inputs(
         for message in json.loads(
             chat_span["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]
         )
-        if any(
-            part["type"] == "tool_call_response" for part in message.get("parts", [])
-        )
+        if message["role"] == "tool"
     ]
 
-    assert PYDANTIC_AI_VERSION is not None
     assert len(tool_messages) >= 1
-    assert tool_messages[0]["role"] == (
-        "tool" if PYDANTIC_AI_VERSION >= (2, 32) else "user"
-    )
-    assert tool_messages[0]["parts"] == [
-        {
-            "type": "tool_call_response",
-            "id": "pyd_ai_tool_call_id__add_numbers",
-            "name": "add_numbers",
-            "result": expected_tool_return,
-        }
+    assert tool_messages[0]["tool_call_id"] == "add_numbers"
+    assert tool_messages[0]["content"] == [
+        {"type": "text", "text": expected_tool_return}
     ]
