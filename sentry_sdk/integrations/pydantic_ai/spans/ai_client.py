@@ -81,19 +81,10 @@ def _set_input_messages(span: "Span", messages: "list[ModelMessage]") -> None:
             json.dumps([{"type": "text", "content": instructions}]),
         )
 
-    try:
-        formatted_messages = OTEL_INSTRUMENTATION_SETTINGS.messages_to_otel_messages(
-            messages
-        )
-
-        if formatted_messages:
-            span.set_attribute(
-                ATTRIBUTE.GEN_AI_REQUEST_MESSAGES,
-                json.dumps(formatted_messages),
-            )
-    except Exception:
-        # If we fail to format messages, just skip it
-        pass
+    span.set_attribute(
+        ATTRIBUTE.GEN_AI_REQUEST_MESSAGES,
+        json.dumps(OTEL_INSTRUMENTATION_SETTINGS.messages_to_otel_messages(messages)),
+    )
 
 
 def _set_output_data(
