@@ -4,10 +4,6 @@ from typing import TYPE_CHECKING
 from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
-from sentry_sdk.ai.utils import (
-    normalize_message_roles,
-    set_data_normalized,
-)
 from sentry_sdk.consts import OP
 from sentry_sdk.integrations import DidNotEnable
 from sentry_sdk.traces import Span, _AgentFrameworkChatGenerationContext
@@ -24,7 +20,7 @@ from .utils import (
 )
 
 if TYPE_CHECKING:
-    from typing import Any, Dict, List, Optional, Union
+    from typing import Any, Optional, Union
 
     from pydantic_ai import Agent
     from pydantic_ai.messages import ModelMessage, SystemPromptPart
@@ -120,8 +116,6 @@ def _set_input_messages(span: "Span", messages: "list[ModelMessage]") -> None:
 
     try:
         formatted_messages = []
-        content: "List[Dict[str, Any] | str]"
-        message: "Dict[str, Any]"
 
         for msg in messages:
             if isinstance(msg, ModelRequest):
@@ -143,62 +137,14 @@ def _set_input_messages(span: "Span", messages: "list[ModelMessage]") -> None:
             if not isinstance(msg, ModelResponse):
                 continue
 
-            for part in msg.parts:
-                role = "user"
-
-                if (
-                    (TextPart is not None and isinstance(part, TextPart))
-                    or (ThinkingPart is not None and isinstance(part, ThinkingPart))
-                    or (
-                        BaseToolCallPart is not None
-                        and isinstance(part, BaseToolCallPart)
-                    )
-                ):
-                    role = "assistant"
-                elif BaseToolReturnPart is not None and isinstance(
-                    part, BaseToolReturnPart
-                ):
-                    role = "tool"
-
-                content = []
-                tool_calls = None
-                tool_call_id = None
-
-                # Handle ToolCallPart (assistant requesting tool use)
-                if BaseToolCallPart is not None and isinstance(part, BaseToolCallPart):
-                    tool_calls = [
-                        {"name": part.tool_name, "arguments": safe_serialize(part.args)}
-                    ]
-                # Handle ToolReturnPart (tool result)
-                elif BaseToolReturnPart is not None and isinstance(
-                    part, BaseToolReturnPart
-                ):
-                    tool_call_id = part.tool_name
-                    content.append({"type": "text", "text": str(part.content)})
-                # Handle regular content
-                elif hasattr(part, "content"):
-                    if isinstance(part.content, str):
-                        content.append({"type": "text", "text": part.content})
-                    else:
-                        content.append({"type": "text", "text": str(part.content)})
-                # Add message if we have content or tool calls
-                if content or tool_calls:
-                    message = {"role": role}
-                    if content:
-                        message["content"] = content
-                    if tool_calls:
-                        message["tool_calls"] = tool_calls
-                    if tool_call_id:
-                        message["tool_call_id"] = tool_call_id
-                    formatted_messages.append(message)
+            parts = msg.otel_message_parts(OTEL_INSTRUMENTATION_SETTINGS)
+            if parts:
+                formatted_messages.append({"role": "assistant", "parts": parts})
 
         if formatted_messages:
-            normalized_messages = normalize_message_roles(formatted_messages)
-            set_data_normalized(
-                span,
+            span.set_attribute(
                 ATTRIBUTE.GEN_AI_REQUEST_MESSAGES,
-                normalized_messages,
-                unpack=False,
+                json.dumps(formatted_messages),
             )
     except Exception:
         # If we fail to format messages, just skip it
