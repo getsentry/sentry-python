@@ -23,7 +23,6 @@ from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.integrations.pydantic_ai import PydanticAIIntegration
-from sentry_sdk.integrations.pydantic_ai.spans.ai_client import _set_input_messages
 from sentry_sdk.integrations.pydantic_ai.spans.utils import _set_usage_data
 from sentry_sdk.utils import package_version
 from tests.conftest import UnwrappedItem
@@ -1617,37 +1616,6 @@ async def test_agent_without_name(
 
 
 @pytest.mark.asyncio
-async def test_input_messages_error_handling(
-    sentry_init: "Callable[..., None]",
-) -> None:
-    """
-    Test that _set_input_messages handles errors gracefully.
-    """
-    import sentry_sdk
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": True,
-                "outputs": True,
-            }
-        },
-    )
-
-    span = sentry_sdk.start_span(name="test_span")
-
-    # Pass invalid messages that would cause an error
-    invalid_messages = [object()]  # Plain object without expected attributes
-
-    # Should not raise, error is caught internally
-    _set_input_messages(span, invalid_messages)  # type: ignore[arg-type]
-
-    span.end()
-
-
-@pytest.mark.asyncio
 async def test_set_usage_data_with_none_usage(
     sentry_init: "Callable[..., None]",
 ) -> None:
@@ -1716,43 +1684,6 @@ async def test_message_parts_with_tool_return(
 
     # Should have chat spans
     assert len(chat_spans) == 2
-
-
-@pytest.mark.asyncio
-async def test_message_parts_with_list_content(
-    sentry_init: "Callable[..., None]",
-) -> None:
-    """
-    Test that message parts with list content are handled correctly.
-    """
-    from unittest.mock import MagicMock
-
-    import sentry_sdk
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": True,
-                "outputs": True,
-            }
-        },
-    )
-
-    span = sentry_sdk.start_span(name="test_span")
-
-    # Create message with list content
-    mock_msg = MagicMock()
-    mock_part = MagicMock()
-    mock_part.content = ["item1", "item2", {"complex": "item"}]
-    mock_msg.parts = [mock_part]
-    mock_msg.instructions = None
-
-    # Should handle list content
-    _set_input_messages(span, [mock_msg])
-
-    span.end()
 
 
 @pytest.mark.asyncio
@@ -1842,111 +1773,6 @@ async def test_output_data_transformations(
             ],
         }
     ]
-
-
-@pytest.mark.asyncio
-async def test_message_with_system_prompt_part(
-    sentry_init: "Callable[..., None]",
-) -> None:
-    """
-    Test that SystemPromptPart is handled with correct role.
-    """
-    from unittest.mock import MagicMock
-
-    from pydantic_ai import messages
-
-    import sentry_sdk
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": True,
-                "outputs": True,
-            }
-        },
-    )
-
-    span = sentry_sdk.start_span(name="test_span")
-
-    # Create message with SystemPromptPart
-    system_part = messages.SystemPromptPart(content="You are a helpful assistant")
-
-    mock_msg = MagicMock()
-    mock_msg.parts = [system_part]
-    mock_msg.instructions = None
-
-    # Should handle system prompt
-    _set_input_messages(span, [mock_msg])
-
-    span.end()
-
-
-@pytest.mark.asyncio
-async def test_message_with_instructions(
-    sentry_init: "Callable[..., None]",
-) -> None:
-    """
-    Test that messages with instructions field are handled correctly.
-    """
-    from unittest.mock import MagicMock
-
-    import sentry_sdk
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": True,
-                "outputs": True,
-            }
-        },
-    )
-
-    span = sentry_sdk.start_span(name="test_span")
-
-    # Create message with instructions
-    mock_msg = MagicMock()
-    mock_msg.instructions = "System instructions here"
-    mock_part = MagicMock()
-    mock_part.content = "User message"
-    mock_msg.parts = [mock_part]
-
-    # Should extract system prompt from instructions
-    _set_input_messages(span, [mock_msg])
-
-    span.end()
-
-
-@pytest.mark.asyncio
-async def test_set_input_messages_without_prompts(
-    sentry_init: "Callable[..., None]",
-) -> None:
-    """
-    Test that _set_input_messages respects _should_send_prompts().
-    """
-    import sentry_sdk
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": True,
-                "outputs": True,
-            }
-        },
-    )
-
-    span = sentry_sdk.start_span(name="test_span")
-
-    # Even with messages, should not set them
-    messages = ["test"]
-    _set_input_messages(span, messages)  # type: ignore[arg-type]
-
-    span.end()
 
 
 @pytest.mark.asyncio
