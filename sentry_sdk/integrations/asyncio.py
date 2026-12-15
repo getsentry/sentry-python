@@ -220,12 +220,15 @@ def patch_asyncio() -> None:
                 inner_task_factory, loop, _task_with_sentry_span_creation(), **kwargs
             )
 
-            # Set the task name to include the original coroutine's name
-            try:
-                task.set_name(f"{get_name(coro)} (Sentry-wrapped)")
-            except AttributeError:
-                # set_name might not be available in all Python versions
-                pass
+            # Unless the caller named the task, name it after the original
+            # coroutine. From Python 3.14, create_task() passes the name to the
+            # task factory and doesn't set it on the task afterwards.
+            if kwargs.get("name") is None:
+                try:
+                    task.set_name(f"{get_name(coro)} (Sentry-wrapped)")
+                except AttributeError:
+                    # set_name might not be available in all Python versions
+                    pass
 
             return task
 
@@ -241,16 +244,7 @@ def patch_asyncio() -> None:
                 loop: "asyncio.AbstractEventLoop",
                 **kwargs: "Any",
             ) -> "asyncio.Future[Any]":
-                task: "Any" = _sentry_task_factory(loop, coro, **kwargs)
-
-                # The eager factory always passes eager_start. Without it this
-                # is a direct call, and no create_task() follows to apply the
-                # name the caller asked for.
-                name = kwargs.get("name")
-                if "eager_start" not in kwargs and name is not None:
-                    task.set_name(name)
-
-                return task
+                return _sentry_task_factory(loop, coro, **kwargs)
 
             task_factory = asyncio.create_eager_task_factory(  # type: ignore[attr-defined]
                 _sentry_task_constructor

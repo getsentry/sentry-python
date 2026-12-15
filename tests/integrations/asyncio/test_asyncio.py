@@ -859,3 +859,21 @@ def test_eager_task_factory_with_unexpected_closure(sentry_init, monkeypatch):
 
     assert sentry_task_factory._is_sentry_task_factory
     assert sentry_task_factory is not task_factory
+
+
+@minimum_python_38
+@pytest.mark.parametrize("eager", [False, pytest.param(True, marks=minimum_python_312)])
+def test_task_name(sentry_init, eager):
+    async def main():
+        if eager:
+            asyncio.get_running_loop().set_task_factory(asyncio.eager_task_factory)
+        sentry_init(integrations=[AsyncioIntegration()])
+        # setup_once() runs once per process, so patch this loop explicitly
+        patch_asyncio()
+
+        named_task = asyncio.create_task(foo(), name="named task")
+        unnamed_task = asyncio.create_task(foo())
+        await asyncio.gather(named_task, unnamed_task)
+        return named_task.get_name(), unnamed_task.get_name()
+
+    assert asyncio.run(main()) == ("named task", "foo (Sentry-wrapped)")
