@@ -22,7 +22,6 @@ from pydantic_ai.usage import RequestUsage
 from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
-from sentry_sdk._types import BLOB_DATA_SUBSTITUTE
 from sentry_sdk.integrations.pydantic_ai import PydanticAIIntegration
 from sentry_sdk.integrations.pydantic_ai.spans.ai_client import _set_input_messages
 from sentry_sdk.integrations.pydantic_ai.spans.utils import _set_usage_data
@@ -191,6 +190,16 @@ async def test_agent_run_inputs(
     assert len(invoke_agent_spans) == 1
     assert len(chat_spans) == 1
 
+    user_content = [
+        {"type": "text", "text": "First part"},
+        {"type": "text", "text": "Second part"},
+        {"type": "uri", "modality": "image", "uri": "https://example.com/image.jpg"},
+        {
+            "type": "blob",
+            "mime_type": "image/jpeg",
+        },
+    ]
+
     assert json.loads(
         invoke_agent_spans[0]["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]
     ) == [
@@ -198,20 +207,7 @@ async def test_agent_run_inputs(
             "role": "system",
             "content": [{"type": "text", "text": "You are a helpful test assistant."}],
         },
-        {
-            "role": "user",
-            "content": [
-                {"type": "text", "text": "First part"},
-                {"type": "text", "text": "Second part"},
-                {"type": "image", "content": "https://example.com/image.jpg"},
-                {
-                    "type": "blob",
-                    "modality": "image",
-                    "mime_type": "image/jpeg",
-                    "content": BLOB_DATA_SUBSTITUTE,
-                },
-            ],
-        },
+        {"role": "user", "content": user_content},
     ]
     assert json.loads(
         chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]
