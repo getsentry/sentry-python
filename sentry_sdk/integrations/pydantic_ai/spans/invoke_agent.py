@@ -59,7 +59,7 @@ def invoke_agent_span(
         return span
 
     span.set_attribute(
-        ATTRIBUTE.GEN_AI_REQUEST_MESSAGES,
+        ATTRIBUTE.GEN_AI_INPUT_MESSAGES,
         json.dumps(
             OTEL_INSTRUMENTATION_SETTINGS.messages_to_otel_messages(
                 [ModelRequest(parts=[UserPromptPart(user_prompt)])]

@@ -82,7 +82,7 @@ def _set_input_messages(span: "Span", messages: "list[ModelMessage]") -> None:
         )
 
     span.set_attribute(
-        ATTRIBUTE.GEN_AI_REQUEST_MESSAGES,
+        ATTRIBUTE.GEN_AI_INPUT_MESSAGES,
         json.dumps(OTEL_INSTRUMENTATION_SETTINGS.messages_to_otel_messages(messages)),
     )
 
