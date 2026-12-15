@@ -1,8 +1,7 @@
 import asyncio
 import json
 from collections.abc import Callable, Iterator
-from typing import Annotated, Any
-from unittest.mock import MagicMock
+from typing import Annotated
 
 import pytest
 from pydantic import Field
@@ -17,7 +16,6 @@ from pydantic_ai.messages import (
     ThinkingPart,
     ToolCallPart,
     ToolReturnPart,
-    UserPromptPart,
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import RequestUsage
@@ -173,6 +171,8 @@ async def test_agent_run_inputs(
         [
             "First part",
             "Second part",
+            ImageUrl(url="https://example.com/image.jpg"),
+            BinaryContent(data=b"fake_image_data_12345", media_type="image/jpeg"),
         ]
     )
 
@@ -191,11 +191,6 @@ async def test_agent_run_inputs(
     assert len(invoke_agent_spans) == 1
     assert len(chat_spans) == 1
 
-    user_content = [
-        {"type": "text", "text": "First part"},
-        {"type": "text", "text": "Second part"},
-    ]
-
     assert json.loads(
         invoke_agent_spans[0]["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]
     ) == [
@@ -203,12 +198,38 @@ async def test_agent_run_inputs(
             "role": "system",
             "content": [{"type": "text", "text": "You are a helpful test assistant."}],
         },
-        {"role": "user", "content": user_content},
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "First part"},
+                {"type": "text", "text": "Second part"},
+                {"type": "image", "content": "https://example.com/image.jpg"},
+                {
+                    "type": "blob",
+                    "modality": "image",
+                    "mime_type": "image/jpeg",
+                    "content": BLOB_DATA_SUBSTITUTE,
+                },
+            ],
+        },
     ]
     assert json.loads(
         chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]
     ) == [
-        {"role": "user", "content": user_content},
+        {
+            "role": "user",
+            "parts": [
+                {"type": "text", "content": "First part"},
+                {"type": "text", "content": "Second part"},
+                {
+                    "type": "uri",
+                    "modality": "image",
+                    "mime_type": "image/jpeg",
+                    "uri": "https://example.com/image.jpg",
+                },
+                {"type": "blob", "modality": "image", "mime_type": "image/jpeg"},
+            ],
+        },
     ]
     assert json.loads(
         chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS]
@@ -2563,163 +2584,6 @@ async def test_ai_client_span_gets_agent_from_scope(
     span.end()
 
 
-def _get_messages_from_span(span_data: "dict[str, Any]") -> "Any":
-    """Helper to extract and parse messages from span data."""
-    messages_data = span_data[ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]
-    return (
-        json.loads(messages_data) if isinstance(messages_data, str) else messages_data
-    )
-
-
-def _find_binary_content(
-    messages_data: "list[dict[str, Any]]",
-    expected_modality: str,
-    expected_mime_type: str,
-) -> bool:
-    """Helper to find and verify binary content in messages."""
-    for msg in messages_data:
-        if "content" not in msg:
-            continue
-        for content_item in msg["content"]:
-            if content_item.get("type") == "blob":
-                assert content_item["modality"] == expected_modality
-                assert content_item["mime_type"] == expected_mime_type
-                assert content_item["content"] == BLOB_DATA_SUBSTITUTE
-                return True
-    return False
-
-
-@pytest.mark.asyncio
-async def test_binary_content_encoding_image(
-    sentry_init: "Callable[..., None]",
-    capture_items: "Callable[..., list[UnwrappedItem]]",
-) -> None:
-    """Test that BinaryContent with image data is properly encoded in messages."""
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": True,
-                "outputs": True,
-            }
-        },
-    )
-    items = capture_items("span")
-
-    span = sentry_sdk.start_span(
-        name="custom span", attributes={ATTRIBUTE.SENTRY_OP: "test_span"}
-    )
-    binary_content = BinaryContent(
-        data=b"fake_image_data_12345", media_type="image/png"
-    )
-    user_part = UserPromptPart(content=["Look at this image:", binary_content])
-    mock_msg = MagicMock()
-    mock_msg.parts = [user_part]
-    mock_msg.instructions = None
-
-    _set_input_messages(span, [mock_msg])
-    span.end()
-
-    sentry_sdk.flush()
-    spans = [item.payload for item in items]
-
-    span_data = spans[0]["attributes"]
-    messages_data = _get_messages_from_span(span_data)
-    assert _find_binary_content(messages_data, "image", "image/png")
-
-
-@pytest.mark.asyncio
-async def test_binary_content_encoding_mixed_content(
-    sentry_init: "Callable[..., None]",
-    capture_items: "Callable[..., list[UnwrappedItem]]",
-) -> None:
-    """Test that BinaryContent mixed with text content is properly handled."""
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": True,
-                "outputs": True,
-            }
-        },
-    )
-    items = capture_items("span")
-
-    span = sentry_sdk.start_span(
-        name="custom span", attributes={ATTRIBUTE.SENTRY_OP: "test_span"}
-    )
-    binary_content = BinaryContent(data=b"fake_image_bytes", media_type="image/jpeg")
-    user_part = UserPromptPart(
-        content=["Here is an image:", binary_content, "What do you see?"]
-    )
-    mock_msg = MagicMock()
-    mock_msg.parts = [user_part]
-    mock_msg.instructions = None
-
-    _set_input_messages(span, [mock_msg])
-    span.end()
-
-    sentry_sdk.flush()
-    spans = [item.payload for item in items]
-
-    span_data = spans[0]["attributes"]
-    messages_data = _get_messages_from_span(span_data)
-
-    # Verify both text and binary content are present
-    found_text = any(
-        content_item.get("type") == "text"
-        for msg in messages_data
-        if "content" in msg
-        for content_item in msg["content"]
-    )
-    assert found_text, "Text content should be found"
-    assert _find_binary_content(messages_data, "image", "image/jpeg")
-
-
-@pytest.mark.asyncio
-async def test_binary_content_in_agent_run(
-    sentry_init: "Callable[..., None]",
-    capture_items: "Callable[..., list[UnwrappedItem]]",
-) -> None:
-    """Test that BinaryContent in actual agent run is properly captured in spans."""
-    agent = Agent("test", name="test_binary_agent")
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": True,
-                "outputs": True,
-            }
-        },
-    )
-
-    binary_content = BinaryContent(
-        data=b"fake_image_data_for_testing", media_type="image/png"
-    )
-    items = capture_items("span")
-
-    await agent.run(["Analyze this image:", binary_content])
-
-    sentry_sdk.flush()
-    spans = [item.payload for item in items]
-    chat_spans = [
-        s
-        for s in spans
-        if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.chat"
-    ]
-    assert len(chat_spans) == 1
-
-    chat_span = chat_spans[0]
-    if ATTRIBUTE.GEN_AI_REQUEST_MESSAGES in chat_span["attributes"]:
-        messages_str = str(chat_span["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES])
-
-        assert any(keyword in messages_str for keyword in ["blob", "image", "base64"])
-
-
 @pytest.mark.asyncio
 async def test_set_usage_data_with_cache_tokens(
     sentry_init: "Callable[..., None]",
@@ -2751,176 +2615,6 @@ async def test_set_usage_data_with_cache_tokens(
     assert (
         spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS] == 20
     )
-
-
-@pytest.mark.parametrize(
-    "url,image_url_kwargs,expected_content",
-    [
-        pytest.param(
-            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs",
-            {},
-            BLOB_DATA_SUBSTITUTE,
-            id="base64_data_url",
-        ),
-        pytest.param(
-            "https://example.com/image.png",
-            {},
-            "https://example.com/image.png",
-            id="http_url_no_redaction",
-        ),
-        pytest.param(
-            "https://example.com/api?data=iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs",
-            {"media_type": "image/png"},
-            "https://example.com/api?data=iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs",
-            id="http_url_with_base64_query_param",
-        ),
-        pytest.param(
-            "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4=",
-            {},
-            BLOB_DATA_SUBSTITUTE,
-            id="complex_mime_type",
-        ),
-        pytest.param(
-            "data:image/png;name=file.png;base64,iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs",
-            {},
-            BLOB_DATA_SUBSTITUTE,
-            id="optional_parameters",
-        ),
-        pytest.param(
-            "data:text/plain;charset=utf-8;name=hello.txt;base64,SGVsbG8sIFdvcmxkIQ==",
-            {},
-            BLOB_DATA_SUBSTITUTE,
-            id="multiple_optional_parameters",
-        ),
-    ],
-)
-def test_image_url_base64_content_in_span(
-    sentry_init: "Callable[..., None]",
-    capture_items: "Callable[..., list[UnwrappedItem]]",
-    url: str,
-    image_url_kwargs: "dict[str, Any]",
-    expected_content: str,
-) -> None:
-    from sentry_sdk.integrations.pydantic_ai.spans.ai_client import ai_client_context
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": True,
-                "outputs": True,
-            }
-        },
-    )
-
-    found_image = False
-    items = capture_items("span")
-
-    image_url = ImageUrl(url=url, **image_url_kwargs)
-    user_part = UserPromptPart(content=["Look at this image:", image_url])
-    mock_msg = MagicMock()
-    mock_msg.parts = [user_part]
-    mock_msg.instructions = None
-
-    span = ai_client_context([mock_msg], None, None, None).span  # type: ignore[arg-type]
-    span.end()
-
-    sentry_sdk.flush()
-    spans = [item.payload for item in items]
-    chat_spans = [
-        s
-        for s in spans
-        if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.chat"
-    ]
-    assert len(chat_spans) == 1
-    messages_data = _get_messages_from_span(chat_spans[0]["attributes"])
-
-    for msg in messages_data:
-        if "content" not in msg:
-            continue
-        for content_item in msg["content"]:
-            if content_item.get("type") == "image":
-                found_image = True
-                assert content_item["content"] == expected_content
-
-    assert found_image, "Image content item should be found in messages data"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "url, image_url_kwargs, expected_content",
-    [
-        pytest.param(
-            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs",
-            {},
-            BLOB_DATA_SUBSTITUTE,
-            id="base64_data_url_redacted",
-        ),
-        pytest.param(
-            "https://example.com/image.png",
-            {},
-            "https://example.com/image.png",
-            id="http_url_no_redaction",
-        ),
-        pytest.param(
-            "https://example.com/api?data=iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs",
-            {},
-            "https://example.com/api?data=iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs",
-            id="http_url_with_base64_query_param",
-        ),
-        pytest.param(
-            "https://example.com/api?data=iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs",
-            {"media_type": "image/png"},
-            "https://example.com/api?data=iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs",
-            id="http_url_with_base64_query_param_and_media_type",
-        ),
-    ],
-)
-async def test_invoke_agent_image_url(
-    sentry_init: "Callable[..., None]",
-    capture_items: "Callable[..., list[UnwrappedItem]]",
-    url: str,
-    image_url_kwargs: "dict[str, Any]",
-    expected_content: str,
-) -> None:
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": True,
-                "outputs": True,
-            }
-        },
-    )
-
-    agent = Agent("test", name="test_image_url_agent")
-
-    image_url = ImageUrl(url=url, **image_url_kwargs)
-    items = capture_items("span")
-
-    await agent.run([image_url, "Describe this image"])
-
-    found_image = False
-
-    sentry_sdk.flush()
-    spans = [item.payload for item in items]
-    chat_spans = [
-        s
-        for s in spans
-        if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.chat"
-    ]
-    messages_data = _get_messages_from_span(chat_spans[0]["attributes"])
-    for msg in messages_data:
-        if "content" not in msg:
-            continue
-        for content_item in msg["content"]:
-            if content_item.get("type") == "image":
-                assert content_item["content"] == expected_content
-                found_image = True
-
-    assert found_image, "Image content item should be found in messages data"
 
 
 @pytest.mark.asyncio

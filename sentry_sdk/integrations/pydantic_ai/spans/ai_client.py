@@ -20,8 +20,6 @@ from ..utils import (
     _set_available_tools,
 )
 from .utils import (
-    _serialize_binary_content_item,
-    _serialize_image_url_item,
     _set_usage_data,
 )
 
@@ -36,7 +34,7 @@ if TYPE_CHECKING:
     from sentry_sdk import _types
 
 try:
-    from pydantic_ai import ModelRequest, ModelResponse
+    from pydantic_ai import InstrumentationSettings, ModelRequest, ModelResponse
 except ImportError:
     raise DidNotEnable("pydantic-ai not installed")
 
@@ -44,8 +42,6 @@ try:
     from pydantic_ai.messages import (
         BaseToolCallPart,
         BaseToolReturnPart,
-        BinaryContent,
-        ImageUrl,
         SystemPromptPart,
         TextPart,
         ThinkingPart,
@@ -59,9 +55,12 @@ except ImportError:
     UserPromptPart = None  # type: ignore[misc,assignment]
     TextPart = None  # type: ignore[misc,assignment]
     ThinkingPart = None  # type: ignore[misc,assignment]
-    BinaryContent = None  # type: ignore[misc,assignment]
-    ImageUrl = None  # type: ignore[misc,assignment]
     ThinkingPart = None  # type: ignore[misc,assignment]
+
+OTEL_INSTRUMENTATION_SETTINGS = InstrumentationSettings(
+    include_binary_content=False,
+    version=5,
+)
 
 
 def _transform_system_instructions(
@@ -130,52 +129,22 @@ def _set_input_messages(span: "Span", messages: "list[ModelMessage]") -> None:
         for msg in messages:
             if isinstance(msg, ModelRequest):
                 for part in msg.parts:
-                    role = "user"
-                    # Use isinstance checks with proper base classes
-                    if SystemPromptPart is not None and isinstance(
-                        part, SystemPromptPart
-                    ):
+                    if isinstance(part, SystemPromptPart):
                         continue
-                    elif BaseToolReturnPart is not None and isinstance(
-                        part, BaseToolReturnPart
-                    ):
-                        role = "tool"
 
-                    content: "List[Dict[str, Any] | str]" = []
-                    tool_call_id = None
+                    if not hasattr(part, "otel_message_parts"):
+                        continue
 
-                    # Handle ToolReturnPart (tool result)
-                    if BaseToolReturnPart is not None and isinstance(
-                        part, BaseToolReturnPart
-                    ):
-                        tool_call_id = part.tool_name
-                        content.append({"type": "text", "text": str(part.content)})
-                    # Handle regular content
-                    elif hasattr(part, "content"):
-                        if isinstance(part.content, str):
-                            content.append({"type": "text", "text": part.content})
-                        elif isinstance(part.content, list):
-                            for item in part.content:
-                                if isinstance(item, str):
-                                    content.append({"type": "text", "text": item})
-                                elif ImageUrl is not None and isinstance(
-                                    item, ImageUrl
-                                ):
-                                    content.append(_serialize_image_url_item(item))
-                                elif BinaryContent is not None and isinstance(
-                                    item, BinaryContent
-                                ):
-                                    content.append(_serialize_binary_content_item(item))
-                                else:
-                                    content.append(safe_serialize(item))
-                        else:
-                            content.append({"type": "text", "text": str(part.content)})
-                    if content:
-                        message: "Dict[str, Any]" = {"role": role}
-                        message["content"] = content
-                        if tool_call_id:
-                            message["tool_call_id"] = tool_call_id
-                        formatted_messages.append(message)
+                    parts = part.otel_message_parts(OTEL_INSTRUMENTATION_SETTINGS)
+                    if parts:
+                        formatted_messages.append(
+                            {
+                                "role": "tool"
+                                if isinstance(part, BaseToolReturnPart)
+                                else "user",
+                                "parts": parts,
+                            }
+                        )
 
             if not isinstance(msg, ModelResponse):
                 continue
