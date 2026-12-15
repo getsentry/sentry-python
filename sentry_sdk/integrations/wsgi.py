@@ -1,4 +1,3 @@
-import inspect
 import sys
 from contextvars import ContextVar
 from functools import partial
@@ -58,6 +57,11 @@ if TYPE_CHECKING:
 _wsgi_middleware_applied: "ContextVar[bool]" = ContextVar(
     "sentry_wsgi_middleware_applied"
 )
+# Framework integrations set this while handling a request, because WSGI has no way to
+# tell whether a body is streamed.
+_response_is_streamed: "ContextVar[bool]" = ContextVar(
+    "sentry_wsgi_response_is_streamed", default=False
+)
 _DEFAULT_TRANSACTION_NAME = "generic WSGI request"
 
 
@@ -114,6 +118,7 @@ class SentryWsgiMiddleware:
         client = sentry_sdk.get_client()
 
         _wsgi_middleware_applied.set(True)
+        _response_is_streamed.set(False)
         try:
             with sentry_sdk.isolation_scope() as scope:
                 with track_session(scope, session_mode="request"):
@@ -194,7 +199,7 @@ class SentryWsgiMiddleware:
                     # ends the span once the body has been read or closed. uWSGI sends a file
                     # response itself.
                     if span is not None and (
-                        is_file_response or not _is_streamed(response)
+                        is_file_response or not _response_is_streamed.get()
                     ):
                         span.end()
                         span = None
@@ -222,13 +227,6 @@ class SentryWsgiMiddleware:
             return response
 
         return _ScopedResponse(scope, response, span)
-
-
-def _is_streamed(response: "Any") -> bool:
-    # We only wait for a body we know is produced lazily. Others, such as werkzeug's
-    # ClosingIterator, are usually complete when the app returns, and test clients often
-    # never read them, so their span would never end.
-    return inspect.isgenerator(response) or getattr(response, "streaming", None) is True
 
 
 def _sentry_start_response(
