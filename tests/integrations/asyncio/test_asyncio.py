@@ -737,7 +737,7 @@ def run_with_eager_task_factory(sentry_init, main, task_factory=None):
 
 
 @minimum_python_312
-def test_eager_task_factory_stays_eager(sentry_init, capture_events):
+def test_eager_task_factory_stays_eager(sentry_init, capture_items):
     steps = []
 
     async def child():
@@ -745,20 +745,26 @@ def test_eager_task_factory_stays_eager(sentry_init, capture_events):
         await asyncio.sleep(0)
 
     async def main():
-        events = capture_events()
-        with sentry_sdk.start_transaction(name="test_transaction"):
+        items = capture_items("span")
+        with sentry_sdk.start_span(name="test_span"):
             task = asyncio.create_task(child())
             steps.append("create_task returned")
             await task
-        return events
+        sentry_sdk.flush()
+        return items
 
-    events = run_with_eager_task_factory(sentry_init, main)
+    items = run_with_eager_task_factory(sentry_init, main)
 
     assert steps == ["child started", "create_task returned"]
-    (event,) = events
-    (span,) = event["spans"]
-    assert span["op"] == OP.FUNCTION
-    assert span["description"] == child.__qualname__
+
+    segment = items.pop().payload
+    assert segment["is_segment"] is True
+    assert segment["name"] == "test_span"
+
+    (span,) = [item.payload for item in items]
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.FUNCTION
+    assert span["name"] == child.__qualname__
+    assert span["parent_span_id"] == segment["span_id"]
 
 
 @minimum_python_312
@@ -802,7 +808,7 @@ def test_eager_task_factory_patched_once(sentry_init):
 
 
 @minimum_python_312
-def test_eager_task_factory_with_anyio_task_group(sentry_init, capture_events):
+def test_eager_task_factory_with_anyio_task_group(sentry_init, capture_items):
     anyio = pytest.importorskip("anyio")
     steps = []
 
@@ -811,22 +817,29 @@ def test_eager_task_factory_with_anyio_task_group(sentry_init, capture_events):
         await event.wait()
 
     async def main():
-        events = capture_events()
-        with sentry_sdk.start_transaction(name="test_transaction"):
+        items = capture_items("span")
+        with sentry_sdk.start_span(name="test_span"):
             async with anyio.create_task_group() as tg:
                 tg.start_soon(child, anyio.Event(), name="child task")
                 steps.append("start_soon returned")
                 await anyio.sleep(0.01)
                 tg.cancel_scope.cancel()
-        return events
+        sentry_sdk.flush()
+        return items
 
-    events = run_with_eager_task_factory(sentry_init, main)
+    items = run_with_eager_task_factory(sentry_init, main)
 
     # anyio defers task group children itself, which it can only do if it
     # recognizes the loop's task factory as eager
     assert steps == ["start_soon returned", "child task"]
-    (event,) = events
-    assert len(event["spans"]) == 1
+
+    segment = items.pop().payload
+    assert segment["is_segment"] is True
+    assert segment["name"] == "test_span"
+
+    (span,) = [item.payload for item in items]
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.FUNCTION
+    assert span["parent_span_id"] == segment["span_id"]
 
 
 @minimum_python_312
