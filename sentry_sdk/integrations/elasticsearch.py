@@ -51,6 +51,10 @@ except ImportError:
     AsyncBaseClient = None
 
 
+P = ParamSpec("P")
+T = TypeVar("T")
+
+
 class ElasticsearchIntegration(Integration):
     identifier = "elasticsearch"
     origin = f"auto.db.{identifier}"
@@ -68,10 +72,6 @@ class ElasticsearchIntegration(Integration):
             AsyncBaseClient.perform_request = _wrap_perform_request_async(
                 AsyncBaseClient.perform_request
             )
-
-
-P = ParamSpec("P")
-T = TypeVar("T")
 
 
 def _wrap_perform_request(f: "Callable[P, T]") -> "Callable[P, T]":
