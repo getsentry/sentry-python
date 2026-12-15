@@ -40,6 +40,9 @@ jobs:
       - name: Find raise from None
         run: uv run python scripts/find_raise_from_none.py
 
+      - name: Find attributes not in sentry-conventions
+        run: uv run python scripts/find_non_conventions_attributes.py
+
       - name: Mypy
         run: uv run --group typing mypy
 

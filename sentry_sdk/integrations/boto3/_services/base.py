@@ -24,6 +24,10 @@ class _ServiceExtension:
         """Return an optional `sentry.op` override, or `None` to keep the default."""
         return None
 
+    def get_span_origin(self, ctx: "AwsCallContext") -> "Optional[str]":
+        """Return an optional `sentry.origin` override, or `None` to keep the default."""
+        return None
+
     def get_span_name(
         self, ctx: "AwsCallContext", attributes: "Attributes"
     ) -> "Optional[str]":
