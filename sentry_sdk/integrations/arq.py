@@ -41,7 +41,14 @@ if TYPE_CHECKING:
     from arq.typing import WorkerCoroutine
     from arq.worker import Function
 
-    from sentry_sdk._types import Event, EventProcessor, ExcInfo, Hint, MonitorConfig
+    from sentry_sdk._types import (
+        Attributes,
+        Event,
+        EventProcessor,
+        ExcInfo,
+        Hint,
+        MonitorConfig,
+    )
 
 ARQ_CONTROL_FLOW_EXCEPTIONS = (JobExecutionFailed, Retry, RetryJob)
 
@@ -119,20 +126,20 @@ def patch_run_job() -> None:
             scope._name = "arq"
             scope.clear_breadcrumbs()
 
+            attributes: "Attributes" = {
+                ATTRIBUTE.SENTRY_OP: OP.QUEUE_PROCESS,
+                ATTRIBUTE.SENTRY_ORIGIN: ArqIntegration.origin,
+                ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE: SegmentNameSource.TASK,
+                ATTRIBUTE.MESSAGING_MESSAGE_ID: job_id,
+            }
+            if self.queue_name is not None:
+                attributes[ATTRIBUTE.MESSAGING_DESTINATION_NAME] = self.queue_name
+
             with sentry_sdk.start_span(
                 name="unknown arq task",
-                attributes={
-                    ATTRIBUTE.SENTRY_OP: OP.QUEUE_PROCESS,
-                    ATTRIBUTE.SENTRY_ORIGIN: ArqIntegration.origin,
-                    ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE: SegmentNameSource.TASK,
-                    ATTRIBUTE.MESSAGING_MESSAGE_ID: job_id,
-                },
+                attributes=attributes,
                 parent_span=None,
-            ) as span:
-                if self.queue_name is not None:
-                    span.set_attribute(
-                        ATTRIBUTE.MESSAGING_DESTINATION_NAME, self.queue_name
-                    )
+            ):
                 return await old_run_job(self, job_id, score)
 
     Worker.run_job = _sentry_run_job

@@ -1008,3 +1008,64 @@ def test_placeholder():
     See https://github.com/pytest-dev/pytest-forked/issues/67#issuecomment-1964718720.
     """
     pass
+
+
+def test_ignore_spans_consumer_attributes(init_celery, capture_items):
+    celery = init_celery(
+        traces_sample_rate=1.0,
+        ignore_spans=[
+            {
+                "attributes": {
+                    ATTRIBUTE.SENTRY_OP: OP.QUEUE_PROCESS,
+                    ATTRIBUTE.MESSAGING_SYSTEM: "redis",
+                }
+            }
+        ],
+    )
+
+    # Does not need to be a real URL, since we use always eager
+    celery.conf.broker_url = "redis://example.com"
+
+    @celery.task()
+    def task(): ...
+
+    items = capture_items("span")
+
+    task.apply_async()
+
+    sentry_sdk.flush()
+
+    # Only the task's segment span is left, the queue.process span inside it
+    # is ignored
+    (segment_span,) = [item.payload for item in items]
+    assert segment_span["is_segment"] is True
+
+
+def test_ignore_spans_producer_attributes(monkeypatch, sentry_init, capture_items):
+    monkeypatch.setattr(kombu.messaging.Producer, "_publish", lambda *a, **kw: None)
+
+    sentry_init(
+        integrations=[CeleryIntegration()],
+        traces_sample_rate=1.0,
+        ignore_spans=[
+            {"attributes": {ATTRIBUTE.MESSAGING_DESTINATION_NAME: "celery"}},
+        ],
+    )
+    celery = Celery(__name__, broker="redis://example.com")
+
+    @celery.task()
+    def task(): ...
+
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name="producer test"):
+        task.apply_async()
+
+    sentry_sdk.flush()
+
+    spans = [item.payload for item in items]
+    assert any(span["name"] == "producer test" for span in spans)
+    assert not any(
+        span["attributes"].get(ATTRIBUTE.MESSAGING_DESTINATION_NAME) == "celery"
+        for span in spans
+    )
