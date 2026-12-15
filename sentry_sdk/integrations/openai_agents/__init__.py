@@ -1,7 +1,13 @@
 from functools import wraps
 
 from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
-from sentry_sdk.utils import parse_version
+from sentry_sdk.utils import package_version
+
+# The patches also import agents. Check the distribution before importing any
+# application code that happens to be named agents.py.
+OPENAI_AGENTS_VERSION = package_version("openai-agents")
+if OPENAI_AGENTS_VERSION is None:
+    raise DidNotEnable("OpenAI Agents not installed")
 
 from .patches import (
     _create_run_streamed_wrapper,
@@ -15,14 +21,7 @@ from .patches import (
 )
 
 try:
-    # "agents" is too generic. If someone has an agents.py file in their project
-    # or another package that's importable via "agents", no ImportError would
-    # be thrown and the integration would enable itself even if openai-agents is
-    # not installed. That's why we're adding the second, more specific import
-    # after it, even if we don't use it.
     import agents
-    from agents.version import __version__ as OPENAI_AGENTS_VERSION
-
 except ImportError:
     raise DidNotEnable("OpenAI Agents not installed")
 
@@ -81,8 +80,7 @@ class OpenAIAgentsIntegration(Integration):
 
     @staticmethod
     def setup_once() -> None:
-        library_version = parse_version(OPENAI_AGENTS_VERSION)
-        _check_minimum_version(OpenAIAgentsIntegration, library_version)
+        _check_minimum_version(OpenAIAgentsIntegration, OPENAI_AGENTS_VERSION)
 
         _patch_error_tracing()
         _patch_runner()

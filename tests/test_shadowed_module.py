@@ -135,3 +135,14 @@ def test_shadowed_modules_when_importing_integrations(
 
         for dependency in integration_dependencies:
             del sys.modules[dependency]
+
+
+def test_init_does_not_import_application_agents_module(
+    sentry_init, tmp_path, monkeypatch
+):
+    (tmp_path / "agents.py").write_text('raise KeyError("settings")')
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    sentry_init()
+
+    assert "agents" not in sys.modules
