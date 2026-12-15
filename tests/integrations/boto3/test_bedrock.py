@@ -463,6 +463,7 @@ def test_converse(
     assert span["attributes"][ATTRIBUTE.GEN_AI_PROVIDER_NAME] == "aws.bedrock"
     assert span["attributes"][ATTRIBUTE.GEN_AI_OPERATION_NAME] == "chat"
     assert span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_STREAMING] is False
+    assert span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.boto3"
     assert (
         span["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MODEL]
         == "anthropic.claude-3-sonnet-20240229-v1:0"
@@ -778,6 +779,7 @@ def test_converse_stream(
     assert span["attributes"][ATTRIBUTE.GEN_AI_PROVIDER_NAME] == "aws.bedrock"
     assert span["attributes"][ATTRIBUTE.GEN_AI_OPERATION_NAME] == "chat"
     assert span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_STREAMING] is True
+    assert span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.boto3"
     assert (
         span["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MODEL]
         == "anthropic.claude-3-sonnet-20240229-v1:0"

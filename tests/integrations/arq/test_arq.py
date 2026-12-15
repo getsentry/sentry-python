@@ -554,3 +554,31 @@ async def test_job_concurrency(
     assert exception_event["transaction"] == "division"
 
     assert exception_event["extra"]["arq-job"]["task"] == "division"
+
+
+@pytest.mark.asyncio
+async def test_ignore_spans_messaging_attributes(capture_items, init_arq):
+    async def increase(ctx, num):
+        return num + 1
+
+    increase.__qualname__ = increase.__name__
+
+    pool, worker = init_arq(
+        [increase],
+        init_kwargs={
+            "ignore_spans": [
+                {"attributes": {ATTRIBUTE.MESSAGING_DESTINATION_NAME: "arq:queue"}}
+            ]
+        },
+    )
+    assert worker.queue_name == "arq:queue"
+
+    items = capture_items("span")
+
+    job = await pool.enqueue_job("increase", 3)
+    await worker.run_job(job.job_id, timestamp_ms())
+    assert await job.result() == 4
+
+    sentry_sdk.flush()
+
+    assert items == []
