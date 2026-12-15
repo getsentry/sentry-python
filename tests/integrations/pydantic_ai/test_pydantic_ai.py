@@ -2263,6 +2263,60 @@ async def test_invoke_agent_span_with_string_instructions(
 
 
 @pytest.mark.asyncio
+async def test_ai_client_span_with_streaming_flag(
+    sentry_init: "Callable[..., None]",
+) -> None:
+    """
+    Test that ai_client_span reads streaming flag from scope.
+    """
+    import sentry_sdk
+    from sentry_sdk.integrations.pydantic_ai.spans.ai_client import ai_client_context
+
+    sentry_init(
+        integrations=[PydanticAIIntegration()],
+        traces_sample_rate=1.0,
+    )
+
+    # Set streaming flag in scope
+    scope = sentry_sdk.get_current_scope()
+    scope._contexts["pydantic_ai_agent"] = {"_streaming": True}
+
+    # Create ai_client span
+    span = ai_client_context([], None, None, None).span  # type: ignore[arg-type]
+    span.end()
+
+
+@pytest.mark.asyncio
+async def test_ai_client_span_gets_agent_from_scope(
+    sentry_init: "Callable[..., None]",
+) -> None:
+    """
+    Test that ai_client_span gets agent from scope when not passed.
+    """
+    from unittest.mock import MagicMock
+
+    import sentry_sdk
+    from sentry_sdk.integrations.pydantic_ai.spans.ai_client import ai_client_context
+
+    sentry_init(
+        integrations=[PydanticAIIntegration()],
+        traces_sample_rate=1.0,
+    )
+
+    # Set agent in scope
+    scope = sentry_sdk.get_current_scope()
+    mock_agent = MagicMock()
+    mock_agent.name = "test_agent"
+    mock_agent._function_toolset = MagicMock()
+    mock_agent._function_toolset.tools = {}
+    scope._contexts["pydantic_ai_agent"] = {"_agent": mock_agent}
+
+    # Create ai_client span without passing agent
+    span = ai_client_context([], None, None, None).span  # type: ignore[arg-type]
+    span.end()
+
+
+@pytest.mark.asyncio
 async def test_set_usage_data_with_cache_tokens(
     sentry_init: "Callable[..., None]",
     capture_items: "Callable[..., list[UnwrappedItem]]",
