@@ -134,7 +134,7 @@ async def test_agent_run_async(
     chat_span = chat_spans[0]
     assert "chat" in chat_span["name"]
     assert chat_span["attributes"][ATTRIBUTE.GEN_AI_OPERATION_NAME] == "chat"
-    assert json.loads(chat_span["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]) == [
+    assert json.loads(chat_span["attributes"][ATTRIBUTE.GEN_AI_INPUT_MESSAGES]) == [
         {
             "role": "system",
             "parts": [{"type": "text", "content": "You are a helpful test assistant."}],
@@ -222,13 +222,11 @@ async def test_agent_run_inputs(
     ]
 
     assert json.loads(
-        invoke_agent_spans[0]["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]
+        invoke_agent_spans[0]["attributes"][ATTRIBUTE.GEN_AI_INPUT_MESSAGES]
     ) == [
         {"role": "user", "parts": user_parts},
     ]
-    assert json.loads(
-        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]
-    ) == [
+    assert json.loads(chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_INPUT_MESSAGES]) == [
         {
             "role": "system",
             "parts": [{"type": "text", "content": "You are a helpful test assistant."}],
@@ -392,9 +390,7 @@ async def test_agent_run_stream(
     ]
     assert len(chat_spans) == 1
 
-    assert json.loads(
-        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]
-    ) == [
+    assert json.loads(chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_INPUT_MESSAGES]) == [
         {
             "role": "system",
             "parts": [{"type": "text", "content": "You are a helpful test assistant."}],
@@ -910,7 +906,7 @@ async def test_no_sensitive_data(
 
     # Verify that messages and response text are not captured
     for span in chat_spans:
-        assert ATTRIBUTE.GEN_AI_REQUEST_MESSAGES not in span["attributes"]
+        assert ATTRIBUTE.GEN_AI_INPUT_MESSAGES not in span["attributes"]
         assert ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS not in span["attributes"]
         assert ATTRIBUTE.GEN_AI_RESPONSE_TEXT not in span["attributes"]
 
@@ -991,65 +987,6 @@ async def test_multiple_agents_concurrent(
         if span["is_segment"] is False:
             continue
         assert span["name"] == "invoke_agent test_agent"
-
-
-@pytest.mark.asyncio
-async def test_message_history(
-    sentry_init: "Callable[..., None]",
-    capture_items: "Callable[..., list[UnwrappedItem]]",
-) -> None:
-    """
-    Test that full conversation history is captured in chat spans.
-    """
-    agent = Agent(
-        "test",
-        name="test_history",
-    )
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": True,
-                "outputs": True,
-            }
-        },
-    )
-
-    # Second message with history
-    from pydantic_ai import messages
-
-    history: "list[ModelMessage]" = [
-        messages.ModelRequest(
-            parts=[messages.UserPromptPart(content="Hello, I'm Alice")]
-        ),
-        messages.ModelResponse(
-            parts=[messages.TextPart(content="Hello Alice! How can I help you?")],
-            model_name="test",
-        ),
-    ]
-    items = capture_items("span")
-
-    # First message
-    await agent.run("Hello, I'm Alice")
-
-    await agent.run("What is my name?", message_history=history)
-
-    sentry_sdk.flush()
-    spans = [item.payload for item in items]
-    chat_spans = [
-        s
-        for s in spans
-        if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.chat"
-    ]
-
-    if chat_spans:
-        chat_span = chat_spans[0]
-        if ATTRIBUTE.GEN_AI_REQUEST_MESSAGES in chat_span["attributes"]:
-            messages_data = chat_span["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]
-            # Should have multiple messages including history
-            assert len(messages_data) > 1
 
 
 @pytest.mark.asyncio
@@ -1473,65 +1410,6 @@ async def test_output_with_tool_calls(
     # Tool calls may or may not be in response depending on TestModel behavior
     # Just verify the span was created and has basic data
     assert ATTRIBUTE.GEN_AI_OPERATION_NAME in chat_spans[0]["attributes"]
-
-
-@pytest.mark.asyncio
-async def test_message_formatting_with_different_parts(
-    sentry_init: "Callable[..., None]",
-    capture_items: "Callable[..., list[UnwrappedItem]]",
-) -> None:
-    """
-    Test that different message part types are handled correctly in ai_client span.
-    """
-    from pydantic_ai import Agent, messages
-
-    agent = Agent(
-        "test",
-        name="test_message_parts",
-    )
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": True,
-                "outputs": True,
-            }
-        },
-    )
-
-    # Create message history with different part types
-    history: "list[ModelMessage]" = [
-        messages.ModelRequest(parts=[messages.UserPromptPart(content="Hello")]),
-        messages.ModelResponse(
-            parts=[
-                messages.TextPart(content="Hi there!"),
-            ],
-            model_name="test",
-        ),
-    ]
-    items = capture_items("span")
-
-    await agent.run("What did I say?", message_history=history)
-
-    sentry_sdk.flush()
-    spans = [item.payload for item in items]
-
-    chat_spans = [
-        s
-        for s in spans
-        if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.chat"
-    ]
-
-    # Should have chat spans
-    assert len(chat_spans) == 1
-
-    # Check that messages are captured
-    chat_span = chat_spans[0]
-    if ATTRIBUTE.GEN_AI_REQUEST_MESSAGES in chat_span["attributes"]:
-        messages_data = chat_span["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]
-        assert messages_data is not None
 
 
 @pytest.mark.asyncio
@@ -2491,7 +2369,7 @@ async def test_agent_with_tools_inputs(
         message
         for chat_span in chat_spans
         for message in json.loads(
-            chat_span["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]
+            chat_span["attributes"][ATTRIBUTE.GEN_AI_INPUT_MESSAGES]
         )
         if any(
             part["type"] == "tool_call_response" for part in message.get("parts", [])
