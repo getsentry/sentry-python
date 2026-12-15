@@ -126,14 +126,12 @@ def _sentry_pyreqwest_span(
     with sentry_sdk.start_span(
         name=f"{request.method} {parsed_url.url if parsed_url else SENSITIVE_DATA_SUBSTITUTE}",
         attributes={
+            **url_attributes,
             ATTRIBUTE.SENTRY_OP: OP.HTTP_CLIENT,
             ATTRIBUTE.SENTRY_ORIGIN: PyreqwestIntegration.origin,
             ATTRIBUTE.HTTP_REQUEST_METHOD: request.method,
         },
     ) as span:
-        for key, value in url_attributes.items():
-            span.set_attribute(key, value)
-
         propagate_trace_headers(client=sentry_sdk.get_client(), request=request)
 
         yield span
