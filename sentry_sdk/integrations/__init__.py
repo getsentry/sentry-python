@@ -136,7 +136,7 @@ _MIN_VERSIONS = {
     "cohere": (5, 4, 0),
     "django": (2, 0),
     "dramatiq": (1, 9),
-    "elasticsearch": (8, 0),
+    "elasticsearch": (8, 13),
     "falcon": (3, 0),
     "fastapi": (0, 85, 0),
     "flask": (2, 0, 0),

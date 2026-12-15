@@ -147,7 +147,7 @@ TEST_SUITE_CONFIG: dict[str, TestSuiteConfig] = {
         "deps": {
             "*": ["pytest-asyncio", "aiohttp"],
         },
-        "include": ">=8",
+        "include": ">=8.13",
         "python": ">=3.8",
     },
     "falcon": {

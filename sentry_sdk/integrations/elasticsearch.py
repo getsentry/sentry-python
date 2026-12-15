@@ -116,8 +116,9 @@ def _get_request_data(args: "Any", kwargs: "Any") -> "tuple[str, Attributes]":
     instance = args[0]
     method = args[1] if len(args) > 1 else kwargs.get("method")
     path = args[2] if len(args) > 2 else kwargs.get("path")
-    # `endpoint_id` (e.g. "search", "indices.refresh") and `path_parts` (e.g.
-    # {"index": "my-index"}) are only passed by elasticsearch >= 8.12.
+    # Every API method passes `endpoint_id` (e.g. "search", "indices.refresh")
+    # and `path_parts` (e.g. {"index": "my-index"}). Raw
+    # `client.perform_request()` calls don't, so fall back to the HTTP request.
     endpoint_id = kwargs.get("endpoint_id")
     path_parts = kwargs.get("path_parts")
 

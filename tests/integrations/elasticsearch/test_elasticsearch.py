@@ -11,7 +11,6 @@ import json
 import os
 import uuid
 
-import elasticsearch
 import pytest
 from elasticsearch import AsyncElasticsearch, Elasticsearch, NotFoundError
 from sentry_conventions.attributes import ATTRIBUTE
@@ -23,10 +22,6 @@ from tests.conftest import ApproxDict
 
 ES_HOST = os.environ.get("SENTRY_PYTHON_TEST_ES_HOST", "localhost")
 ES_URL = "http://{}:9200".format(ES_HOST)
-
-# The client only passes `endpoint_id` and `path_parts` to `perform_request`
-# since 8.12. On older versions spans are named after the HTTP request instead.
-HAS_ENDPOINT_METADATA = elasticsearch.__version__ >= (8, 12, 0)
 
 
 @pytest.fixture
@@ -57,18 +52,11 @@ def test_breadcrumbs(sentry_init, capture_events, index) -> None:
         if crumb["category"] == "query"
     ]
 
-    if HAS_ENDPOINT_METADATA:
-        assert [crumb["message"] for crumb in crumbs] == [
-            "index",
-            "indices.refresh",
-            "search",
-        ]
-    else:
-        assert [crumb["message"] for crumb in crumbs] == [
-            "PUT /{}/_doc/1".format(index),
-            "POST /{}/_refresh".format(index),
-            "POST /{}/_search".format(index),
-        ]
+    assert [crumb["message"] for crumb in crumbs] == [
+        "index",
+        "indices.refresh",
+        "search",
+    ]
     for crumb in crumbs:
         assert crumb["data"] == ApproxDict(
             {
@@ -78,9 +66,8 @@ def test_breadcrumbs(sentry_init, capture_events, index) -> None:
             }
         )
 
-    if HAS_ENDPOINT_METADATA:
-        assert crumbs[2]["data"][ATTRIBUTE.DB_OPERATION_NAME] == "search"
-        assert crumbs[2]["data"][ATTRIBUTE.DB_COLLECTION_NAME] == index
+    assert crumbs[2]["data"][ATTRIBUTE.DB_OPERATION_NAME] == "search"
+    assert crumbs[2]["data"][ATTRIBUTE.DB_COLLECTION_NAME] == index
 
 
 def test_spans(sentry_init, capture_items, index) -> None:
@@ -102,18 +89,11 @@ def test_spans(sentry_init, capture_items, index) -> None:
         if item.payload["attributes"].get(ATTRIBUTE.SENTRY_OP) == "db"
     ]
 
-    if HAS_ENDPOINT_METADATA:
-        assert [span["name"] for span in spans] == [
-            "index",
-            "indices.refresh",
-            "search",
-        ]
-    else:
-        assert [span["name"] for span in spans] == [
-            "PUT /{}/_doc/1".format(index),
-            "POST /{}/_refresh".format(index),
-            "POST /{}/_search".format(index),
-        ]
+    assert [span["name"] for span in spans] == [
+        "index",
+        "indices.refresh",
+        "search",
+    ]
     for span in spans:
         assert span["trace_id"] == segment.trace_id
         assert span["parent_span_id"] == segment.span_id
@@ -126,9 +106,8 @@ def test_spans(sentry_init, capture_items, index) -> None:
     search_span = spans[2]
     assert search_span["attributes"][ATTRIBUTE.URL_PATH] == "/{}/_search".format(index)
     assert search_span["attributes"][ATTRIBUTE.HTTP_REQUEST_METHOD] == "POST"
-    if HAS_ENDPOINT_METADATA:
-        assert search_span["attributes"][ATTRIBUTE.DB_OPERATION_NAME] == "search"
-        assert search_span["attributes"][ATTRIBUTE.DB_COLLECTION_NAME] == index
+    assert search_span["attributes"][ATTRIBUTE.DB_OPERATION_NAME] == "search"
+    assert search_span["attributes"][ATTRIBUTE.DB_COLLECTION_NAME] == index
 
 
 @pytest.mark.parametrize(
@@ -197,10 +176,7 @@ def test_errors(sentry_init, capture_items, index) -> None:
         if item.payload["attributes"].get(ATTRIBUTE.SENTRY_OP) == "db"
     ]
 
-    if HAS_ENDPOINT_METADATA:
-        assert span["name"] == "get"
-    else:
-        assert span["name"] == "GET /does-not-exist-{}/_doc/1".format(index)
+    assert span["name"] == "get"
     assert span["status"] == "error"
 
 
@@ -227,18 +203,11 @@ async def test_async_breadcrumbs(sentry_init, capture_events, index) -> None:
         if crumb["category"] == "query"
     ]
 
-    if HAS_ENDPOINT_METADATA:
-        assert [crumb["message"] for crumb in crumbs] == [
-            "index",
-            "indices.refresh",
-            "search",
-        ]
-    else:
-        assert [crumb["message"] for crumb in crumbs] == [
-            "PUT /{}/_doc/1".format(index),
-            "POST /{}/_refresh".format(index),
-            "POST /{}/_search".format(index),
-        ]
+    assert [crumb["message"] for crumb in crumbs] == [
+        "index",
+        "indices.refresh",
+        "search",
+    ]
     for crumb in crumbs:
         assert crumb["data"] == ApproxDict(
             {
@@ -269,11 +238,8 @@ async def test_async_spans(sentry_init, capture_items, index) -> None:
         if item.payload["attributes"].get(ATTRIBUTE.SENTRY_OP) == "db"
     ]
 
-    if HAS_ENDPOINT_METADATA:
-        assert span["name"] == "search"
-        assert span["attributes"][ATTRIBUTE.DB_OPERATION_NAME] == "search"
-    else:
-        assert span["name"] == "POST /{}/_search".format(index)
+    assert span["name"] == "search"
+    assert span["attributes"][ATTRIBUTE.DB_OPERATION_NAME] == "search"
     assert span["parent_span_id"] == segment.span_id
     assert span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.db.elasticsearch"
     assert span["attributes"][ATTRIBUTE.DB_SYSTEM_NAME] == "elasticsearch"
