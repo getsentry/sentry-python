@@ -950,8 +950,9 @@ async def test_chat_instructions_with_history(sentry_init, capture_items, instru
     )
     agent = Agent("test", system_prompt="Be concise")
     first = await agent.run("Hello", instructions="Answer in English")
-    items = capture_items("span")
+    sentry_sdk.flush()
 
+    items = capture_items("span")
     await agent.run(
         "Goodbye", message_history=first.all_messages(), instructions=instructions
     )
