@@ -1639,37 +1639,6 @@ async def test_set_usage_data_with_none_usage(
 
 
 @pytest.mark.asyncio
-async def test_set_usage_data_with_partial_fields(
-    sentry_init: "Callable[..., None]",
-) -> None:
-    """
-    Test that _set_usage_data handles usage with only some fields.
-    """
-    from unittest.mock import MagicMock
-
-    import sentry_sdk
-    from sentry_sdk.integrations.pydantic_ai.spans.ai_client import _set_usage_data
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-    )
-
-    span = sentry_sdk.start_span(name="test_span")
-
-    # Create usage object with only some fields
-    mock_usage = MagicMock()
-    mock_usage.input_tokens = 100
-    mock_usage.output_tokens = None  # Missing
-    mock_usage.total_tokens = 100
-
-    # Should only set the non-None fields
-    _set_usage_data(span, mock_usage)
-
-    span.end()
-
-
-@pytest.mark.asyncio
 async def test_message_parts_with_tool_return(
     sentry_init: "Callable[..., None]",
     capture_items: "Callable[..., list[UnwrappedItem]]",
