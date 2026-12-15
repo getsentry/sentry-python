@@ -1,6 +1,6 @@
 import functools
 import json
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING
 
 from sentry_conventions.attributes import ATTRIBUTE
 
@@ -9,27 +9,13 @@ from sentry_sdk.consts import OP
 from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
 from sentry_sdk.utils import capture_internal_exceptions
 
-# Hack to get new Python features working in older versions
-# without introducing a hard dependency on `typing_extensions`
-# from: https://stackoverflow.com/a/71944042/300572
 if TYPE_CHECKING:
-    from typing import Any, Awaitable, Callable, ParamSpec
+    from typing import Any, Awaitable, Callable, ParamSpec, TypeVar
 
     from sentry_sdk._types import Attributes
-else:
-    # Fake ParamSpec
-    class ParamSpec:
-        def __init__(self, _):
-            self.args = None
-            self.kwargs = None
 
-    # Callable[anything] will return None
-    class _Callable:
-        def __getitem__(self, _):
-            return None
-
-    # Make instances
-    Callable = _Callable()
+    P = ParamSpec("P")
+    T = TypeVar("T")
 
 try:
     from elasticsearch import (  # type: ignore[import-not-found]
@@ -49,10 +35,6 @@ except ImportError:
     # The async client's transport has optional dependencies. Missing them
     # should not disable instrumentation of the sync client.
     AsyncBaseClient = None
-
-
-P = ParamSpec("P")
-T = TypeVar("T")
 
 
 class ElasticsearchIntegration(Integration):
