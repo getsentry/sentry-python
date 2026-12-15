@@ -82,7 +82,6 @@ _AUTO_ENABLING_INTEGRATIONS = [
     "sentry_sdk.integrations.clickhouse_driver.ClickhouseDriverIntegration",
     "sentry_sdk.integrations.cohere.CohereIntegration",
     "sentry_sdk.integrations.django.DjangoIntegration",
-    "sentry_sdk.integrations.elasticsearch.ElasticsearchIntegration",
     "sentry_sdk.integrations.falcon.FalconIntegration",
     "sentry_sdk.integrations.fastapi.FastApiIntegration",
     "sentry_sdk.integrations.flask.FlaskIntegration",
