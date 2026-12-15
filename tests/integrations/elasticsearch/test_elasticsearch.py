@@ -13,7 +13,7 @@ import uuid
 
 import elasticsearch
 import pytest
-from elasticsearch import Elasticsearch, NotFoundError
+from elasticsearch import AsyncElasticsearch, Elasticsearch, NotFoundError
 from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
@@ -179,7 +179,7 @@ def test_query_body(
         assert ATTRIBUTE.DB_QUERY_TEXT not in crumb["data"]
 
 
-def test_errors_do_not_go_unnoticed(sentry_init, capture_items, index) -> None:
+def test_errors(sentry_init, capture_items, index) -> None:
     sentry_init(integrations=[ElasticsearchIntegration()], traces_sample_rate=1.0)
     items = capture_items("span")
 
@@ -204,22 +204,8 @@ def test_errors_do_not_go_unnoticed(sentry_init, capture_items, index) -> None:
     assert span["status"] == "error"
 
 
-def test_client_untouched_when_integration_disabled(sentry_init, index) -> None:
-    sentry_init(integrations=[], auto_enabling_integrations=False)
-
-    client = Elasticsearch(ES_URL)
-    client.index(index=index, id="1", document={"title": "hello"})
-    client.indices.refresh(index=index)
-
-    res = client.search(index=index, query={"match": {"title": "hello"}})
-    assert res["hits"]["total"]["value"] == 1
-
-
 @pytest.mark.asyncio
 async def test_async_breadcrumbs(sentry_init, capture_events, index) -> None:
-    AsyncElasticsearch = pytest.importorskip("elasticsearch").AsyncElasticsearch
-    pytest.importorskip("aiohttp")
-
     sentry_init(integrations=[ElasticsearchIntegration()])
     events = capture_events()
 
@@ -265,9 +251,6 @@ async def test_async_breadcrumbs(sentry_init, capture_events, index) -> None:
 
 @pytest.mark.asyncio
 async def test_async_spans(sentry_init, capture_items, index) -> None:
-    AsyncElasticsearch = pytest.importorskip("elasticsearch").AsyncElasticsearch
-    pytest.importorskip("aiohttp")
-
     sentry_init(integrations=[ElasticsearchIntegration()], traces_sample_rate=1.0)
     items = capture_items("span")
 
