@@ -1777,7 +1777,13 @@ async def test_output_data_transformations(
             )
 
         return ModelResponse(
-            parts=[ToolCallPart(tool_name="multiply", args={"a": 5, "b": 3})]
+            parts=[
+                ToolCallPart(
+                    tool_name="multiply",
+                    args={"a": 5, "b": 3},
+                    tool_call_id="multiply_call",
+                )
+            ]
         )
 
     agent = Agent(FunctionModel(response_model), name="test_agent")
@@ -1816,8 +1822,9 @@ async def test_output_data_transformations(
             "parts": [
                 {
                     "type": "tool_call",
+                    "id": "multiply_call",
                     "name": "multiply",
-                    "arguments": '{"a": 5, "b": 3}',
+                    "arguments": {"a": 5, "b": 3},
                 }
             ],
         }
@@ -1828,7 +1835,7 @@ async def test_output_data_transformations(
         {
             "role": "assistant",
             "parts": [
-                {"type": "reasoning", "content": "5 times 3 is 15."},
+                {"type": "thinking", "content": "5 times 3 is 15."},
                 {"type": "text", "content": "The answer is 15."},
             ],
         }
