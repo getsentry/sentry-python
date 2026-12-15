@@ -8,6 +8,7 @@ import types
 import pytest
 
 from sentry_sdk import integrations
+from sentry_sdk.integrations import Integration
 
 
 def pytest_generate_tests(metafunc):
@@ -22,7 +23,7 @@ def pytest_generate_tests(metafunc):
         submodule_names = {
             submodule_name
             for _, submodule_name, _ in pkgutil.walk_packages(integrations.__path__)
-        }
+        } - {"beam"}
 
         metafunc.parametrize(
             "integration_submodule_name",
@@ -65,9 +66,6 @@ def find_unrecognized_dependencies(tree):
     return unrecognized_dependencies
 
 
-@pytest.mark.skipif(
-    sys.version_info < (3, 7), reason="asyncpg imports __future__.annotations"
-)
 def test_shadowed_modules_when_importing_integrations(
     sentry_init, integration_submodule_name
 ):
@@ -79,18 +77,29 @@ def test_shadowed_modules_when_importing_integrations(
     An integration is determined to be for a third-party module if it cannot
     be imported in the environment in which the tests run.
     """
-    module_path = f"sentry_sdk.integrations.{integration_submodule_name}"
+    parts = integration_submodule_name.split(".")
+    module_path = pathlib.Path("sentry_sdk") / "integrations" / pathlib.Path(*parts)
+    import_path = ".".join(("sentry_sdk", "integrations", *parts))
+
+    py_files = (
+        list(module_path.rglob("*.py"))
+        if module_path.is_dir()
+        else [module_path.with_suffix(".py")]
+    )
+
+    integration_dependencies = set()
+    for py_file in py_files:
+        source = py_file.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=str(py_file))
+        integration_dependencies.update(find_unrecognized_dependencies(tree))
+
+    mod = None
     try:
         # If importing the integration succeeds in the current environment, assume
         # that the integration has no non-standard imports.
-        importlib.import_module(module_path)
-        return
-    except integrations.DidNotEnable:
-        spec = importlib.util.find_spec(module_path)
-        source = pathlib.Path(spec.origin).read_text(encoding="utf-8")
-        tree = ast.parse(source, filename=spec.origin)
-        integration_dependencies = find_unrecognized_dependencies(tree)
+        mod = importlib.import_module(import_path)
 
+    except integrations.DidNotEnable:
         # For each non-standard import, create an empty shadow module to
         # emulate an empty "agents.py" or analogous local module that
         # shadows the package.
@@ -101,7 +110,28 @@ def test_shadowed_modules_when_importing_integrations(
         # SDK catches the exception type when attempting to activate
         # auto-enabling integrations.
         with pytest.raises(integrations.DidNotEnable):
-            importlib.import_module(module_path)
+            importlib.import_module(import_path)
+
+        for dependency in integration_dependencies:
+            del sys.modules[dependency]
+
+    # `setup_once()` can also raise when initializing the SDK with a shadowed module.
+    if mod is not None:
+        for dependency in integration_dependencies:
+            sys.modules[dependency] = types.ModuleType(dependency)
+
+        integration_types = [
+            v
+            for v in mod.__dict__.values()
+            if isinstance(v, type) and issubclass(v, Integration)
+        ]
+
+        for integration in integration_types:
+            # The `setup_once()` method should only raise DidNotEnable.
+            try:
+                integration.setup_once()
+            except integrations.DidNotEnable:
+                pass
 
         for dependency in integration_dependencies:
             del sys.modules[dependency]

@@ -27,7 +27,24 @@ LAMBDA_FUNCTION_WITH_EMBEDDED_SDK_DIR = (
 LAMBDA_FUNCTION_TIMEOUT = 10
 SAM_PORT = 3001
 
+# functions invoked through a published version or an alias instead of `$LATEST`:
+# function name -> (qualifier of the invoked ARN, version the qualifier resolves to)
+QUALIFIED_FUNCTIONS = {
+    "RaiseErrorSpanStreaming": ("5", "5"),
+    "BasicOkSpanStreamingDataCollection": ("prod", "5"),
+}
+
+# functions whose handler is a path instead of `index.handler`.
+INITIAL_HANDLERS = {
+    "PathHandler": "app/index.handler",
+    "AbsolutePathHandler": "/var/task/app/index.handler",
+}
+
 PYTHON_VERSION = f"python{sys.version_info.major}.{sys.version_info.minor}"
+
+# Match the host CPU architecture so local runs on ARM machines (e.g. macOS)
+# don't run the Lambda containers under slow x86_64 emulation.
+ARCHITECTURE = "arm64" if platform.machine() in ("arm64", "aarch64") else "x86_64"
 
 
 def get_host_ip():
@@ -84,7 +101,7 @@ class LocalLambdaStack(Stack):
             },
         )
 
-        dsn = f"http://123@{get_host_ip()}:9999/0"  # noqa: E231
+        dsn = f"http://123@{get_host_ip()}:9999/0"
         print("[LocalLambdaStack] Using Sentry DSN: %s" % dsn)
 
         print(
@@ -105,6 +122,7 @@ class LocalLambdaStack(Stack):
                     "CodeUri": os.path.join(LAMBDA_FUNCTION_DIR, lambda_dir),
                     "Handler": "sentry_sdk.integrations.init_serverless_sdk.sentry_lambda_handler",
                     "Runtime": PYTHON_VERSION,
+                    "Architectures": [ARCHITECTURE],
                     "Timeout": LAMBDA_FUNCTION_TIMEOUT,
                     "Layers": [
                         {"Ref": self.sentry_layer.logical_id}
@@ -112,7 +130,9 @@ class LocalLambdaStack(Stack):
                     "Environment": {
                         "Variables": {
                             "SENTRY_DSN": dsn,
-                            "SENTRY_INITIAL_HANDLER": "index.handler",
+                            "SENTRY_INITIAL_HANDLER": INITIAL_HANDLERS.get(
+                                lambda_dir, "index.handler"
+                            ),
                             "SENTRY_TRACES_SAMPLE_RATE": "1.0",
                         }
                     },
@@ -140,12 +160,11 @@ class LocalLambdaStack(Stack):
             sdk_path = os.path.join(
                 LAMBDA_FUNCTION_WITH_EMBEDDED_SDK_DIR, lambda_dir, "sentry_sdk"
             )
-            if not os.path.exists(sdk_path):
-                # Find the Sentry SDK in the current environment
-                import sentry_sdk as sdk_module
+            # refresh the embedded SDK so repeated runs cannot use stale source files.
+            import sentry_sdk as sdk_module
 
-                sdk_source = os.path.dirname(sdk_module.__file__)
-                shutil.copytree(sdk_source, sdk_path)
+            sdk_source = os.path.dirname(sdk_module.__file__)
+            shutil.copytree(sdk_source, sdk_path, dirs_exist_ok=True)
 
             # Install the requirements of Sentry SDK into the function directory
             subprocess.check_call(
@@ -161,6 +180,18 @@ class LocalLambdaStack(Stack):
                 ]
             )
 
+            environment = {"SENTRY_DSN": dsn}
+            if lambda_dir in QUALIFIED_FUNCTIONS:
+                qualifier, function_version = QUALIFIED_FUNCTIONS[lambda_dir]
+                # SAM builds the invoked ARN from `AWS_LAMBDA_FUNCTION_NAME`,
+                # so the qualifier is appended there; the function's `index.py` strips it again.
+                environment.update(
+                    {
+                        "AWS_LAMBDA_FUNCTION_NAME": f"{lambda_dir}:{qualifier}",
+                        "AWS_LAMBDA_FUNCTION_VERSION": function_version,
+                    }
+                )
+
             CfnResource(
                 self,
                 lambda_dir,
@@ -172,10 +203,9 @@ class LocalLambdaStack(Stack):
                     "Handler": "index.handler",
                     "Runtime": PYTHON_VERSION,
                     "Timeout": LAMBDA_FUNCTION_TIMEOUT,
+                    "Architectures": [ARCHITECTURE],
                     "Environment": {
-                        "Variables": {
-                            "SENTRY_DSN": dsn,
-                        }
+                        "Variables": environment,
                     },
                 },
             )
@@ -202,7 +232,7 @@ class LocalLambdaStack(Stack):
 
             try:
                 # Try to connect to SAM
-                response = requests.get(f"http://127.0.0.1:{port}/")  # noqa: E231
+                response = requests.get(f"http://127.0.0.1:{port}/")
                 if response.status_code == 200 or response.status_code == 404:
                     return
 

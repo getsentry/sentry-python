@@ -1,9 +1,11 @@
 import pytest
+from bson import Binary
 from mockupdb import MockupDB, OpQuery
 from pymongo import MongoClient
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
-from sentry_sdk import capture_message, start_transaction
+from sentry_sdk import capture_message
 from sentry_sdk.consts import SPANDATA
 from sentry_sdk.integrations.pymongo import PyMongoIntegration, _strip_pii
 
@@ -11,7 +13,7 @@ from sentry_sdk.integrations.pymongo import PyMongoIntegration, _strip_pii
 @pytest.fixture(scope="session")
 def mongo_server():
     server = MockupDB(verbose=True)
-    server.autoresponds("ismaster", maxWireVersion=8)
+    server.autoresponds("ismaster", maxWireVersion=9)
     server.run()
     server.autoresponds(
         {"find": "test_collection"}, cursor={"id": 123, "firstBatch": []}
@@ -25,104 +27,41 @@ def mongo_server():
     server.stop()
 
 
-@pytest.mark.parametrize("with_pii", [False, True])
-def test_transactions(sentry_init, capture_events, mongo_server, with_pii):
+DATA_COLLECTION_DATABASE_QUERY_DATA_USE_CASES = [
+    pytest.param(
+        {"database_query_data": True},
+        True,
+        id="query_data_enabled",
+    ),
+    pytest.param(
+        {"database_query_data": False},
+        False,
+        id="query_data_disabled",
+    ),
+    pytest.param(
+        {},
+        True,
+        id="query_data_default",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "data_collection,expect_query_values", DATA_COLLECTION_DATABASE_QUERY_DATA_USE_CASES
+)
+def test_segment(
+    sentry_init, capture_items, mongo_server, data_collection, expect_query_values
+):
     sentry_init(
         integrations=[PyMongoIntegration()],
         traces_sample_rate=1.0,
-        send_default_pii=with_pii,
-    )
-    events = capture_events()
-
-    connection = MongoClient(mongo_server.uri)
-
-    with start_transaction():
-        list(
-            connection["test_db"]["test_collection"].find({"foobar": 1})
-        )  # force query execution
-        connection["test_db"]["test_collection"].insert_one({"foo": 2})
-        try:
-            connection["test_db"]["erroneous"].insert_many([{"bar": 3}, {"baz": 4}])
-            pytest.fail("Request should raise")
-        except Exception:
-            pass
-
-    (event,) = events
-    (find, insert_success, insert_fail) = event["spans"]
-
-    common_tags = {
-        "db.name": "test_db",
-        "db.system": "mongodb",
-        "db.driver.name": "pymongo",
-        "net.peer.name": mongo_server.host,
-        "net.peer.port": str(mongo_server.port),
-    }
-    for span in find, insert_success, insert_fail:
-        assert span["data"][SPANDATA.DB_SYSTEM] == "mongodb"
-        assert span["data"][SPANDATA.DB_DRIVER_NAME] == "pymongo"
-        assert span["data"][SPANDATA.DB_NAME] == "test_db"
-        assert span["data"][SPANDATA.SERVER_ADDRESS] == "localhost"
-        assert span["data"][SPANDATA.SERVER_PORT] == mongo_server.port
-        for field, value in common_tags.items():
-            assert span["tags"][field] == value
-            assert span["data"][field] == value
-
-    assert find["op"] == "db"
-    assert insert_success["op"] == "db"
-    assert insert_fail["op"] == "db"
-
-    assert find["data"]["db.operation"] == "find"
-    assert find["tags"]["db.operation"] == "find"
-    assert insert_success["data"]["db.operation"] == "insert"
-    assert insert_success["tags"]["db.operation"] == "insert"
-    assert insert_fail["data"]["db.operation"] == "insert"
-    assert insert_fail["tags"]["db.operation"] == "insert"
-
-    assert find["description"].startswith('{"find')
-    assert insert_success["description"].startswith('{"insert')
-    assert insert_fail["description"].startswith('{"insert')
-
-    assert find["data"][SPANDATA.DB_MONGODB_COLLECTION] == "test_collection"
-    assert find["tags"][SPANDATA.DB_MONGODB_COLLECTION] == "test_collection"
-    assert insert_success["data"][SPANDATA.DB_MONGODB_COLLECTION] == "test_collection"
-    assert insert_success["tags"][SPANDATA.DB_MONGODB_COLLECTION] == "test_collection"
-    assert insert_fail["data"][SPANDATA.DB_MONGODB_COLLECTION] == "erroneous"
-    assert insert_fail["tags"][SPANDATA.DB_MONGODB_COLLECTION] == "erroneous"
-    if with_pii:
-        assert "1" in find["description"]
-        assert "2" in insert_success["description"]
-        assert "3" in insert_fail["description"] and "4" in insert_fail["description"]
-    else:
-        # All values in filter replaced by "%s"
-        assert "1" not in find["description"]
-        # All keys below top level replaced by "%s"
-        assert "2" not in insert_success["description"]
-        assert (
-            "3" not in insert_fail["description"]
-            and "4" not in insert_fail["description"]
-        )
-
-    assert find["status"] == "ok"
-    assert find["tags"]["status"] == "ok"
-    assert insert_success["status"] == "ok"
-    assert insert_success["tags"]["status"] == "ok"
-    assert insert_fail["status"] == "internal_error"
-    assert insert_fail["tags"]["status"] == "internal_error"
-
-
-@pytest.mark.parametrize("with_pii", [False, True])
-def test_segment_span_streaming(sentry_init, capture_items, mongo_server, with_pii):
-    sentry_init(
-        integrations=[PyMongoIntegration()],
-        traces_sample_rate=1.0,
-        send_default_pii=with_pii,
-        _experiments={"trace_lifecycle": "stream"},
+        data_collection=data_collection,
     )
     items = capture_items("span")
 
     connection = MongoClient(mongo_server.uri)
 
-    with sentry_sdk.traces.start_span(name="test_segment"):
+    with sentry_sdk.start_span(name="test_segment"):
         list(
             connection["test_db"]["test_collection"].find({"foobar": 1})
         )  # force query execution
@@ -132,6 +71,7 @@ def test_segment_span_streaming(sentry_init, capture_items, mongo_server, with_p
             pytest.fail("Request should raise")
         except Exception:
             pass
+
     sentry_sdk.flush()
 
     spans = [item.payload for item in items]
@@ -142,30 +82,32 @@ def test_segment_span_streaming(sentry_init, capture_items, mongo_server, with_p
 
     for span in find, insert_success, insert_fail:
         attrs = span["attributes"]
-        assert attrs["db.system.name"] == "mongodb"
-        assert attrs[SPANDATA.DB_DRIVER_NAME] == "pymongo"
-        assert attrs["db.namespace"] == "test_db"
-        assert attrs[SPANDATA.SERVER_ADDRESS] == "localhost"
-        assert attrs[SPANDATA.SERVER_PORT] == mongo_server.port
-        assert attrs["sentry.op"] == "db"
-        assert attrs["sentry.origin"] == "auto.db.pymongo"
+        assert attrs[ATTRIBUTE.DB_SYSTEM_NAME] == "mongodb"
+        assert attrs[ATTRIBUTE.DB_DRIVER_NAME] == "pymongo"
+        assert attrs[ATTRIBUTE.DB_NAMESPACE] == "test_db"
+        assert attrs[ATTRIBUTE.SERVER_ADDRESS] == "localhost"
+        assert attrs[ATTRIBUTE.SERVER_PORT] == mongo_server.port
+        assert attrs[ATTRIBUTE.SENTRY_OP] == "db"
+        assert attrs[ATTRIBUTE.SENTRY_ORIGIN] == "auto.db.pymongo"
 
-    assert find["attributes"]["db.operation.name"] == "find"
-    assert insert_success["attributes"]["db.operation.name"] == "insert"
-    assert insert_fail["attributes"]["db.operation.name"] == "insert"
+    assert find["attributes"][ATTRIBUTE.DB_OPERATION_NAME] == "find"
+    assert insert_success["attributes"][ATTRIBUTE.DB_OPERATION_NAME] == "insert"
+    assert insert_fail["attributes"][ATTRIBUTE.DB_OPERATION_NAME] == "insert"
 
     assert find["name"].startswith('{"find')
     assert insert_success["name"].startswith('{"insert')
     assert insert_fail["name"].startswith('{"insert')
 
-    assert find["attributes"]["db.collection.name"] == "test_collection"
-    assert insert_success["attributes"]["db.collection.name"] == "test_collection"
-    assert insert_fail["attributes"]["db.collection.name"] == "erroneous"
+    assert find["attributes"][ATTRIBUTE.DB_COLLECTION_NAME] == "test_collection"
+    assert (
+        insert_success["attributes"][ATTRIBUTE.DB_COLLECTION_NAME] == "test_collection"
+    )
+    assert insert_fail["attributes"][ATTRIBUTE.DB_COLLECTION_NAME] == "erroneous"
 
     for span in find, insert_success, insert_fail:
-        assert span["attributes"][SPANDATA.DB_QUERY_TEXT] == span["name"]
+        assert span["attributes"][ATTRIBUTE.DB_QUERY_TEXT] == span["name"]
 
-    if with_pii:
+    if expect_query_values:
         assert "1" in find["name"]
         assert "2" in insert_success["name"]
         assert "3" in insert_fail["name"] and "4" in insert_fail["name"]
@@ -179,50 +121,16 @@ def test_segment_span_streaming(sentry_init, capture_items, mongo_server, with_p
     assert insert_fail["status"] == "error"
 
 
-@pytest.mark.parametrize("with_pii", [False, True])
-def test_breadcrumbs(sentry_init, capture_events, mongo_server, with_pii):
+@pytest.mark.parametrize(
+    "data_collection,expect_query_values", DATA_COLLECTION_DATABASE_QUERY_DATA_USE_CASES
+)
+def test_breadcrumbs(
+    sentry_init, capture_items, mongo_server, data_collection, expect_query_values
+):
     sentry_init(
         integrations=[PyMongoIntegration()],
         traces_sample_rate=1.0,
-        send_default_pii=with_pii,
-    )
-    events = capture_events()
-
-    connection = MongoClient(mongo_server.uri)
-
-    list(
-        connection["test_db"]["test_collection"].find({"foobar": 1})
-    )  # force query execution
-    capture_message("hi")
-
-    (event,) = events
-    (crumb,) = event["breadcrumbs"]["values"]
-
-    assert crumb["category"] == "query"
-    assert crumb["message"].startswith('{"find')
-    if with_pii:
-        assert "1" in crumb["message"]
-    else:
-        assert "1" not in crumb["message"]
-    assert crumb["type"] == "db"
-    assert crumb["data"] == {
-        "db.name": "test_db",
-        "db.system": "mongodb",
-        "db.driver.name": "pymongo",
-        "db.operation": "find",
-        "net.peer.name": mongo_server.host,
-        "net.peer.port": str(mongo_server.port),
-        "db.mongodb.collection": "test_collection",
-    }
-
-
-@pytest.mark.parametrize("with_pii", [False, True])
-def test_breadcrumbs_span_streaming(sentry_init, capture_items, mongo_server, with_pii):
-    sentry_init(
-        integrations=[PyMongoIntegration()],
-        traces_sample_rate=1.0,
-        send_default_pii=with_pii,
-        _experiments={"trace_lifecycle": "stream"},
+        data_collection=data_collection,
     )
     items = capture_items("event")
 
@@ -238,7 +146,7 @@ def test_breadcrumbs_span_streaming(sentry_init, capture_items, mongo_server, wi
 
     assert crumb["category"] == "query"
     assert crumb["message"].startswith('{"find')
-    if with_pii:
+    if expect_query_values:
         assert "1" in crumb["message"]
     else:
         assert "1" not in crumb["message"]
@@ -553,37 +461,16 @@ def test_strip_pii(testcase):
     assert _strip_pii(testcase["command"]) == testcase["command_stripped"]
 
 
-def test_span_origin(sentry_init, capture_events, mongo_server):
+def test_span_origin(sentry_init, capture_items, mongo_server):
     sentry_init(
         integrations=[PyMongoIntegration()],
         traces_sample_rate=1.0,
-    )
-    events = capture_events()
-
-    connection = MongoClient(mongo_server.uri)
-
-    with start_transaction():
-        list(
-            connection["test_db"]["test_collection"].find({"foobar": 1})
-        )  # force query execution
-
-    (event,) = events
-
-    assert event["contexts"]["trace"]["origin"] == "manual"
-    assert event["spans"][0]["origin"] == "auto.db.pymongo"
-
-
-def test_span_origin_span_streaming(sentry_init, capture_items, mongo_server):
-    sentry_init(
-        integrations=[PyMongoIntegration()],
-        traces_sample_rate=1.0,
-        _experiments={"trace_lifecycle": "stream"},
     )
     items = capture_items("span")
 
     connection = MongoClient(mongo_server.uri)
 
-    with sentry_sdk.traces.start_span(name="test_segment"):
+    with sentry_sdk.start_span(name="test_segment"):
         list(
             connection["test_db"]["test_collection"].find({"foobar": 1})
         )  # force query execution
@@ -593,20 +480,19 @@ def test_span_origin_span_streaming(sentry_init, capture_items, mongo_server):
     assert len(spans) == 2
     (db_span, segment) = spans
     assert segment["name"] == "test_segment"
-    assert db_span["attributes"]["sentry.origin"] == "auto.db.pymongo"
+    assert db_span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.db.pymongo"
 
 
-def test_span_streaming_status_on_success(sentry_init, capture_items, mongo_server):
+def test_status_on_success(sentry_init, capture_items, mongo_server):
     sentry_init(
         integrations=[PyMongoIntegration()],
         traces_sample_rate=1.0,
-        _experiments={"trace_lifecycle": "stream"},
     )
     items = capture_items("span")
 
     connection = MongoClient(mongo_server.uri)
 
-    with sentry_sdk.traces.start_span(name="test_segment"):
+    with sentry_sdk.start_span(name="test_segment"):
         connection["test_db"]["test_collection"].insert_one({"foo": 1})
     sentry_sdk.flush()
 
@@ -617,17 +503,16 @@ def test_span_streaming_status_on_success(sentry_init, capture_items, mongo_serv
     assert db_span["status"] == "ok"
 
 
-def test_span_streaming_status_on_failure(sentry_init, capture_items, mongo_server):
+def test_status_on_failure(sentry_init, capture_items, mongo_server):
     sentry_init(
         integrations=[PyMongoIntegration()],
         traces_sample_rate=1.0,
-        _experiments={"trace_lifecycle": "stream"},
     )
     items = capture_items("span")
 
     connection = MongoClient(mongo_server.uri)
 
-    with sentry_sdk.traces.start_span(name="test_segment"):
+    with sentry_sdk.start_span(name="test_segment"):
         try:
             connection["test_db"]["erroneous"].insert_many([{"bar": 3}])
             pytest.fail("Request should raise")
@@ -642,3 +527,28 @@ def test_span_streaming_status_on_failure(sentry_init, capture_items, mongo_serv
 
     assert segment["name"] == "test_segment"
     assert db_span["status"] == "error"
+
+
+def test_binary_in_query(sentry_init, capture_items, mongo_server):
+    sentry_init(
+        integrations=[PyMongoIntegration()],
+        traces_sample_rate=1.0,
+    )
+    items = capture_items("span")
+
+    connection = MongoClient(mongo_server.uri)
+
+    with sentry_sdk.start_span(name="test_segment"):
+        list(
+            connection["test_db"]["test_collection"].find({"data": Binary(b"abc", 0)})
+        )  # force query execution
+    sentry_sdk.flush()
+
+    spans = [item.payload for item in items]
+    assert len(spans) == 2
+    (db_span, segment) = spans
+    assert segment["name"] == "test_segment"
+    # bytes/Binary values are serialized with repr() instead of str(), which
+    # avoids a BytesWarning under `python -b` (str() on a bytes instance) and
+    # keeps the Binary subtype instead of the lossy "b'abc'" form.
+    assert "Binary(b'abc', 0)" in db_span["name"]

@@ -4,6 +4,7 @@ from collections import defaultdict
 from unittest import mock
 
 import pytest
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.consts import VERSION
@@ -11,9 +12,7 @@ from sentry_sdk.profiler.continuous_profiler import (
     get_profiler_id,
     is_profile_session_sampled,
     setup_continuous_profiler,
-    start_profile_session,
     start_profiler,
-    stop_profile_session,
     stop_profiler,
 )
 from tests.conftest import ApproxDict
@@ -21,35 +20,44 @@ from tests.conftest import ApproxDict
 try:
     import gevent
 except ImportError:
-    gevent = None
+    gevent = None  # type: ignore[assignment]
 
 
 requires_gevent = pytest.mark.skipif(gevent is None, reason="gevent not enabled")
 
 
-def get_client_options(use_top_level_profiler_mode):
-    def client_options(
-        mode=None, auto_start=None, profile_session_sample_rate=1.0, lifecycle="manual"
-    ):
-        if use_top_level_profiler_mode:
-            return {
-                "profile_lifecycle": lifecycle,
-                "profiler_mode": mode,
-                "profile_session_sample_rate": profile_session_sample_rate,
-                "_experiments": {
-                    "continuous_profiling_auto_start": auto_start,
-                },
-            }
-        return {
-            "profile_lifecycle": lifecycle,
-            "profile_session_sample_rate": profile_session_sample_rate,
-            "_experiments": {
-                "continuous_profiling_auto_start": auto_start,
-                "continuous_profiling_mode": mode,
-            },
-        }
+def make_options(
+    mode=None, auto_start=None, profile_session_sample_rate=1.0, lifecycle="manual"
+):
+    return {
+        "profile_lifecycle": lifecycle,
+        "profiler_mode": mode,
+        "profile_session_sample_rate": profile_session_sample_rate,
+        "_experiments": {
+            "continuous_profiling_auto_start": auto_start,
+        },
+    }
 
-    return client_options
+
+def wait_for_profiler_to_stop(envelopes, timeout=1.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        profiler_stopped = get_profiler_id() is None
+        profile_flushed = any(
+            item.type == "profile_chunk"
+            for envelope in envelopes
+            for item in envelope.items
+        )
+        if profiler_stopped and profile_flushed:
+            return
+        time.sleep(0.01)
+
+    assert get_profiler_id() is None, "profiler should not be running"
+    assert any(
+        item.type == "profile_chunk"
+        for envelope in envelopes
+        for item in envelope.items
+    ), "profiler should have flushed a profile chunk"
 
 
 mock_sdk_info = {
@@ -59,18 +67,10 @@ mock_sdk_info = {
 }
 
 
-@pytest.mark.parametrize("mode", [pytest.param("foo")])
-@pytest.mark.parametrize(
-    "make_options",
-    [
-        pytest.param(get_client_options(True), id="non-experiment"),
-        pytest.param(get_client_options(False), id="experiment"),
-    ],
-)
-def test_continuous_profiler_invalid_mode(mode, make_options, teardown_profiling):
-    with pytest.raises(ValueError):
+def test_continuous_profiler_invalid_mode(teardown_profiling):
+    with pytest.raises(ValueError, match="Unknown continuous profiler mode: foo"):
         setup_continuous_profiler(
-            make_options(mode=mode),
+            make_options(mode="foo"),
             mock_sdk_info,
             lambda envelope: None,
         )
@@ -83,17 +83,9 @@ def test_continuous_profiler_invalid_mode(mode, make_options, teardown_profiling
         pytest.param("gevent", marks=requires_gevent),
     ],
 )
-@pytest.mark.parametrize(
-    "make_options",
-    [
-        pytest.param(get_client_options(True), id="non-experiment"),
-        pytest.param(get_client_options(False), id="experiment"),
-    ],
-)
-def test_continuous_profiler_valid_mode(mode, make_options, teardown_profiling):
-    options = make_options(mode=mode)
+def test_continuous_profiler_valid_mode(mode, teardown_profiling):
     setup_continuous_profiler(
-        options,
+        make_options(mode=mode),
         mock_sdk_info,
         lambda envelope: None,
     )
@@ -106,14 +98,7 @@ def test_continuous_profiler_valid_mode(mode, make_options, teardown_profiling):
         pytest.param("gevent", marks=requires_gevent),
     ],
 )
-@pytest.mark.parametrize(
-    "make_options",
-    [
-        pytest.param(get_client_options(True), id="non-experiment"),
-        pytest.param(get_client_options(False), id="experiment"),
-    ],
-)
-def test_continuous_profiler_setup_twice(mode, make_options, teardown_profiling):
+def test_continuous_profiler_setup_twice(mode, teardown_profiling):
     assert not is_profile_session_sampled()
 
     # setting up the first time should return True to indicate success
@@ -161,8 +146,8 @@ def assert_single_transaction_with_profile_chunks(
         {
             "data": ApproxDict(
                 {
-                    "thread.id": str(thread.ident),
-                    "thread.name": thread.name,
+                    ATTRIBUTE.THREAD_ID: str(thread.ident),
+                    ATTRIBUTE.THREAD_NAME: thread.name,
                 }
             ),
         }
@@ -179,10 +164,67 @@ def assert_single_transaction_with_profile_chunks(
         assert span["data"] == ApproxDict(
             {
                 "profiler_id": profiler_id,
-                "thread.id": str(thread.ident),
-                "thread.name": thread.name,
+                ATTRIBUTE.THREAD_ID: str(thread.ident),
+                ATTRIBUTE.THREAD_NAME: thread.name,
             }
         )
+
+    for profile_chunk_item in items["profile_chunk"]:
+        profile_chunk = profile_chunk_item.payload.json
+        del profile_chunk["profile"]  # make the diff easier to read
+        assert profile_chunk == ApproxDict(
+            {
+                "client_sdk": {
+                    "name": mock.ANY,
+                    "version": VERSION,
+                },
+                "platform": "python",
+                "profiler_id": profiler_id,
+                "version": "2",
+            }
+        )
+
+
+def assert_single_segment_with_profile_chunks(
+    envelopes, thread, max_chunks=None, segments=1
+):
+    items = defaultdict(list)
+    for envelope in envelopes:
+        for item in envelope.items:
+            items[item.type].append(item)
+
+    assert len(items["profile_chunk"]) > 0
+    if max_chunks is not None:
+        assert len(items["profile_chunk"]) <= max_chunks
+
+    for chunk_item in items["profile_chunk"]:
+        chunk = chunk_item.payload.json
+        headers = chunk_item.headers
+        assert chunk["platform"] == headers["platform"]
+
+    segments_list = []
+    child_span_list = []
+    for span in items["span"]:
+        for item in span.payload.json["items"]:
+            if item["is_segment"]:
+                segments_list.append(item)
+            else:
+                child_span_list.append(item)
+
+    assert len(segments_list) == segments
+
+    segment = segments_list[0]
+
+    assert segment["attributes"][ATTRIBUTE.THREAD_ID]["value"] == str(thread.ident)
+    assert segment["attributes"][ATTRIBUTE.THREAD_NAME]["value"] == thread.name
+
+    profiler_id = segment["attributes"][ATTRIBUTE.SENTRY_PROFILER_ID]["value"]
+
+    assert len(child_span_list) > 0
+    for span in child_span_list:
+        assert span["attributes"][ATTRIBUTE.SENTRY_PROFILER_ID]["value"] == profiler_id
+        assert span["attributes"][ATTRIBUTE.THREAD_ID]["value"] == str(thread.ident)
+        assert span["attributes"][ATTRIBUTE.THREAD_NAME]["value"] == thread.name
 
     for profile_chunk_item in items["profile_chunk"]:
         profile_chunk = profile_chunk_item.payload.json
@@ -213,6 +255,25 @@ def assert_single_transaction_without_profile_chunks(envelopes):
     assert "profile" not in transaction["contexts"]
 
 
+def assert_single_segment_without_profile_chunks(envelopes):
+    items = defaultdict(list)
+    for envelope in envelopes:
+        for item in envelope.items:
+            items[item.type].append(item)
+
+    segments_list = []
+    for span in items["span"]:
+        for item in span.payload.json["items"]:
+            if item["is_segment"]:
+                segments_list.append(item)
+
+    assert len(segments_list) == 1
+    assert len(items["profile_chunk"]) == 0
+
+    segment = segments_list[0]
+    assert ATTRIBUTE.SENTRY_PROFILER_ID not in segment["attributes"]
+
+
 @pytest.mark.forked
 @pytest.mark.parametrize(
     "mode",
@@ -221,35 +282,10 @@ def assert_single_transaction_without_profile_chunks(envelopes):
         pytest.param("gevent", marks=requires_gevent),
     ],
 )
-@pytest.mark.parametrize(
-    ["start_profiler_func", "stop_profiler_func"],
-    [
-        pytest.param(
-            start_profile_session,
-            stop_profile_session,
-            id="start_profile_session/stop_profile_session (deprecated)",
-        ),
-        pytest.param(
-            start_profiler,
-            stop_profiler,
-            id="start_profiler/stop_profiler",
-        ),
-    ],
-)
-@pytest.mark.parametrize(
-    "make_options",
-    [
-        pytest.param(get_client_options(True), id="non-experiment"),
-        pytest.param(get_client_options(False), id="experiment"),
-    ],
-)
 def test_continuous_profiler_auto_start_and_manual_stop(
     sentry_init,
     capture_envelopes,
     mode,
-    start_profiler_func,
-    stop_profiler_func,
-    make_options,
     teardown_profiling,
 ):
     options = make_options(mode=mode, auto_start=True)
@@ -262,34 +298,37 @@ def test_continuous_profiler_auto_start_and_manual_stop(
 
     thread = threading.current_thread()
 
-    with sentry_sdk.start_transaction(name="profiling"):
-        with sentry_sdk.start_span(op="op"):
+    with sentry_sdk.start_span(name="profiling"):
+        with sentry_sdk.start_span(name="op"):
             pass
 
     for _ in range(3):
-        stop_profiler_func()
+        stop_profiler()
 
-        assert_single_transaction_with_profile_chunks(envelopes, thread)
+        sentry_sdk.flush()
+        assert_single_segment_with_profile_chunks(envelopes, thread)
 
         envelopes.clear()
 
-        with sentry_sdk.start_transaction(name="profiling"):
-            with sentry_sdk.start_span(op="op"):
+        with sentry_sdk.start_span(name="profiling"):
+            with sentry_sdk.start_span(name="op"):
                 time.sleep(0.05)
 
-        assert_single_transaction_without_profile_chunks(envelopes)
+        sentry_sdk.flush()
+        assert_single_segment_without_profile_chunks(envelopes)
 
-        start_profiler_func()
+        start_profiler()
 
         envelopes.clear()
 
-        with sentry_sdk.start_transaction(name="profiling"):
-            with sentry_sdk.start_span(op="op"):
+        with sentry_sdk.start_span(name="profiling"):
+            with sentry_sdk.start_span(name="op"):
                 pass
 
-    stop_profiler_func()
+    stop_profiler()
 
-    assert_single_transaction_with_profile_chunks(envelopes, thread)
+    sentry_sdk.flush()
+    assert_single_segment_with_profile_chunks(envelopes, thread)
 
 
 @pytest.mark.parametrize(
@@ -299,36 +338,11 @@ def test_continuous_profiler_auto_start_and_manual_stop(
         pytest.param("gevent", marks=requires_gevent),
     ],
 )
-@pytest.mark.parametrize(
-    ["start_profiler_func", "stop_profiler_func"],
-    [
-        pytest.param(
-            start_profile_session,
-            stop_profile_session,
-            id="start_profile_session/stop_profile_session  (deprecated)",
-        ),
-        pytest.param(
-            start_profiler,
-            stop_profiler,
-            id="start_profiler/stop_profiler",
-        ),
-    ],
-)
-@pytest.mark.parametrize(
-    "make_options",
-    [
-        pytest.param(get_client_options(True), id="non-experiment"),
-        pytest.param(get_client_options(False), id="experiment"),
-    ],
-)
 @mock.patch("sentry_sdk.profiler.continuous_profiler.PROFILE_BUFFER_SECONDS", 0.01)
 def test_continuous_profiler_manual_start_and_stop_sampled(
     sentry_init,
     capture_envelopes,
     mode,
-    start_profiler_func,
-    stop_profiler_func,
-    make_options,
     teardown_profiling,
 ):
     options = make_options(
@@ -344,34 +358,36 @@ def test_continuous_profiler_manual_start_and_stop_sampled(
     thread = threading.current_thread()
 
     for _ in range(3):
-        start_profiler_func()
+        start_profiler()
 
         envelopes.clear()
 
-        with sentry_sdk.start_transaction(name="profiling"):
+        with sentry_sdk.start_span(name="profiling"):
             assert get_profiler_id() is not None, "profiler should be running"
-            with sentry_sdk.start_span(op="op"):
+            with sentry_sdk.start_span(name="op"):
                 time.sleep(0.1)
             assert get_profiler_id() is not None, "profiler should be running"
 
         assert get_profiler_id() is not None, "profiler should be running"
 
-        stop_profiler_func()
+        stop_profiler()
 
-        assert_single_transaction_with_profile_chunks(envelopes, thread)
+        sentry_sdk.flush()
+        assert_single_segment_with_profile_chunks(envelopes, thread)
 
         # the profiler stops immediately in manual mode
         assert get_profiler_id() is None, "profiler should not be running"
 
         envelopes.clear()
 
-        with sentry_sdk.start_transaction(name="profiling"):
+        with sentry_sdk.start_span(name="profiling"):
             assert get_profiler_id() is None, "profiler should not be running"
-            with sentry_sdk.start_span(op="op"):
+            with sentry_sdk.start_span(name="op"):
                 time.sleep(0.1)
             assert get_profiler_id() is None, "profiler should not be running"
 
-        assert_single_transaction_without_profile_chunks(envelopes)
+        sentry_sdk.flush()
+        assert_single_segment_without_profile_chunks(envelopes)
 
 
 @pytest.mark.parametrize(
@@ -381,35 +397,10 @@ def test_continuous_profiler_manual_start_and_stop_sampled(
         pytest.param("gevent", marks=requires_gevent),
     ],
 )
-@pytest.mark.parametrize(
-    ["start_profiler_func", "stop_profiler_func"],
-    [
-        pytest.param(
-            start_profile_session,
-            stop_profile_session,
-            id="start_profile_session/stop_profile_session (deprecated)",
-        ),
-        pytest.param(
-            start_profiler,
-            stop_profiler,
-            id="start_profiler/stop_profiler",
-        ),
-    ],
-)
-@pytest.mark.parametrize(
-    "make_options",
-    [
-        pytest.param(get_client_options(True), id="non-experiment"),
-        pytest.param(get_client_options(False), id="experiment"),
-    ],
-)
 def test_continuous_profiler_manual_start_and_stop_unsampled(
     sentry_init,
     capture_envelopes,
     mode,
-    start_profiler_func,
-    stop_profiler_func,
-    make_options,
     teardown_profiling,
 ):
     options = make_options(
@@ -422,15 +413,16 @@ def test_continuous_profiler_manual_start_and_stop_unsampled(
 
     envelopes = capture_envelopes()
 
-    start_profiler_func()
+    start_profiler()
 
-    with sentry_sdk.start_transaction(name="profiling"):
-        with sentry_sdk.start_span(op="op"):
+    with sentry_sdk.start_span(name="profiling"):
+        with sentry_sdk.start_span(name="op"):
             pass
 
-    stop_profiler_func()
+    stop_profiler()
 
-    assert_single_transaction_without_profile_chunks(envelopes)
+    sentry_sdk.flush()
+    assert_single_segment_without_profile_chunks(envelopes)
 
 
 @pytest.mark.parametrize(
@@ -440,19 +432,11 @@ def test_continuous_profiler_manual_start_and_stop_unsampled(
         pytest.param("gevent", marks=requires_gevent),
     ],
 )
-@pytest.mark.parametrize(
-    "make_options",
-    [
-        pytest.param(get_client_options(True), id="non-experiment"),
-        pytest.param(get_client_options(False), id="experiment"),
-    ],
-)
 @mock.patch("sentry_sdk.profiler.continuous_profiler.DEFAULT_SAMPLING_FREQUENCY", 21)
 def test_continuous_profiler_auto_start_and_stop_sampled(
     sentry_init,
     capture_envelopes,
     mode,
-    make_options,
     teardown_profiling,
 ):
     options = make_options(
@@ -474,11 +458,11 @@ def test_continuous_profiler_auto_start_and_stop_sampled(
 
         profiler_ids = set()
 
-        with sentry_sdk.start_transaction(name="profiling 1"):
+        with sentry_sdk.start_span(name="profiling 1"):
             profiler_id = get_profiler_id()
             assert profiler_id is not None, "profiler should be running"
             profiler_ids.add(profiler_id)
-            with sentry_sdk.start_span(op="op"):
+            with sentry_sdk.start_span(name="op"):
                 time.sleep(0.1)
             profiler_id = get_profiler_id()
             assert profiler_id is not None, "profiler should be running"
@@ -492,25 +476,24 @@ def test_continuous_profiler_auto_start_and_stop_sampled(
         assert profiler_id is not None, "profiler should be running"
         profiler_ids.add(profiler_id)
 
-        with sentry_sdk.start_transaction(name="profiling 2"):
+        with sentry_sdk.start_span(name="profiling 2"):
             profiler_id = get_profiler_id()
             assert profiler_id is not None, "profiler should be running"
             profiler_ids.add(profiler_id)
-            with sentry_sdk.start_span(op="op"):
+            with sentry_sdk.start_span(name="op"):
                 time.sleep(0.1)
             profiler_id = get_profiler_id()
             assert profiler_id is not None, "profiler should be running"
             profiler_ids.add(profiler_id)
 
-        # wait at least 1 cycle for the profiler to stop
-        time.sleep(0.2)
-        assert get_profiler_id() is None, "profiler should not be running"
+        wait_for_profiler_to_stop(envelopes)
 
         assert len(profiler_ids) == 1
         all_profiler_ids.add(profiler_ids.pop())
 
-        assert_single_transaction_with_profile_chunks(
-            envelopes, thread, max_chunks=1, transactions=2
+        sentry_sdk.flush()
+        assert_single_segment_with_profile_chunks(
+            envelopes, thread, max_chunks=1, segments=2
         )
 
     assert len(all_profiler_ids) == 3
@@ -523,19 +506,11 @@ def test_continuous_profiler_auto_start_and_stop_sampled(
         pytest.param("gevent", marks=requires_gevent),
     ],
 )
-@pytest.mark.parametrize(
-    "make_options",
-    [
-        pytest.param(get_client_options(True), id="non-experiment"),
-        pytest.param(get_client_options(False), id="experiment"),
-    ],
-)
 @mock.patch("sentry_sdk.profiler.continuous_profiler.PROFILE_BUFFER_SECONDS", 0.01)
 def test_continuous_profiler_auto_start_and_stop_unsampled(
     sentry_init,
     capture_envelopes,
     mode,
-    make_options,
     teardown_profiling,
 ):
     options = make_options(
@@ -551,14 +526,16 @@ def test_continuous_profiler_auto_start_and_stop_unsampled(
     for _ in range(3):
         envelopes.clear()
 
-        with sentry_sdk.start_transaction(name="profiling"):
+        with sentry_sdk.start_span(name="profiling"):
             assert get_profiler_id() is None, "profiler should not be running"
-            with sentry_sdk.start_span(op="op"):
+            with sentry_sdk.start_span(name="op"):
                 time.sleep(0.05)
             assert get_profiler_id() is None, "profiler should not be running"
 
         assert get_profiler_id() is None, "profiler should not be running"
-        assert_single_transaction_without_profile_chunks(envelopes)
+
+        sentry_sdk.flush()
+        assert_single_segment_without_profile_chunks(envelopes)
 
 
 @pytest.mark.parametrize(
@@ -572,35 +549,10 @@ def test_continuous_profiler_auto_start_and_stop_unsampled(
         ),
     ],
 )
-@pytest.mark.parametrize(
-    ["start_profiler_func", "stop_profiler_func"],
-    [
-        pytest.param(
-            start_profile_session,
-            stop_profile_session,
-            id="start_profile_session/stop_profile_session (deprecated)",
-        ),
-        pytest.param(
-            start_profiler,
-            stop_profiler,
-            id="start_profiler/stop_profiler",
-        ),
-    ],
-)
-@pytest.mark.parametrize(
-    "make_options",
-    [
-        pytest.param(get_client_options(True), id="non-experiment"),
-        pytest.param(get_client_options(False), id="experiment"),
-    ],
-)
-def test_continuous_profiler_manual_start_and_stop_noop_when_using_trace_lifecyle(
+def test_continuous_profiler_manual_start_and_stop_noop_when_using_trace_lifecycle(
     sentry_init,
     mode,
-    start_profiler_func,
-    stop_profiler_func,
     class_name,
-    make_options,
     teardown_profiling,
 ):
     options = make_options(
@@ -614,13 +566,13 @@ def test_continuous_profiler_manual_start_and_stop_noop_when_using_trace_lifecyl
     with mock.patch(
         f"sentry_sdk.profiler.continuous_profiler.{class_name}.ensure_running"
     ) as mock_ensure_running:
-        start_profiler_func()
+        start_profiler()
         mock_ensure_running.assert_not_called()
 
     with mock.patch(
         f"sentry_sdk.profiler.continuous_profiler.{class_name}.teardown"
     ) as mock_teardown:
-        stop_profiler_func()
+        stop_profiler()
         mock_teardown.assert_not_called()
 
 
@@ -644,18 +596,21 @@ def test_continuous_profiler_run_does_not_null_buffer(
     """
     from sentry_sdk.profiler import continuous_profiler as cp
 
-    options = get_client_options(True)(
+    options = make_options(
         mode="thread", profile_session_sample_rate=1.0, lifecycle="manual"
     )
-    sentry_init(traces_sample_rate=1.0, **options)
+    sentry_init(
+        traces_sample_rate=1.0,
+        **options,
+    )
     envelopes = capture_envelopes()
     thread = threading.current_thread()
 
     # Start and verify profiler works
     start_profiler()
     envelopes.clear()
-    with sentry_sdk.start_transaction(name="profiling"):
-        with sentry_sdk.start_span(op="op"):
+    with sentry_sdk.start_span(name="profiling"):
+        with sentry_sdk.start_span(name="op"):
             pass
 
     # Get the scheduler and create a sentinel buffer.
@@ -666,7 +621,8 @@ def test_continuous_profiler_run_does_not_null_buffer(
     # Stop the profiler so the thread exits cleanly
     stop_profiler()
 
-    assert_single_transaction_with_profile_chunks(envelopes, thread)
+    sentry_sdk.flush()
+    assert_single_segment_with_profile_chunks(envelopes, thread)
 
     # Now set up a fresh buffer and mark the scheduler as not running
     # (simulating the state right after ensure_running() created a new buffer

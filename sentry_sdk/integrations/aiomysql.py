@@ -1,15 +1,15 @@
-# -*- coding: utf-8 -*-
 from __future__ import annotations
 
 from typing import Any, Awaitable, Callable, TypeVar
 
+from sentry_conventions.attributes import ATTRIBUTE
+
 import sentry_sdk
-from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.consts import OP
 from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
-from sentry_sdk.traces import StreamedSpan
+from sentry_sdk.traces import Span
 from sentry_sdk.tracing_utils import (
     add_query_source,
-    has_span_streaming_enabled,
     record_sql_queries,
 )
 from sentry_sdk.utils import (
@@ -22,16 +22,12 @@ try:
     from aiomysql.connection import Connection  # type: ignore[import-not-found]
     from aiomysql.cursors import Cursor  # type: ignore[import-not-found]
 except ImportError:
-    raise DidNotEnable("aiomysql not installed.")
+    raise DidNotEnable("aiomysql not installed or incompatible")
 
 
 class AioMySQLIntegration(Integration):
     identifier = "aiomysql"
     origin = f"auto.db.{identifier}"
-    _record_params = False
-
-    def __init__(self, *, record_params: bool = False):
-        AioMySQLIntegration._record_params = record_params
 
     @staticmethod
     def setup_once() -> None:
@@ -82,8 +78,17 @@ def _wrap_execute(f: Callable[..., Awaitable[T]]) -> Callable[..., Awaitable[T]]
         conn = _get_connection(cursor)
 
         integration = sentry_sdk.get_client().get_integration(AioMySQLIntegration)
-        params_list = params if integration and integration._record_params else None
+
+        client = sentry_sdk.get_client()
+        should_record_params = client.options["data_collection"]["database_query_data"]
+
+        params_list = params if integration and should_record_params else None
         param_style = "pyformat" if params_list else None
+
+        db_attributes: dict[str, Any] = {}
+        if conn:
+            with capture_internal_exceptions():
+                db_attributes = _get_connect_data(conn, use_streaming_keys=True)
 
         with record_sql_queries(
             cursor=None,
@@ -92,15 +97,14 @@ def _wrap_execute(f: Callable[..., Awaitable[T]]) -> Callable[..., Awaitable[T]]
             paramstyle=param_style,
             executemany=False,
             span_origin=AioMySQLIntegration.origin,
+            attributes=db_attributes,
         ) as span:
-            if conn:
-                _set_db_data(span, conn)
             res = await f(*args, **kwargs)
-            if isinstance(span, StreamedSpan):
+            if isinstance(span, Span):
                 with capture_internal_exceptions():
                     add_query_source(span)
 
-        if not isinstance(span, StreamedSpan):
+        if not isinstance(span, Span):
             with capture_internal_exceptions():
                 add_query_source(span)
 
@@ -124,10 +128,16 @@ def _wrap_executemany(f: Callable[..., Awaitable[T]]) -> Callable[..., Awaitable
         conn = _get_connection(cursor)
 
         integration = sentry_sdk.get_client().get_integration(AioMySQLIntegration)
-        params_list = (
-            seq_of_params if integration and integration._record_params else None
-        )
+        client = sentry_sdk.get_client()
+        should_record_params = client.options["data_collection"]["database_query_data"]
+
+        params_list = seq_of_params if integration and should_record_params else None
         param_style = "pyformat" if params_list else None
+
+        db_attributes: dict[str, Any] = {}
+        if conn:
+            with capture_internal_exceptions():
+                db_attributes = _get_connect_data(conn, use_streaming_keys=True)
 
         # Prevent double-recording: _do_execute_many calls self.execute internally
         cursor._sentry_skip_next_execute = True
@@ -139,15 +149,14 @@ def _wrap_executemany(f: Callable[..., Awaitable[T]]) -> Callable[..., Awaitable
                 paramstyle=param_style,
                 executemany=True,
                 span_origin=AioMySQLIntegration.origin,
+                attributes=db_attributes,
             ) as span:
-                if conn:
-                    _set_db_data(span, conn)
                 res = await f(*args, **kwargs)
-                if isinstance(span, StreamedSpan):
+                if isinstance(span, Span):
                     with capture_internal_exceptions():
                         add_query_source(span)
 
-            if not isinstance(span, StreamedSpan):
+            if not isinstance(span, Span):
                 with capture_internal_exceptions():
                     add_query_source(span)
 
@@ -171,65 +180,47 @@ def _wrap_connect(f: Callable[..., Awaitable[T]]) -> Callable[..., Awaitable[T]]
         if client.get_integration(AioMySQLIntegration) is None:
             return await f(self)
 
-        if has_span_streaming_enabled(client.options):
-            breadcrumb_data = _get_connect_data(self, use_streaming_keys=True)
+        breadcrumb_data = _get_connect_data(self, use_streaming_keys=True)
 
-            span_attributes: dict[str, Any] = {
-                "sentry.op": OP.DB,
-                "sentry.origin": AioMySQLIntegration.origin,
-            } | breadcrumb_data
+        with capture_internal_exceptions():
+            sentry_sdk.add_breadcrumb(
+                message="connect", category="query", data=breadcrumb_data
+            )
 
-            with sentry_sdk.traces.start_span(
-                name="connect", attributes=span_attributes
-            ) as span:
-                with capture_internal_exceptions():
-                    sentry_sdk.add_breadcrumb(
-                        message="connect", category="query", data=breadcrumb_data
-                    )
-                res = await f(self)
-        else:
-            connect_data = _get_connect_data(self)
+        if sentry_sdk.get_current_span() is None:
+            return await f(self)
 
-            with sentry_sdk.start_span(
-                op=OP.DB,
-                name="connect",
-                origin=AioMySQLIntegration.origin,
-            ) as span:
-                _set_db_data(span, self)
+        span_attributes: dict[str, Any] = {
+            ATTRIBUTE.SENTRY_OP: OP.DB,
+            ATTRIBUTE.SENTRY_ORIGIN: AioMySQLIntegration.origin,
+        } | breadcrumb_data
 
-                with capture_internal_exceptions():
-                    sentry_sdk.add_breadcrumb(
-                        message="connect",
-                        category="query",
-                        data=connect_data,
-                    )
-                res = await f(self)
-
-        return res
+        with sentry_sdk.start_span(name="connect", attributes=span_attributes):
+            return await f(self)
 
     return _inner
 
 
 def _get_connect_data(conn: Any, *, use_streaming_keys: bool = False) -> dict[str, Any]:
     if use_streaming_keys:
-        db_system = SPANDATA.DB_SYSTEM_NAME
-        db_name = SPANDATA.DB_NAMESPACE
+        db_system = ATTRIBUTE.DB_SYSTEM_NAME
+        db_name = ATTRIBUTE.DB_NAMESPACE
     else:
-        db_system = SPANDATA.DB_SYSTEM
-        db_name = SPANDATA.DB_NAME
+        db_system = ATTRIBUTE.DB_SYSTEM
+        db_name = ATTRIBUTE.DB_NAME
 
     data: dict[str, Any] = {
         db_system: "mysql",
-        SPANDATA.DB_DRIVER_NAME: "aiomysql",
+        ATTRIBUTE.DB_DRIVER_NAME: "aiomysql",
     }
 
     host = getattr(conn, "host", None)
     if host is not None:
-        data[SPANDATA.SERVER_ADDRESS] = host
+        data[ATTRIBUTE.SERVER_ADDRESS] = host
 
     port = getattr(conn, "port", None)
     if port is not None:
-        data[SPANDATA.SERVER_PORT] = port
+        data[ATTRIBUTE.SERVER_PORT] = port
 
     database = getattr(conn, "db", None)
     if database is not None:
@@ -237,39 +228,6 @@ def _get_connect_data(conn: Any, *, use_streaming_keys: bool = False) -> dict[st
 
     user = getattr(conn, "user", None)
     if user is not None:
-        data[SPANDATA.DB_USER] = user
+        data[ATTRIBUTE.DB_USER] = user
 
     return data
-
-
-def _set_db_data(span: Any, conn: Any) -> None:
-    """Set database-related span data from connection object."""
-    if isinstance(span, StreamedSpan):
-        set_value = span.set_attribute
-        db_system = SPANDATA.DB_SYSTEM_NAME
-        db_name = SPANDATA.DB_NAMESPACE
-    else:
-        # Remove this else block once we've completely migrated to streamed spans
-        # The use of deprecated attributes here is to ensure backwards compatibility
-        set_value = span.set_data
-        db_system = SPANDATA.DB_SYSTEM
-        db_name = SPANDATA.DB_NAME
-
-    set_value(db_system, "mysql")
-    set_value(SPANDATA.DB_DRIVER_NAME, "aiomysql")
-
-    host = getattr(conn, "host", None)
-    if host is not None:
-        set_value(SPANDATA.SERVER_ADDRESS, host)
-
-    port = getattr(conn, "port", None)
-    if port is not None:
-        set_value(SPANDATA.SERVER_PORT, port)
-
-    database = getattr(conn, "db", None)
-    if database is not None:
-        set_value(db_name, database)
-
-    user = getattr(conn, "user", None)
-    if user is not None:
-        set_value(SPANDATA.DB_USER, user)

@@ -1,15 +1,17 @@
 import enum
 from typing import TYPE_CHECKING
 
+from sentry_conventions.attributes import ATTRIBUTE
+
 import sentry_sdk
-from sentry_sdk.integrations import DidNotEnable, Integration
+from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
 from sentry_sdk.integrations.logging import (
     BreadcrumbHandler,
     EventHandler,
     _BaseHandler,
 )
 from sentry_sdk.logger import _log_level_to_otel
-from sentry_sdk.utils import has_logs_enabled, safe_repr
+from sentry_sdk.utils import parse_version, safe_repr
 
 if TYPE_CHECKING:
     from logging import LogRecord
@@ -17,13 +19,14 @@ if TYPE_CHECKING:
 
 try:
     import loguru
+    from loguru import __version__ as LOGURU_VERSION  # type: ignore
     from loguru import logger
     from loguru._defaults import LOGURU_FORMAT as DEFAULT_FORMAT
 
     if TYPE_CHECKING:
         from loguru import Message
 except ImportError:
-    raise DidNotEnable("LOGURU is not installed")
+    raise DidNotEnable("LOGURU is not installed or incompatible")
 
 
 class LoggingLevels(enum.IntEnum):
@@ -66,32 +69,34 @@ class LoguruIntegration(Integration):
     identifier = "loguru"
 
     level: "Optional[int]" = DEFAULT_LEVEL
-    event_level: "Optional[int]" = DEFAULT_EVENT_LEVEL
-    breadcrumb_format = DEFAULT_FORMAT
     event_format = DEFAULT_FORMAT
-    sentry_logs_level: "Optional[int]" = DEFAULT_LEVEL
+    event_level: "Optional[int]" = None
+    breadcrumb_level: "Optional[int]" = DEFAULT_LEVEL
+    breadcrumb_format = DEFAULT_FORMAT
 
     def __init__(
         self,
         level: "Optional[int]" = DEFAULT_LEVEL,
-        event_level: "Optional[int]" = DEFAULT_EVENT_LEVEL,
-        breadcrumb_format: "str | loguru.FormatFunction" = DEFAULT_FORMAT,
+        event_level: "Optional[int]" = None,
         event_format: "str | loguru.FormatFunction" = DEFAULT_FORMAT,
-        sentry_logs_level: "Optional[int]" = DEFAULT_LEVEL,
+        breadcrumb_format: "str | loguru.FormatFunction" = DEFAULT_FORMAT,
+        breadcrumb_level: "Optional[int]" = DEFAULT_LEVEL,
     ) -> None:
         LoguruIntegration.level = level
         LoguruIntegration.event_level = event_level
-        LoguruIntegration.breadcrumb_format = breadcrumb_format
         LoguruIntegration.event_format = event_format
-        LoguruIntegration.sentry_logs_level = sentry_logs_level
+        LoguruIntegration.breadcrumb_level = breadcrumb_level
+        LoguruIntegration.breadcrumb_format = breadcrumb_format
 
     @staticmethod
     def setup_once() -> None:
+        version = parse_version(LOGURU_VERSION)
+        _check_minimum_version(LoguruIntegration, version)
+
         if LoguruIntegration.level is not None:
             logger.add(
-                LoguruBreadcrumbHandler(level=LoguruIntegration.level),
+                loguru_handler,
                 level=LoguruIntegration.level,
-                format=LoguruIntegration.breadcrumb_format,
             )
 
         if LoguruIntegration.event_level is not None:
@@ -101,10 +106,11 @@ class LoguruIntegration(Integration):
                 format=LoguruIntegration.event_format,
             )
 
-        if LoguruIntegration.sentry_logs_level is not None:
+        if LoguruIntegration.breadcrumb_level is not None:
             logger.add(
-                loguru_sentry_logs_handler,
-                level=LoguruIntegration.sentry_logs_level,
+                LoguruBreadcrumbHandler(level=LoguruIntegration.breadcrumb_level),
+                level=LoguruIntegration.breadcrumb_level,
+                format=LoguruIntegration.breadcrumb_format,
             )
 
 
@@ -138,54 +144,49 @@ class LoguruBreadcrumbHandler(_LoguruBaseHandler, BreadcrumbHandler):
     pass
 
 
-def loguru_sentry_logs_handler(message: "Message") -> None:
+def loguru_handler(message: "Message") -> None:
     # This is intentionally a callable sink instead of a standard logging handler
     # since otherwise we wouldn't get direct access to message.record
     client = sentry_sdk.get_client()
-
     if not client.is_active():
-        return
-
-    if not has_logs_enabled(client.options):
         return
 
     record = message.record
 
-    if (
-        LoguruIntegration.sentry_logs_level is None
-        or record["level"].no < LoguruIntegration.sentry_logs_level
-    ):
+    if LoguruIntegration.level is None or record["level"].no < LoguruIntegration.level:
         return
 
     otel_severity_number, otel_severity_text = _log_level_to_otel(
         record["level"].no, SEVERITY_TO_OTEL_SEVERITY
     )
 
-    attrs: "dict[str, Any]" = {"sentry.origin": "auto.log.loguru"}
+    attrs: "dict[str, Any]" = {ATTRIBUTE.SENTRY_ORIGIN: "auto.log.loguru"}
 
     project_root = client.options["project_root"]
     if record.get("file"):
         if project_root is not None and record["file"].path.startswith(project_root):
-            attrs["code.file.path"] = record["file"].path[len(project_root) + 1 :]
+            attrs[ATTRIBUTE.CODE_FILE_PATH] = record["file"].path[
+                len(project_root) + 1 :
+            ]
         else:
-            attrs["code.file.path"] = record["file"].path
+            attrs[ATTRIBUTE.CODE_FILE_PATH] = record["file"].path
 
     if record.get("line") is not None:
-        attrs["code.line.number"] = record["line"]
+        attrs[ATTRIBUTE.CODE_LINE_NUMBER] = record["line"]
 
     if record.get("function"):
-        attrs["code.function.name"] = record["function"]
+        attrs[ATTRIBUTE.CODE_FUNCTION_NAME] = record["function"]
 
     if record.get("thread"):
-        attrs["thread.name"] = record["thread"].name
-        attrs["thread.id"] = record["thread"].id
+        attrs[ATTRIBUTE.THREAD_NAME] = record["thread"].name
+        attrs[ATTRIBUTE.THREAD_ID] = record["thread"].id
 
     if record.get("process"):
-        attrs["process.pid"] = record["process"].id
-        attrs["process.executable.name"] = record["process"].name
+        attrs[ATTRIBUTE.PROCESS_PID] = record["process"].id
+        attrs[ATTRIBUTE.PROCESS_EXECUTABLE_NAME] = record["process"].name
 
     if record.get("name"):
-        attrs["logger.name"] = record["name"]
+        attrs[ATTRIBUTE.LOGGER_NAME] = record["name"]
 
     extra = record.get("extra")
     if isinstance(extra, dict):

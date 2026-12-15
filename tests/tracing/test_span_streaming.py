@@ -1,13 +1,19 @@
 import re
 import sys
 import time
+from datetime import datetime, timezone
 from unittest import mock
 
 import pytest
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.profiler.continuous_profiler import get_profiler_id
-from sentry_sdk.traces import NoOpStreamedSpan, SpanStatus, StreamedSpan
+from sentry_sdk.traces import (
+    NoOpSpan,
+    Span,
+    SpanStatus,
+)
 
 minimum_python_38 = pytest.mark.skipif(
     sys.version_info < (3, 8), reason="Asyncio tests need Python >= 3.8"
@@ -17,27 +23,26 @@ minimum_python_38 = pytest.mark.skipif(
 def test_start_span(sentry_init, capture_items):
     sentry_init(
         traces_sample_rate=1.0,
-        _experiments={"trace_lifecycle": "stream"},
     )
 
     items = capture_items("span")
 
-    with sentry_sdk.traces.start_span(name="segment") as segment:
+    with sentry_sdk.start_span(name="segment") as segment:
         assert segment._is_segment() is True
-        with sentry_sdk.traces.start_span(name="child") as child:
+        with sentry_sdk.start_span(name="child") as child:
             assert child._is_segment() is False
             assert child._segment == segment
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
     spans = [item.payload for item in items]
 
     assert len(spans) == 2
     child, segment = spans
 
     assert segment["name"] == "segment"
-    assert segment["attributes"]["sentry.segment.name"] == "segment"
+    assert segment["attributes"][ATTRIBUTE.SENTRY_SEGMENT_NAME] == "segment"
     assert child["name"] == "child"
-    assert child["attributes"]["sentry.segment.name"] == "segment"
+    assert child["attributes"][ATTRIBUTE.SENTRY_SEGMENT_NAME] == "segment"
 
     assert segment["is_segment"] is True
     assert "parent_span_id" not in segment
@@ -57,27 +62,26 @@ def test_start_span(sentry_init, capture_items):
 def test_start_span_no_context_manager(sentry_init, capture_items):
     sentry_init(
         traces_sample_rate=1.0,
-        _experiments={"trace_lifecycle": "stream"},
     )
 
     items = capture_items("span")
 
-    segment = sentry_sdk.traces.start_span(name="segment")
-    child = sentry_sdk.traces.start_span(name="child")
+    segment = sentry_sdk.start_span(name="segment")
+    child = sentry_sdk.start_span(name="child")
     assert child._segment == segment
     child.end()
     segment.end()
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
     spans = [item.payload for item in items]
 
     assert len(spans) == 2
     child, segment = spans
 
     assert segment["name"] == "segment"
-    assert segment["attributes"]["sentry.segment.name"] == "segment"
+    assert segment["attributes"][ATTRIBUTE.SENTRY_SEGMENT_NAME] == "segment"
     assert child["name"] == "child"
-    assert child["attributes"]["sentry.segment.name"] == "segment"
+    assert child["attributes"][ATTRIBUTE.SENTRY_SEGMENT_NAME] == "segment"
 
     assert segment["is_segment"] is True
     assert child["is_segment"] is False
@@ -93,26 +97,136 @@ def test_start_span_no_context_manager(sentry_init, capture_items):
     assert segment["status"] == "ok"
 
 
+@pytest.mark.parametrize(
+    "start_timestamp,end_timestamp",
+    [
+        (1700000000.0, 1700000005.5),
+        (1700000000, 1700000005),
+        (
+            datetime(2023, 11, 14, 22, 13, 20, tzinfo=timezone.utc),
+            datetime(2023, 11, 14, 22, 13, 25, 500000, tzinfo=timezone.utc),
+        ),
+    ],
+)
+def test_start_span_custom_timestamps(
+    sentry_init, capture_items, start_timestamp, end_timestamp
+):
+    sentry_init(
+        traces_sample_rate=1.0,
+    )
+
+    items = capture_items("span")
+
+    segment = sentry_sdk.start_span(name="segment", start_timestamp=start_timestamp)
+    child = sentry_sdk.start_span(name="child", start_timestamp=start_timestamp)
+    child.end(end_timestamp=end_timestamp)
+    segment.end(end_timestamp=end_timestamp)
+
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+
+    assert len(spans) == 2
+    child, segment = spans
+
+    expected_start = (
+        start_timestamp.timestamp()
+        if isinstance(start_timestamp, datetime)
+        else start_timestamp
+    )
+    expected_end = (
+        end_timestamp.timestamp()
+        if isinstance(end_timestamp, datetime)
+        else end_timestamp
+    )
+
+    for span in (segment, child):
+        assert span["start_timestamp"] == pytest.approx(expected_start)
+        assert span["end_timestamp"] == pytest.approx(expected_end)
+
+
+def test_start_span_custom_start_timestamp_no_end_timestamp(sentry_init, capture_items):
+    sentry_init(
+        traces_sample_rate=1.0,
+    )
+
+    items = capture_items("span")
+
+    start_timestamp = time.time() - 10
+
+    with sentry_sdk.start_span(name="segment", start_timestamp=start_timestamp):
+        pass
+
+    before_flush = time.time()
+    sentry_sdk.flush()
+    (segment,) = [item.payload for item in items]
+
+    assert segment["start_timestamp"] == pytest.approx(start_timestamp)
+    assert start_timestamp + 10 <= segment["end_timestamp"] <= before_flush
+
+
+def test_start_span_invalid_start_timestamp(sentry_init, capture_items):
+    sentry_init(
+        traces_sample_rate=1.0,
+    )
+
+    items = capture_items("span")
+
+    before = time.time()
+    with sentry_sdk.start_span(name="segment", start_timestamp="not a timestamp"):
+        pass
+    after = time.time()
+
+    sentry_sdk.flush()
+    (segment,) = [item.payload for item in items]
+
+    assert before <= segment["start_timestamp"] <= after
+    assert segment["start_timestamp"] <= segment["end_timestamp"] <= after
+
+
+@pytest.mark.parametrize(
+    "sentry_init_kwargs",
+    [
+        {"traces_sample_rate": 0.0},
+        {"traces_sample_rate": 1.0, "ignore_spans": ["ignored"]},
+    ],
+)
+def test_start_span_custom_start_timestamp_noop_span(
+    sentry_init, capture_items, sentry_init_kwargs
+):
+    sentry_init(**sentry_init_kwargs)
+
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name="ignored", start_timestamp=1700000000.0) as span:
+        assert isinstance(span, NoOpSpan)
+        with sentry_sdk.start_span(name="child", start_timestamp=1700000000.0) as child:
+            assert isinstance(child, NoOpSpan)
+
+    sentry_sdk.flush()
+    assert items == []
+
+
 def test_span_sampled_when_created(sentry_init, capture_items):
     # Test that if a span is created without the context manager, it is sampled
     # at start_span() time
 
     def traces_sampler(sampling_context):
-        assert "delayed_attribute" not in sampling_context["span_context"]["attributes"]
+        assert (
+            "delayed_attribute" not in sampling_context["transaction_context"]["data"]
+        )
         return 1.0
 
     sentry_init(
         traces_sampler=traces_sampler,
-        _experiments={"trace_lifecycle": "stream"},
     )
 
     items = capture_items("span")
 
-    segment = sentry_sdk.traces.start_span(name="segment")
+    segment = sentry_sdk.start_span(name="segment")
     segment.set_attribute("delayed_attribute", 12)
     segment.end()
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
     spans = [item.payload for item in items]
 
     assert len(spans) == 1
@@ -125,17 +239,14 @@ def test_span_sampled_when_created(sentry_init, capture_items):
 def test_start_span_attributes(sentry_init, capture_items):
     sentry_init(
         traces_sample_rate=1.0,
-        _experiments={"trace_lifecycle": "stream"},
     )
 
     items = capture_items("span")
 
-    with sentry_sdk.traces.start_span(
-        name="segment", attributes={"my_attribute": "my_value"}
-    ):
+    with sentry_sdk.start_span(name="segment", attributes={"my_attribute": "my_value"}):
         ...
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
     spans = [item.payload for item in items]
 
     assert len(spans) == 1
@@ -147,26 +258,24 @@ def test_start_span_attributes(sentry_init, capture_items):
 
 def test_start_span_attributes_in_traces_sampler(sentry_init, capture_items):
     def traces_sampler(sampling_context):
-        assert "attributes" in sampling_context["span_context"]
-        assert "my_attribute" in sampling_context["span_context"]["attributes"]
+        assert "data" in sampling_context["transaction_context"]
+        assert "my_attribute" in sampling_context["transaction_context"]["data"]
         assert (
-            sampling_context["span_context"]["attributes"]["my_attribute"] == "my_value"
+            sampling_context["transaction_context"]["data"]["my_attribute"]
+            == "my_value"
         )
         return 1.0
 
     sentry_init(
         traces_sampler=traces_sampler,
-        _experiments={"trace_lifecycle": "stream"},
     )
 
     items = capture_items("span")
 
-    with sentry_sdk.traces.start_span(
-        name="segment", attributes={"my_attribute": "my_value"}
-    ):
+    with sentry_sdk.start_span(name="segment", attributes={"my_attribute": "my_value"}):
         ...
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
     spans = [item.payload for item in items]
 
     assert len(spans) == 1
@@ -182,32 +291,31 @@ def test_sampling_context(sentry_init, capture_items):
     def traces_sampler(sampling_context):
         nonlocal received_trace_id
 
-        assert "trace_id" in sampling_context["span_context"]
-        received_trace_id = sampling_context["span_context"]["trace_id"]
+        assert "trace_id" in sampling_context["transaction_context"]
+        received_trace_id = sampling_context["transaction_context"]["trace_id"]
 
-        assert "parent_span_id" in sampling_context["span_context"]
-        assert sampling_context["span_context"]["parent_span_id"] is None
+        assert "parent_span_id" in sampling_context["transaction_context"]
+        assert sampling_context["transaction_context"]["parent_span_id"] is None
 
-        assert "parent_sampled" in sampling_context["span_context"]
-        assert sampling_context["span_context"]["parent_sampled"] is None
+        assert "parent_sampled" in sampling_context
+        assert sampling_context["parent_sampled"] is None
 
-        assert "attributes" in sampling_context["span_context"]
+        assert "data" in sampling_context["transaction_context"]
 
         return 1.0
 
     sentry_init(
         traces_sampler=traces_sampler,
-        _experiments={"trace_lifecycle": "stream"},
     )
 
     items = capture_items("span")
 
-    with sentry_sdk.traces.start_span(name="span") as span:
+    with sentry_sdk.start_span(name="span") as span:
         trace_id = span._trace_id
 
     assert received_trace_id == trace_id
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
     spans = [item.payload for item in items]
 
     assert len(spans) == 1
@@ -226,15 +334,12 @@ def test_before_send_span_basic(sentry_init, capture_items):
 
     sentry_init(
         traces_sample_rate=1.0,
-        _experiments={
-            "before_send_span": before_send_span,
-            "trace_lifecycle": "stream",
-        },
+        before_send_span=before_send_span,
     )
 
     items = capture_items("span")
 
-    with sentry_sdk.traces.start_span(
+    with sentry_sdk.start_span(
         name="span",
         attributes={
             "drop": True,
@@ -243,7 +348,7 @@ def test_before_send_span_basic(sentry_init, capture_items):
     ):
         ...
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
     spans = [item.payload for item in items]
 
     assert len(spans) == 1
@@ -269,18 +374,15 @@ def test_before_send_span_invalid_return_value(
 
     sentry_init(
         traces_sample_rate=1.0,
-        _experiments={
-            "before_send_span": before_send_span,
-            "trace_lifecycle": "stream",
-        },
+        before_send_span=before_send_span,
     )
 
     items = capture_items("span")
 
-    with sentry_sdk.traces.start_span(name="span"):
+    with sentry_sdk.start_span(name="span"):
         ...
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
     spans = [item.payload for item in items]
 
     assert len(spans) == 1
@@ -293,23 +395,22 @@ def test_before_send_span_unsupported_edit(sentry_init, capture_items):
     def before_send_span(span, hint):
         # Anything beyond attribute and name changes will be ignored
         span["trace_id"] = "my-trace-id"
+        span["links"][0]["attributes"]["kind"] = "changed"
 
         return span
 
     sentry_init(
         traces_sample_rate=1.0,
-        _experiments={
-            "before_send_span": before_send_span,
-            "trace_lifecycle": "stream",
-        },
+        before_send_span=before_send_span,
     )
 
     items = capture_items("span")
 
-    with sentry_sdk.traces.start_span(name="span"):
+    link = {"trace_id": "a" * 32, "span_id": "b" * 16, "attributes": {"kind": "a"}}
+    with sentry_sdk.start_span(name="span", links=[link]):
         ...
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
     spans = [item.payload for item in items]
 
     assert len(spans) == 1
@@ -317,6 +418,7 @@ def test_before_send_span_unsupported_edit(sentry_init, capture_items):
 
     assert span["name"] == "span"
     assert span["trace_id"] != "my-trace-id"
+    assert span["links"][0]["attributes"]["kind"] == {"type": "string", "value": "a"}
 
 
 def test_before_send_span_doesnt_receive_ignored_spans(sentry_init, capture_items):
@@ -329,36 +431,64 @@ def test_before_send_span_doesnt_receive_ignored_spans(sentry_init, capture_item
 
     sentry_init(
         traces_sample_rate=1.0,
-        _experiments={
-            "before_send_span": before_send_span,
-            "trace_lifecycle": "stream",
-            "ignore_spans": [
-                "ignored",
-            ],
-        },
+        before_send_span=before_send_span,
+        ignore_spans=[
+            "ignored",
+        ],
     )
 
     items = capture_items("span")
 
-    with sentry_sdk.traces.start_span(name="ignored"):
+    with sentry_sdk.start_span(name="ignored"):
         ...
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
     spans = [item.payload for item in items]
 
     assert not spans
     assert not before_send_span_called
 
 
-def test_span_attributes(sentry_init, capture_items):
+@pytest.mark.tests_internal_exceptions
+def test_before_send_span_raises_does_not_crash_application(sentry_init, capture_items):
+    def before_send_span(span, hint):
+        # Mutate the span before raising to ensure the partial mutation
+        # is discarded when the exception is raised.
+        span["name"] = "Mutated span name"
+        span["attributes"]["mutated"] = True
+        raise ValueError("before_send_span error")
+
     sentry_init(
         traces_sample_rate=1.0,
-        _experiments={"trace_lifecycle": "stream"},
+        before_send_span=before_send_span,
     )
 
     items = capture_items("span")
 
-    with sentry_sdk.traces.start_span(
+    with sentry_sdk.start_span(name="span", attributes={"original": "value"}):
+        ...
+
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+
+    # The exception in before_send_span is swallowed and the original,
+    # unmodified span is sent.
+    assert len(spans) == 1
+    (span,) = spans
+
+    assert span["name"] == "span"
+    assert span["attributes"]["original"] == "value"
+    assert "mutated" not in span["attributes"]
+
+
+def test_span_attributes(sentry_init, capture_items):
+    sentry_init(
+        traces_sample_rate=1.0,
+    )
+
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(
         name="segment", attributes={"attribute1": "value"}
     ) as span:
         assert span.get_attributes()["attribute1"] == "value"
@@ -371,7 +501,7 @@ def test_span_attributes(sentry_init, capture_items):
         assert attributes["attribute3"] == 4.5
         assert attributes["attribute4"] is False
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
     spans = [item.payload for item in items]
 
     assert len(spans) == 1
@@ -387,7 +517,6 @@ def test_span_attributes(sentry_init, capture_items):
 def test_span_attributes_serialize_early(sentry_init, capture_items):
     sentry_init(
         traces_sample_rate=1.0,
-        _experiments={"trace_lifecycle": "stream"},
     )
 
     items = capture_items("span")
@@ -395,7 +524,7 @@ def test_span_attributes_serialize_early(sentry_init, capture_items):
     class Class:
         pass
 
-    with sentry_sdk.traces.start_span(name="span") as span:
+    with sentry_sdk.start_span(name="span") as span:
         span.set_attributes(
             {
                 # arrays of different types will be serialized
@@ -410,7 +539,7 @@ def test_span_attributes_serialize_early(sentry_init, capture_items):
         assert isinstance(attributes["attribute2"], str)
         assert "Class" in attributes["attribute2"]
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
     spans = [item.payload for item in items]
 
     assert len(spans) == 1
@@ -420,29 +549,108 @@ def test_span_attributes_serialize_early(sentry_init, capture_items):
     assert "Class" in span["attributes"]["attribute2"]
 
 
+def test_span_links(sentry_init, capture_envelopes):
+    sentry_init(
+        traces_sample_rate=1.0,
+    )
+
+    envelopes = capture_envelopes()
+
+    previous_trace = {
+        "trace_id": "627a2885119dcc8184fae7eef09438cb",
+        "span_id": "6c71fc6b09b8b716",
+        "sampled": True,
+        "attributes": {ATTRIBUTE.SENTRY_LINK_TYPE: "previous_trace"},
+    }
+    with sentry_sdk.start_span(name="parent", links=[previous_trace]) as span:
+        span.add_link({"trace_id": "a" * 32, "span_id": "b" * 16})
+        span.add_links(
+            [
+                {
+                    "trace_id": "c" * 32,
+                    "span_id": "d" * 16,
+                    "sampled": False,
+                    "attributes": {
+                        ATTRIBUTE.MESSAGING_MESSAGE_ID: "1",
+                        "retries": 2,
+                    },
+                }
+            ]
+        )
+        with sentry_sdk.start_span(name="child"):
+            ...
+        # span keeps its own copy.
+        previous_trace["attributes"][ATTRIBUTE.SENTRY_LINK_TYPE] = "changed"
+
+    sentry_sdk.flush()
+    child, span = envelopes[0].items[0].payload.json["items"]
+
+    # empty `links` array is omitted.
+    assert "links" not in child
+    assert span["links"] == [
+        {
+            "trace_id": "627a2885119dcc8184fae7eef09438cb",
+            "span_id": "6c71fc6b09b8b716",
+            "sampled": True,
+            "attributes": {
+                ATTRIBUTE.SENTRY_LINK_TYPE: {
+                    "type": "string",
+                    "value": "previous_trace",
+                }
+            },
+        },
+        {"trace_id": "a" * 32, "span_id": "b" * 16},
+        {
+            "trace_id": "c" * 32,
+            "span_id": "d" * 16,
+            "sampled": False,
+            "attributes": {
+                ATTRIBUTE.MESSAGING_MESSAGE_ID: {"type": "string", "value": "1"},
+                "retries": {"type": "integer", "value": 2},
+            },
+        },
+    ]
+
+
+def test_span_links_on_noop_span(sentry_init, capture_items):
+    sentry_init(
+        traces_sample_rate=0.0,
+    )
+
+    items = capture_items("span")
+
+    link = {"trace_id": "a" * 32, "span_id": "b" * 16}
+    with sentry_sdk.start_span(name="parent", links=[link]) as span:
+        assert isinstance(span, NoOpSpan)
+        span.add_link(link)
+        span.add_links([link])
+
+    sentry_sdk.flush()
+    assert items == []
+
+
 def test_traces_sampler_drops_span(sentry_init, capture_items):
     def traces_sampler(sampling_context):
-        assert "attributes" in sampling_context["span_context"]
-        assert "drop" in sampling_context["span_context"]["attributes"]
+        assert "data" in sampling_context["transaction_context"]
+        assert "drop" in sampling_context["transaction_context"]["data"]
 
-        if sampling_context["span_context"]["attributes"]["drop"] is True:
+        if sampling_context["transaction_context"]["data"]["drop"] is True:
             return 0.0
 
         return 1.0
 
     sentry_init(
         traces_sampler=traces_sampler,
-        _experiments={"trace_lifecycle": "stream"},
     )
 
     items = capture_items("span")
 
-    with sentry_sdk.traces.start_span(name="dropped", attributes={"drop": True}):
+    with sentry_sdk.start_span(name="dropped", attributes={"drop": True}):
         ...
-    with sentry_sdk.traces.start_span(name="retained", attributes={"drop": False}):
+    with sentry_sdk.start_span(name="retained", attributes={"drop": False}):
         ...
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
     spans = [item.payload for item in items]
 
     assert len(spans) == 1
@@ -452,6 +660,28 @@ def test_traces_sampler_drops_span(sentry_init, capture_items):
     assert span["attributes"]["drop"] is False
 
 
+@pytest.mark.tests_internal_exceptions
+def test_traces_sampler_exception_unsamples(sentry_init, capture_items):
+    def traces_sampler(sampling_context):
+        raise ValueError("traces_sampler error")
+
+    sentry_init(
+        traces_sampler=traces_sampler,
+        traces_sample_rate=1.0,
+    )
+
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name="test"):
+        ...
+
+    sentry_sdk.flush()
+
+    spans = [item.payload for item in items]
+
+    assert not spans
+
+
 def test_traces_sampler_called_once_per_segment(sentry_init):
     traces_sampler_called = 0
     span_name_in_traces_sampler = None
@@ -459,19 +689,18 @@ def test_traces_sampler_called_once_per_segment(sentry_init):
     def traces_sampler(sampling_context):
         nonlocal traces_sampler_called, span_name_in_traces_sampler
         traces_sampler_called += 1
-        span_name_in_traces_sampler = sampling_context["span_context"]["name"]
+        span_name_in_traces_sampler = sampling_context["transaction_context"]["name"]
         return 1.0
 
     sentry_init(
         traces_sampler=traces_sampler,
-        _experiments={"trace_lifecycle": "stream"},
     )
 
-    with sentry_sdk.traces.start_span(name="segment") as segment:
-        with sentry_sdk.traces.start_span(name="child1"):
+    with sentry_sdk.start_span(name="segment") as segment:
+        with sentry_sdk.start_span(name="child1"):
             ...
-        with sentry_sdk.traces.start_span(name="child2"):
-            with sentry_sdk.traces.start_span(name="child3"):
+        with sentry_sdk.start_span(name="child2"):
+            with sentry_sdk.start_span(name="child3"):
                 ...
 
     assert traces_sampler_called == 1
@@ -481,18 +710,17 @@ def test_traces_sampler_called_once_per_segment(sentry_init):
 def test_start_inactive_span(sentry_init, capture_items):
     sentry_init(
         traces_sample_rate=1.0,
-        _experiments={"trace_lifecycle": "stream"},
     )
 
     items = capture_items("span")
 
-    with sentry_sdk.traces.start_span(name="segment") as segment:
-        with sentry_sdk.traces.start_span(name="child1", active=False):
-            with sentry_sdk.traces.start_span(name="child2"):
+    with sentry_sdk.start_span(name="segment") as segment:
+        with sentry_sdk.start_span(name="child1", active=False):
+            with sentry_sdk.start_span(name="child2"):
                 # Should have segment as parent since child1 is inactive
                 pass
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
     spans = [item.payload for item in items]
 
     assert len(spans) == 3
@@ -500,17 +728,17 @@ def test_start_inactive_span(sentry_init, capture_items):
 
     assert segment["is_segment"] is True
     assert segment["name"] == "segment"
-    assert segment["attributes"]["sentry.segment.name"] == "segment"
+    assert segment["attributes"][ATTRIBUTE.SENTRY_SEGMENT_NAME] == "segment"
 
     assert child1["is_segment"] is False
     assert child1["name"] == "child1"
-    assert child1["attributes"]["sentry.segment.name"] == "segment"
+    assert child1["attributes"][ATTRIBUTE.SENTRY_SEGMENT_NAME] == "segment"
     assert child1["parent_span_id"] == segment["span_id"]
     assert child1["trace_id"] == segment["trace_id"]
 
     assert child2["is_segment"] is False
     assert child2["name"] == "child2"
-    assert child2["attributes"]["sentry.segment.name"] == "segment"
+    assert child2["attributes"][ATTRIBUTE.SENTRY_SEGMENT_NAME] == "segment"
     assert child2["parent_span_id"] == segment["span_id"]
     assert child2["trace_id"] == segment["trace_id"]
 
@@ -518,30 +746,29 @@ def test_start_inactive_span(sentry_init, capture_items):
 def test_start_span_override_parent(sentry_init, capture_items):
     sentry_init(
         traces_sample_rate=1.0,
-        _experiments={"trace_lifecycle": "stream"},
     )
 
     items = capture_items("span")
 
-    with sentry_sdk.traces.start_span(name="segment") as segment:
-        with sentry_sdk.traces.start_span(name="child1"):
-            with sentry_sdk.traces.start_span(name="child2", parent_span=segment):
+    with sentry_sdk.start_span(name="segment") as segment:
+        with sentry_sdk.start_span(name="child1"):
+            with sentry_sdk.start_span(name="child2", parent_span=segment):
                 pass
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
     spans = [item.payload for item in items]
 
     assert len(spans) == 3
     child2, child1, segment = spans
 
     assert segment["name"] == "segment"
-    assert segment["attributes"]["sentry.segment.name"] == "segment"
+    assert segment["attributes"][ATTRIBUTE.SENTRY_SEGMENT_NAME] == "segment"
 
     assert child1["name"] == "child1"
-    assert child1["attributes"]["sentry.segment.name"] == "segment"
+    assert child1["attributes"][ATTRIBUTE.SENTRY_SEGMENT_NAME] == "segment"
 
     assert child2["name"] == "child2"
-    assert child2["attributes"]["sentry.segment.name"] == "segment"
+    assert child2["attributes"][ATTRIBUTE.SENTRY_SEGMENT_NAME] == "segment"
 
     assert segment["is_segment"] is True
 
@@ -557,30 +784,29 @@ def test_start_span_override_parent(sentry_init, capture_items):
 def test_sibling_segments(sentry_init, capture_items):
     sentry_init(
         traces_sample_rate=1.0,
-        _experiments={"trace_lifecycle": "stream"},
     )
 
     items = capture_items("span")
 
-    with sentry_sdk.traces.start_span(name="segment1"):
+    with sentry_sdk.start_span(name="segment1"):
         ...
 
-    with sentry_sdk.traces.start_span(name="segment2"):
+    with sentry_sdk.start_span(name="segment2"):
         ...
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
     spans = [item.payload for item in items]
 
     assert len(spans) == 2
     segment1, segment2 = spans
 
     assert segment1["name"] == "segment1"
-    assert segment1["attributes"]["sentry.segment.name"] == "segment1"
+    assert segment1["attributes"][ATTRIBUTE.SENTRY_SEGMENT_NAME] == "segment1"
     assert segment1["is_segment"] is True
     assert "parent_span_id" not in segment1
 
     assert segment2["name"] == "segment2"
-    assert segment2["attributes"]["sentry.segment.name"] == "segment2"
+    assert segment2["attributes"][ATTRIBUTE.SENTRY_SEGMENT_NAME] == "segment2"
     assert segment2["is_segment"] is True
     assert "parent_span_id" not in segment2
 
@@ -590,32 +816,30 @@ def test_sibling_segments(sentry_init, capture_items):
 def test_sibling_segments_new_trace(sentry_init, capture_items):
     sentry_init(
         traces_sample_rate=1.0,
-        _experiments={"trace_lifecycle": "stream"},
     )
 
     items = capture_items("span")
 
-    with sentry_sdk.traces.start_span(name="segment1"):
+    with sentry_sdk.start_span(name="segment1"):
         ...
 
-    sentry_sdk.traces.new_trace()
+    sentry_sdk.new_trace()
 
-    with sentry_sdk.traces.start_span(name="segment2"):
+    with sentry_sdk.start_span(name="segment2"):
         ...
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
     spans = [item.payload for item in items]
 
     assert len(spans) == 2
-    segment1, segment2 = spans
 
-    assert segment1["name"] == "segment1"
-    assert segment1["attributes"]["sentry.segment.name"] == "segment1"
+    (segment1,) = (span for span in spans if span["name"] == "segment1")
+    assert segment1["attributes"][ATTRIBUTE.SENTRY_SEGMENT_NAME] == "segment1"
     assert segment1["is_segment"] is True
     assert "parent_span_id" not in segment1
 
-    assert segment2["name"] == "segment2"
-    assert segment2["attributes"]["sentry.segment.name"] == "segment2"
+    (segment2,) = (span for span in spans if span["name"] == "segment2")
+    assert segment2["attributes"][ATTRIBUTE.SENTRY_SEGMENT_NAME] == "segment2"
     assert segment2["is_segment"] is True
     assert "parent_span_id" not in segment2
 
@@ -626,7 +850,6 @@ def test_continue_trace_sampled(sentry_init, capture_items):
     sentry_init(
         # parent sampling decision takes precedence over traces_sample_rate
         traces_sample_rate=0.0,
-        _experiments={"trace_lifecycle": "stream"},
     )
 
     items = capture_items("span")
@@ -636,14 +859,14 @@ def test_continue_trace_sampled(sentry_init, capture_items):
     sample_rand = "0.222222"
     sampled = "1"
 
-    sentry_sdk.traces.continue_trace(
+    sentry_sdk.continue_trace(
         {
             "sentry-trace": f"{trace_id}-{parent_span_id}-{sampled}",
             "baggage": f"sentry-trace_id={trace_id},sentry-sample_rate=0.5,sentry-sample_rand={sample_rand}",
         }
     )
 
-    with sentry_sdk.traces.start_span(name="segment") as span:
+    with sentry_sdk.start_span(name="segment") as span:
         ...
 
     assert span.sampled is True
@@ -651,7 +874,7 @@ def test_continue_trace_sampled(sentry_init, capture_items):
     assert span._parent_span_id == parent_span_id
     assert span._sample_rand == float(sample_rand)
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
     spans = [item.payload for item in items]
 
     assert len(spans) == 1
@@ -666,7 +889,6 @@ def test_continue_trace_unsampled(sentry_init, capture_items):
     sentry_init(
         # parent sampling decision takes precedence over traces_sample_rate
         traces_sample_rate=1.0,
-        _experiments={"trace_lifecycle": "stream"},
     )
 
     items = capture_items("span")
@@ -676,22 +898,22 @@ def test_continue_trace_unsampled(sentry_init, capture_items):
     sample_rand = "0.999999"
     sampled = "0"
 
-    sentry_sdk.traces.continue_trace(
+    sentry_sdk.continue_trace(
         {
             "sentry-trace": f"{trace_id}-{parent_span_id}-{sampled}",
             "baggage": f"sentry-trace_id={trace_id},sentry-sample_rate=0.5,sentry-sample_rand={sample_rand}",
         }
     )
 
-    with sentry_sdk.traces.start_span(name="segment") as span:
+    with sentry_sdk.start_span(name="segment") as span:
         ...
 
     assert span.sampled is False
-    assert span.name == ""
-    assert span.trace_id == "00000000000000000000000000000000"
-    assert span.span_id == "0000000000000000"
+    assert span.name == "segment"
+    assert span.trace_id == trace_id
+    assert span.span_id != "0000000000000000"
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
     spans = [item.payload for item in items]
 
     assert len(spans) == 0
@@ -718,7 +940,6 @@ def test_backpressure_outcome(
     sentry_init(
         traces_sample_rate=0.5,
         enable_backpressure_handling=True,
-        _experiments={"trace_lifecycle": "stream"},
     )
 
     items = capture_items("span")
@@ -730,17 +951,17 @@ def test_backpressure_outcome(
     trace_id = "0af7651916cd43dd8448eb211c80319c"
     parent_span_id = "b7ad6b7169203331"
 
-    sentry_sdk.traces.continue_trace(
+    sentry_sdk.continue_trace(
         {
             "sentry-trace": f"{trace_id}-{parent_span_id}",
             "baggage": f"sentry-trace_id={trace_id},sentry-sample_rand={sample_rand}",
         }
     )
 
-    with sentry_sdk.traces.start_span(name="span") as span:
+    with sentry_sdk.start_span(name="span") as span:
         pass
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
     spans = [item.payload for item in items]
 
     # Original traces_sample_rate is 0.5, downsampled sample rate is 0.25, so:
@@ -764,7 +985,6 @@ def test_continue_trace_no_sample_rand(sentry_init, capture_items):
     sentry_init(
         # parent sampling decision takes precedence over traces_sample_rate
         traces_sample_rate=0.0,
-        _experiments={"trace_lifecycle": "stream"},
     )
 
     items = capture_items("span")
@@ -773,14 +993,14 @@ def test_continue_trace_no_sample_rand(sentry_init, capture_items):
     parent_span_id = "b7ad6b7169203331"
     sampled = "1"
 
-    sentry_sdk.traces.continue_trace(
+    sentry_sdk.continue_trace(
         {
             "sentry-trace": f"{trace_id}-{parent_span_id}-{sampled}",
             "baggage": f"sentry-trace_id={trace_id},sentry-sample_rate=0.5",
         }
     )
 
-    with sentry_sdk.traces.start_span(name="segment") as span:
+    with sentry_sdk.start_span(name="segment") as span:
         ...
 
     assert span.sampled is True
@@ -788,7 +1008,7 @@ def test_continue_trace_no_sample_rand(sentry_init, capture_items):
     assert span._parent_span_id == parent_span_id
     assert isinstance(span._sample_rand, float)
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
     spans = [item.payload for item in items]
 
     assert len(spans) == 1
@@ -799,82 +1019,368 @@ def test_continue_trace_no_sample_rand(sentry_init, capture_items):
     assert segment["trace_id"] == trace_id
 
 
-def test_outgoing_traceparent_and_baggage(sentry_init, capture_envelopes):
+@pytest.mark.parametrize(
+    "traces_sample_rate",
+    (
+        0.0,
+        1.0,
+        # traces_sample_rate=None means tracing without performance: don't make
+        # any sampling decisions; defer downstream
+        None,
+    ),
+)
+def test_outgoing_traceparent_and_baggage_head_sdk(sentry_init, traces_sample_rate):
+    if traces_sample_rate == 0.0:
+        expected_sampled = False
+    elif traces_sample_rate == 1.0:
+        expected_sampled = True
+    elif traces_sample_rate is None:
+        expected_sampled = None
+
     sentry_init(
-        traces_sample_rate=1.0,
-        _experiments={"trace_lifecycle": "stream"},
+        traces_sample_rate=traces_sample_rate,
     )
 
-    sentry_sdk.traces.new_trace()
+    sentry_sdk.new_trace()
 
-    with sentry_sdk.traces.start_span(name="span") as span:
-        assert span.sampled is True
+    with sentry_sdk.start_span(name="span") as span:
+        assert span.sampled is expected_sampled
 
         trace_id = span.trace_id
-        span_id = span.span_id
 
         traceparent = sentry_sdk.get_traceparent()
-        assert traceparent == f"{trace_id}-{span_id}-1"
+
+        if expected_sampled is True:
+            span_id = span.span_id
+            assert traceparent == f"{trace_id}-{span_id}-1"
+        elif expected_sampled is False:
+            span_id = span.span_id
+            assert traceparent == f"{trace_id}-{span_id}-0"
+        elif expected_sampled is None:
+            # Tracing without performance, span ID comes from the propagation
+            # context on the scope
+            span_id = (
+                sentry_sdk.get_current_scope().get_active_propagation_context().span_id
+            )
+            assert traceparent == f"{trace_id}-{span_id}"
 
         baggage = sentry_sdk.get_baggage()
         baggage_items = dict(tuple(item.split("=")) for item in baggage.split(","))
+
         assert "sentry-trace_id" in baggage_items
         assert baggage_items["sentry-trace_id"] == trace_id
-        assert "sentry-sampled" in baggage_items
-        assert baggage_items["sentry-sampled"] == "true"
+
+        if expected_sampled is None:
+            assert "sentry-sampled" not in baggage_items
+        else:
+            assert baggage_items["sentry-sample_rate"] == str(traces_sample_rate)
+            assert "sentry-sample_rand" in baggage_items
+
+            assert "sentry-sampled" in baggage_items
+            if expected_sampled is True:
+                assert baggage_items["sentry-sampled"] == "true"
+            elif expected_sampled is False:
+                assert baggage_items["sentry-sampled"] == "false"
 
 
-def test_outgoing_traceparent_and_baggage_when_noop_span_is_active(
-    sentry_init, capture_envelopes
+@pytest.mark.parametrize(
+    "traces_sample_rate,parent_sampled",
+    (
+        (0.0, False),
+        (0.0, True),
+        (1.0, False),
+        (1.0, True),
+        # traces_sample_rate=None means tracing without performance: don't make
+        # any sampling decisions on our end, propagate existing ones
+        (None, False),
+        (None, True),
+    ),
+)
+def test_outgoing_traceparent_and_baggage_incoming_trace(
+    sentry_init, traces_sample_rate, parent_sampled
 ):
+    """The SDK respects a positive/negative incoming sampling decision."""
+    # The case where the incoming trace has a deferred sampling decision is
+    # tested separately in
+    # test_outgoing_traceparent_and_baggage_incoming_trace_deferred
     sentry_init(
-        traces_sample_rate=1.0,
-        _experiments={
-            "trace_lifecycle": "stream",
-            "ignore_spans": ["ignored"],
-        },
+        traces_sample_rate=traces_sample_rate,
     )
 
-    sentry_sdk.traces.new_trace()
+    trace_id = "0af7651916cd43dd8448eb211c80319c"
+    parent_span_id = "b7ad6b7169203331"
 
-    propagation_context = (
-        sentry_sdk.get_current_scope().get_active_propagation_context()
+    incoming_baggage = {
+        "sentry-trace_id": trace_id,
+    }
+
+    if parent_sampled is True:
+        incoming_sentry_trace = f"{trace_id}-{parent_span_id}-1"
+        incoming_baggage.update(
+            {
+                "sentry-sample_rate": "0.75",
+                "sentry-sample_rand": "0.500000",
+                "sentry-sampled": "true",
+            }
+        )
+    elif parent_sampled is False:
+        incoming_sentry_trace = f"{trace_id}-{parent_span_id}-0"
+        incoming_baggage.update(
+            {
+                "sentry-sample_rate": "0.75",
+                "sentry-sample_rand": "0.800000",
+                "sentry-sampled": "false",
+            }
+        )
+
+    sentry_sdk.continue_trace(
+        {
+            "sentry-trace": incoming_sentry_trace,
+            "baggage": ",".join(
+                sorted([f"{k}={v}" for k, v in incoming_baggage.items()])
+            ),
+        }
     )
-    propagation_trace_id = propagation_context.trace_id
-    propagation_span_id = propagation_context.span_id
 
-    with sentry_sdk.traces.start_span(name="ignored") as span:
-        assert span.sampled is False
-
-        noop_trace_id = span.trace_id
-        noop_span_id = span.span_id
+    with sentry_sdk.start_span(name="span") as span:
+        assert span.sampled is parent_sampled
 
         traceparent = sentry_sdk.get_traceparent()
-        assert traceparent != f"{noop_trace_id}-{noop_span_id}"
-        assert traceparent == f"{propagation_trace_id}-{propagation_span_id}"
+
+        if traces_sample_rate is None:
+            # TWP: Span ID will come from the propagation context in this case
+            # (it doesn't even make sense to start a span explicitly as we do in
+            # this test since tracing is turned off, but nothing should break
+            # either)
+            span_id = (
+                sentry_sdk.get_current_scope().get_active_propagation_context().span_id
+            )
+            assert traceparent == f"{trace_id}-{span_id}"
+        else:
+            span_id = span.span_id
+            assert (
+                traceparent == f"{trace_id}-{span_id}-{'1' if parent_sampled else '0'}"
+            )
 
         baggage = sentry_sdk.get_baggage()
         baggage_items = dict(tuple(item.split("=")) for item in baggage.split(","))
-        assert "sentry-trace_id" in baggage_items
-        assert baggage_items["sentry-trace_id"] != noop_trace_id
-        assert baggage_items["sentry-trace_id"] == propagation_trace_id
+
+        # As we've received incoming baggage, we shouldn't modify it ourselves
+        # and should propagate it as-is
+
+        assert baggage_items == incoming_baggage
+
+
+def test_outgoing_traceparent_and_baggage_inconsistent_incoming_trace(
+    sentry_init,
+):
+    # We correctly propagate even if we get a sample_rate/sample_rand/sampled
+    # baggage combination from upstream that doesn't align with the parent
+    # sampling decision
+    sentry_init(
+        traces_sample_rate=1.0,
+    )
+
+    trace_id = "0af7651916cd43dd8448eb211c80319c"
+    parent_span_id = "b7ad6b7169203331"
+
+    # Baggage says sampled, sentry-trace says unsampled. sentry-trace takes
+    # precedence
+    incoming_sentry_trace = f"{trace_id}-{parent_span_id}-0"
+    incoming_baggage = {
+        "sentry-trace_id": trace_id,
+        "sentry-sample_rate": "0.75",
+        "sentry-sample_rand": "0.500000",
+        "sentry-sampled": "true",
+    }
+
+    sentry_sdk.continue_trace(
+        {
+            "sentry-trace": incoming_sentry_trace,
+            "baggage": ",".join(
+                sorted([f"{k}={v}" for k, v in incoming_baggage.items()])
+            ),
+        }
+    )
+
+    with sentry_sdk.start_span(name="span") as span:
+        assert span.sampled is False
+
+        traceparent = sentry_sdk.get_traceparent()
+
+        span_id = span.span_id
+        assert traceparent == f"{trace_id}-{span_id}-0"
+
+        # We shouldn't be updating incoming baggage
+        baggage = sentry_sdk.get_baggage()
+        baggage_items = dict(tuple(item.split("=")) for item in baggage.split(","))
+        assert baggage_items == incoming_baggage
+
+
+@pytest.mark.parametrize(
+    "traces_sample_rate",
+    (
+        0.0,
+        1.0,
+        # traces_sample_rate=None means tracing without performance: don't make
+        # any sampling decisions on our end, propagate existing ones
+        None,
+    ),
+)
+def test_outgoing_traceparent_and_baggage_incoming_trace_deferred(
+    sentry_init, traces_sample_rate
+):
+    """The SDK handles a deferred incoming sampling decision correctly."""
+    sentry_init(
+        traces_sample_rate=traces_sample_rate,
+    )
+
+    if traces_sample_rate == 0.0:
+        expected_sampled = False
+    elif traces_sample_rate == 1.0:
+        expected_sampled = True
+    elif traces_sample_rate is None:
+        expected_sampled = None
+
+    trace_id = "0af7651916cd43dd8448eb211c80319c"
+    parent_span_id = "b7ad6b7169203331"
+
+    incoming_baggage = {"sentry-trace_id": trace_id, "sentry-sample_rand": "0.500000"}
+
+    sentry_sdk.continue_trace(
+        {
+            "sentry-trace": f"{trace_id}-{parent_span_id}-",
+            "baggage": ",".join(
+                sorted([f"{k}={v}" for k, v in incoming_baggage.items()])
+            ),
+        }
+    )
+
+    with sentry_sdk.start_span(name="span") as span:
+        assert span.sampled is expected_sampled
+
+        traceparent = sentry_sdk.get_traceparent()
+
+        if traces_sample_rate is None:
+            # TWP: Span ID will come from the propagation context in this case
+            # (it doesn't even make sense to start a span explicitly as we do in
+            # this test since tracing is turned off, but nothing should break
+            # either)
+            span_id = (
+                sentry_sdk.get_current_scope().get_active_propagation_context().span_id
+            )
+        else:
+            span_id = span.span_id
+
+        if expected_sampled is True:
+            assert traceparent == f"{trace_id}-{span_id}-1"
+        elif expected_sampled is False:
+            assert traceparent == f"{trace_id}-{span_id}-0"
+        elif expected_sampled is None:
+            assert traceparent == f"{trace_id}-{span_id}"
+
+        baggage = sentry_sdk.get_baggage()
+        baggage_items = dict(tuple(item.split("=")) for item in baggage.split(","))
+
+        assert baggage_items == incoming_baggage
+
+
+def test_outgoing_traceparent_and_baggage_ignored_segment(sentry_init):
+    sentry_init(
+        traces_sample_rate=1.0,
+        ignore_spans=[
+            "ignored",
+        ],
+    )
+
+    trace_id = "0af7651916cd43dd8448eb211c80319c"
+    parent_span_id = "b7ad6b7169203331"
+
+    incoming_baggage = {
+        "sentry-trace_id": trace_id,
+        "sentry-sample_rand": "0.500000",
+        "sentry-sampled": "true",
+        "sentry-sample_rate": "1.0",
+    }
+
+    sentry_sdk.continue_trace(
+        {
+            "sentry-trace": f"{trace_id}-{parent_span_id}-1",
+            "baggage": ",".join(
+                sorted([f"{k}={v}" for k, v in incoming_baggage.items()])
+            ),
+        }
+    )
+
+    with sentry_sdk.start_span(name="ignored") as span:
+        assert span.sampled is False
+
+        traceparent = sentry_sdk.get_traceparent()
+        assert traceparent == f"{trace_id}-{span.span_id}-0"
+
+        baggage = sentry_sdk.get_baggage()
+        baggage_items = dict(tuple(item.split("=")) for item in baggage.split(","))
+        assert baggage_items == incoming_baggage
+
+
+def test_outgoing_traceparent_and_baggage_ignored_child_span(sentry_init):
+    sentry_init(
+        traces_sample_rate=1.0,
+        ignore_spans=[
+            "ignored",
+        ],
+    )
+
+    trace_id = "0af7651916cd43dd8448eb211c80319c"
+    parent_span_id = "b7ad6b7169203331"
+
+    incoming_baggage = {
+        "sentry-trace_id": trace_id,
+        "sentry-sample_rand": "0.500000",
+        "sentry-sample_rate": "1.0",
+    }
+
+    sentry_sdk.continue_trace(
+        {
+            "sentry-trace": f"{trace_id}-{parent_span_id}-1",
+            "baggage": ",".join(
+                sorted([f"{k}={v}" for k, v in incoming_baggage.items()])
+            ),
+        }
+    )
+
+    with sentry_sdk.start_span(name="span") as segment:
+        assert segment.sampled is True
+
+        with sentry_sdk.start_span(name="ignored") as child:
+            assert child.sampled is False
+
+            traceparent = sentry_sdk.get_traceparent()
+
+            # The parent span ID in the traceparent will be the segment's ID,
+            # NOT the child. As the child is ignored, it's not set on the scope
+            # at all.
+            assert traceparent == f"{trace_id}-{segment.span_id}-1"
+
+            baggage = sentry_sdk.get_baggage()
+            baggage_items = dict(tuple(item.split("=")) for item in baggage.split(","))
+            assert baggage_items == incoming_baggage
 
 
 def test_set_span_status(sentry_init, capture_items):
     sentry_init(
         traces_sample_rate=1.0,
-        _experiments={"trace_lifecycle": "stream"},
     )
 
     items = capture_items("span")
 
-    with sentry_sdk.traces.start_span(name="span") as span:
+    with sentry_sdk.start_span(name="span") as span:
         span.status = SpanStatus.ERROR
 
-    with sentry_sdk.traces.start_span(name="span") as span:
+    with sentry_sdk.start_span(name="span") as span:
         span.status = "error"
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
     spans = [item.payload for item in items]
 
     assert len(spans) == 2
@@ -887,16 +1393,15 @@ def test_set_span_status(sentry_init, capture_items):
 def test_set_span_status_on_error(sentry_init, capture_items):
     sentry_init(
         traces_sample_rate=1.0,
-        _experiments={"trace_lifecycle": "stream"},
     )
 
     items = capture_items("span")
 
-    with pytest.raises(ValueError):
-        with sentry_sdk.traces.start_span(name="span") as span:
+    with pytest.raises(ValueError, match="oh no!"):
+        with sentry_sdk.start_span(name="span") as span:
             raise ValueError("oh no!")
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
     spans = [item.payload for item in items]
 
     assert len(spans) == 1
@@ -908,133 +1413,96 @@ def test_set_span_status_on_error(sentry_init, capture_items):
 def test_set_span_status_on_ignored_span(sentry_init, capture_items):
     sentry_init(
         traces_sample_rate=1.0,
-        _experiments={"trace_lifecycle": "stream", "ignore_spans": ["ignored"]},
+        ignore_spans=["ignored"],
     )
 
     items = capture_items("span")
 
-    with sentry_sdk.traces.start_span(name="ignored") as span:
+    with sentry_sdk.start_span(name="ignored") as span:
         span.status = "error"
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
     spans = [item.payload for item in items]
 
     assert len(spans) == 0
 
 
-@pytest.mark.parametrize(
-    ("ignore_spans", "name", "attributes", "ignored"),
-    [
-        # no regexes
-        ([], "/health", {}, False),
-        ([{}], "/health", {}, False),
-        (["/health"], "/health", {}, True),
-        (["/health"], "/health", {"custom": "custom"}, True),
-        ([{"name": "/health"}], "/health", {}, True),
-        ([{"name": "/health"}], "/health", {"custom": "custom"}, True),
-        ([{"attributes": {"custom": "custom"}}], "/health", {"custom": "custom"}, True),
-        ([{"attributes": {"custom": "custom"}}], "/health", {}, False),
-        (
-            [{"name": "/nothealth", "attributes": {"custom": "custom"}}],
-            "/health",
-            {"custom": "custom"},
-            False,
-        ),
-        (
-            [{"name": "/health", "attributes": {"custom": "notcustom"}}],
-            "/health",
-            {"custom": "custom"},
-            False,
-        ),
-        (
-            [{"name": "/health", "attributes": {"custom": "custom"}}],
-            "/health",
-            {"custom": "custom"},
-            True,
-        ),
-        # test cases with regexes
-        ([re.compile("/hea.*")], "/health", {}, True),
-        ([re.compile("/hea.*")], "/health", {"custom": "custom"}, True),
-        ([{"name": re.compile("/hea.*")}], "/health", {}, True),
-        ([{"name": re.compile("/hea.*")}], "/health", {"custom": "custom"}, True),
-        (
-            [{"attributes": {"custom": re.compile("c.*")}}],
-            "/health",
-            {"custom": "custom"},
-            True,
-        ),
-        ([{"attributes": {"custom": re.compile("c.*")}}], "/health", {}, False),
-        (
-            [
-                {
-                    "name": re.compile("/nothea.*"),
-                    "attributes": {"custom": re.compile("c.*")},
-                }
-            ],
-            "/health",
-            {"custom": "custom"},
-            False,
-        ),
-        (
-            [
-                {
-                    "name": re.compile("/hea.*"),
-                    "attributes": {"custom": re.compile("notc.*")},
-                }
-            ],
-            "/health",
-            {"custom": "custom"},
-            False,
-        ),
-        (
-            [
-                {
-                    "name": re.compile("/hea.*"),
-                    "attributes": {"custom": re.compile("c.*")},
-                }
-            ],
-            "/health",
-            {"custom": "custom"},
-            True,
-        ),
-        (
-            [{"attributes": {"listattr": re.compile(r"\[.*\]")}}],
-            "/a",
-            {"listattr": [1, 2, 3]},
-            False,
-        ),
-    ],
-)
-def test_ignore_spans(
-    sentry_init, capture_items, ignore_spans, name, attributes, ignored
-):
-    sentry_init(
-        traces_sample_rate=1.0,
-        _experiments={
-            "trace_lifecycle": "stream",
-            "ignore_spans": ignore_spans,
-        },
-    )
-
-    items = capture_items("span")
-
-    with sentry_sdk.traces.start_span(name=name, attributes=attributes) as span:
-        if ignored:
-            assert span.sampled is False
-            assert isinstance(span, NoOpStreamedSpan)
-        else:
-            assert span.sampled is True
-            assert isinstance(span, StreamedSpan)
-
-    sentry_sdk.get_client().flush()
-    spans = [item.payload for item in items]
-
-    if ignored:
-        assert len(spans) == 0
-    else:
-        assert len(spans) == 1
-        (span,) = spans
-        assert span["name"] == name
+IGNORE_SPANS_CASES = [
+    # no regexes
+    ([], "/health", {}, False),
+    ([{}], "/health", {}, False),
+    (["/health"], "/health", {}, True),
+    ([{"name": "/health"}], "/health", {}, True),
+    ([{"attributes": {"custom": "custom"}}], "/health", {"custom": "custom"}, True),
+    ([{"attributes": {"custom": "custom"}}], "/health", {}, False),
+    (
+        [{"name": "/nothealth", "attributes": {"custom": "custom"}}],
+        "/health",
+        {"custom": "custom"},
+        False,
+    ),
+    (
+        [{"name": "/health", "attributes": {"custom": "notcustom"}}],
+        "/health",
+        {"custom": "custom"},
+        False,
+    ),
+    (
+        [{"name": "/health", "attributes": {"custom": "custom"}}],
+        "/health",
+        {"custom": "custom"},
+        True,
+    ),
+    # test cases with regexes
+    ([re.compile("/hea.*")], "/health", {}, True),
+    ([{"name": re.compile("/hea.*")}], "/health", {}, True),
+    (
+        [{"attributes": {"custom": re.compile("c.*")}}],
+        "/health",
+        {"custom": "custom"},
+        True,
+    ),
+    ([{"attributes": {"custom": re.compile("c.*")}}], "/health", {}, False),
+    (
+        [
+            {
+                "name": re.compile("/nothea.*"),
+                "attributes": {"custom": re.compile("c.*")},
+            }
+        ],
+        "/health",
+        {"custom": "custom"},
+        False,
+    ),
+    (
+        [
+            {
+                "name": re.compile("/hea.*"),
+                "attributes": {"custom": re.compile("notc.*")},
+            }
+        ],
+        "/health",
+        {"custom": "custom"},
+        False,
+    ),
+    (
+        [
+            {
+                "name": re.compile("/hea.*"),
+                "attributes": {"custom": re.compile("c.*")},
+            }
+        ],
+        "/health",
+        {"custom": "custom"},
+        True,
+    ),
+    (
+        [{"attributes": {"listattr": re.compile(r"\[.*\]")}}],
+        "/a",
+        {"listattr": [1, 2, 3]},
+        False,
+    ),
+]
 
 
 def test_ignore_spans_basic(
@@ -1042,22 +1510,19 @@ def test_ignore_spans_basic(
 ):
     sentry_init(
         traces_sample_rate=1.0,
-        _experiments={
-            "trace_lifecycle": "stream",
-            "ignore_spans": ["ignored"],
-        },
+        ignore_spans=["ignored"],
     )
 
     items = capture_items("span")
     lost_event_calls = capture_record_lost_event_calls()
 
-    with sentry_sdk.traces.start_span(name="ignored") as ignored_span:
+    with sentry_sdk.start_span(name="ignored") as ignored_span:
         assert ignored_span.sampled is False
 
-    with sentry_sdk.traces.start_span(name="not ignored") as span:
+    with sentry_sdk.start_span(name="not ignored") as span:
         assert span.sampled is True
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
 
     spans = [item.payload for item in items]
 
@@ -1076,28 +1541,25 @@ def test_ignore_spans_ignored_segment_drops_whole_tree(
     # Ignored segments should drop the whole span tree.
     sentry_init(
         traces_sample_rate=1.0,
-        _experiments={
-            "trace_lifecycle": "stream",
-            "ignore_spans": ["ignored"],
-        },
+        ignore_spans=["ignored"],
     )
 
     items = capture_items("span")
     lost_event_calls = capture_record_lost_event_calls()
 
-    with sentry_sdk.traces.start_span(name="ignored") as ignored_span:
+    with sentry_sdk.start_span(name="ignored") as ignored_span:
         assert ignored_span.sampled is False
-        assert isinstance(ignored_span, NoOpStreamedSpan)
+        assert isinstance(ignored_span, NoOpSpan)
 
-        with sentry_sdk.traces.start_span(name="not ignored") as span1:
+        with sentry_sdk.start_span(name="not ignored") as span1:
             assert span1.sampled is False
-            assert isinstance(span1, NoOpStreamedSpan)
+            assert isinstance(span1, NoOpSpan)
 
-            with sentry_sdk.traces.start_span(name="not ignored") as span2:
+            with sentry_sdk.start_span(name="not ignored") as span2:
                 assert span2.sampled is False
-                assert isinstance(span2, NoOpStreamedSpan)
+                assert isinstance(span2, NoOpSpan)
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
     spans = [item.payload for item in items]
 
     assert len(spans) == 0
@@ -1113,32 +1575,29 @@ def test_ignore_spans_ignored_segment_drops_whole_tree_explicit_parent_span(
     # Ignored segments should drop the whole span tree.
     sentry_init(
         traces_sample_rate=1.0,
-        _experiments={
-            "trace_lifecycle": "stream",
-            "ignore_spans": ["ignored"],
-        },
+        ignore_spans=["ignored"],
     )
 
     items = capture_items("span")
     lost_event_calls = capture_record_lost_event_calls()
 
-    ignored_span = sentry_sdk.traces.start_span(name="ignored")
-    assert isinstance(ignored_span, NoOpStreamedSpan)
+    ignored_span = sentry_sdk.start_span(name="ignored")
+    assert isinstance(ignored_span, NoOpSpan)
     assert ignored_span.sampled is False
 
-    span1 = sentry_sdk.traces.start_span(name="not ignored 1", parent_span=ignored_span)
-    assert isinstance(span1, NoOpStreamedSpan)
+    span1 = sentry_sdk.start_span(name="not ignored 1", parent_span=ignored_span)
+    assert isinstance(span1, NoOpSpan)
     assert span1.sampled is False
 
-    span2 = sentry_sdk.traces.start_span(name="not ignored 2", parent_span=ignored_span)
-    assert isinstance(span2, NoOpStreamedSpan)
+    span2 = sentry_sdk.start_span(name="not ignored 2", parent_span=ignored_span)
+    assert isinstance(span2, NoOpSpan)
     assert span2.sampled is False
 
     span1.end()
     span2.end()
     ignored_span.end()
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
 
     spans = [item.payload for item in items]
 
@@ -1155,29 +1614,26 @@ def test_ignore_spans_set_ignored_child_span_as_parent(
     # Ignored non-segment spans should NOT drop the whole subtree under them.
     sentry_init(
         traces_sample_rate=1.0,
-        _experiments={
-            "trace_lifecycle": "stream",
-            "ignore_spans": ["ignored"],
-        },
+        ignore_spans=["ignored"],
     )
 
     items = capture_items("span")
     lost_event_calls = capture_record_lost_event_calls()
 
-    with sentry_sdk.traces.start_span(name="segment") as segment:
+    with sentry_sdk.start_span(name="segment") as segment:
         assert segment.sampled is True
 
-        with sentry_sdk.traces.start_span(name="ignored") as ignored_span1:
+        with sentry_sdk.start_span(name="ignored") as ignored_span1:
             assert ignored_span1.sampled is False
 
-            with sentry_sdk.traces.start_span(name="ignored") as ignored_span2:
+            with sentry_sdk.start_span(name="ignored") as ignored_span2:
                 assert ignored_span2.sampled is False
 
-                with sentry_sdk.traces.start_span(name="child") as span:
+                with sentry_sdk.start_span(name="child") as span:
                     assert span.sampled is True
                     assert span._parent_span_id == segment.span_id
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
     spans = [item.payload for item in items]
 
     assert len(spans) == 2
@@ -1197,32 +1653,27 @@ def test_ignore_spans_set_ignored_child_span_as_parent_explicit_parent_span(
     # Ignored non-segment spans should NOT drop the whole subtree under them.
     sentry_init(
         traces_sample_rate=1.0,
-        _experiments={
-            "trace_lifecycle": "stream",
-            "ignore_spans": ["ignored"],
-        },
+        ignore_spans=["ignored"],
     )
 
     items = capture_items("span")
     lost_event_calls = capture_record_lost_event_calls()
 
-    segment = sentry_sdk.traces.start_span(name="segment")
-    assert not isinstance(segment, NoOpStreamedSpan)
+    segment = sentry_sdk.start_span(name="segment")
+    assert not isinstance(segment, NoOpSpan)
     assert segment.sampled is True
     assert segment._parent_span_id is None
 
-    ignored_span1 = sentry_sdk.traces.start_span(name="ignored", parent_span=segment)
-    assert isinstance(ignored_span1, NoOpStreamedSpan)
+    ignored_span1 = sentry_sdk.start_span(name="ignored", parent_span=segment)
+    assert isinstance(ignored_span1, NoOpSpan)
     assert ignored_span1.sampled is False
 
-    ignored_span2 = sentry_sdk.traces.start_span(
-        name="ignored", parent_span=ignored_span1
-    )
-    assert isinstance(ignored_span2, NoOpStreamedSpan)
+    ignored_span2 = sentry_sdk.start_span(name="ignored", parent_span=ignored_span1)
+    assert isinstance(ignored_span2, NoOpSpan)
     assert ignored_span2.sampled is False
 
-    span = sentry_sdk.traces.start_span(name="child", parent_span=ignored_span2)
-    assert not isinstance(span, NoOpStreamedSpan)
+    span = sentry_sdk.start_span(name="child", parent_span=ignored_span2)
+    assert not isinstance(span, NoOpSpan)
     assert span.sampled is True
     assert span._parent_span_id == segment.span_id
     span.end()
@@ -1231,7 +1682,7 @@ def test_ignore_spans_set_ignored_child_span_as_parent_explicit_parent_span(
     ignored_span1.end()
     segment.end()
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
     spans = [item.payload for item in items]
 
     assert len(spans) == 2
@@ -1248,33 +1699,30 @@ def test_ignore_spans_set_ignored_child_span_as_parent_explicit_parent_span(
 def test_ignore_spans_reparenting(sentry_init, capture_items):
     sentry_init(
         traces_sample_rate=1.0,
-        _experiments={
-            "trace_lifecycle": "stream",
-            "ignore_spans": ["ignored"],
-        },
+        ignore_spans=["ignored"],
     )
 
     items = capture_items("span")
 
-    with sentry_sdk.traces.start_span(name="segment") as span1:
+    with sentry_sdk.start_span(name="segment") as span1:
         assert span1.sampled is True
         assert span1._parent_span_id is None
 
-        with sentry_sdk.traces.start_span(name="ignored") as span2:
+        with sentry_sdk.start_span(name="ignored") as span2:
             assert span2.sampled is False
 
-            with sentry_sdk.traces.start_span(name="child 1") as span3:
+            with sentry_sdk.start_span(name="child 1") as span3:
                 assert span3.sampled is True
                 assert span3._parent_span_id == span1.span_id
 
-                with sentry_sdk.traces.start_span(name="ignored") as span4:
+                with sentry_sdk.start_span(name="ignored") as span4:
                     assert span4.sampled is False
 
-                    with sentry_sdk.traces.start_span(name="child 2") as span5:
+                    with sentry_sdk.start_span(name="child 2") as span5:
                         assert span5.sampled is True
                         assert span5._parent_span_id == span3.span_id
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
     spans = [item.payload for item in items]
 
     assert len(spans) == 3
@@ -1291,19 +1739,19 @@ def test_ignored_spans_produce_client_report(
 ):
     sentry_init(
         traces_sample_rate=1.0,
-        _experiments={"trace_lifecycle": "stream", "ignore_spans": ["ignored"]},
+        ignore_spans=["ignored"],
     )
 
     items = capture_items("span")
     record_lost_event_calls = capture_record_lost_event_calls()
 
-    with sentry_sdk.traces.start_span(name="ignored"):
-        with sentry_sdk.traces.start_span(name="span1"):
+    with sentry_sdk.start_span(name="ignored"):
+        with sentry_sdk.start_span(name="span1"):
             pass
-        with sentry_sdk.traces.start_span(name="span2"):
+        with sentry_sdk.start_span(name="span2"):
             pass
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
 
     spans = [item.payload for item in items]
     assert not spans
@@ -1326,22 +1774,21 @@ def test_segment_span_has_profiler_id(
         profiler_mode="thread",
         profile_session_sample_rate=1.0,
         _experiments={
-            "trace_lifecycle": "stream",
             "continuous_profiling_auto_start": True,
         },
     )
     items = capture_items("span")
     envelopes = capture_envelopes()
 
-    with sentry_sdk.traces.start_span(name="profiled segment"):
+    with sentry_sdk.start_span(name="profiled segment"):
         time.sleep(0.1)
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
     time.sleep(0.3)  # wait for profiler to flush
 
     spans = [item.payload for item in items]
     assert len(spans) == 1
-    assert "sentry.profiler_id" in spans[0]["attributes"]
+    assert ATTRIBUTE.SENTRY_PROFILER_ID in spans[0]["attributes"]
 
     profile_chunks = [
         item
@@ -1361,22 +1808,21 @@ def test_segment_span_no_profiler_id_when_unsampled(
         profiler_mode="thread",
         profile_session_sample_rate=0.0,
         _experiments={
-            "trace_lifecycle": "stream",
             "continuous_profiling_auto_start": True,
         },
     )
     items = capture_items("span")
     envelopes = capture_envelopes()
 
-    with sentry_sdk.traces.start_span(name="segment"):
+    with sentry_sdk.start_span(name="segment"):
         time.sleep(0.05)
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
     time.sleep(0.2)
 
     spans = [item.payload for item in items]
     assert len(spans) == 1
-    assert "sentry.profiler_id" not in spans[0]["attributes"]
+    assert ATTRIBUTE.SENTRY_PROFILER_ID not in spans[0]["attributes"]
 
     profile_chunks = [
         item
@@ -1397,13 +1843,12 @@ def test_profile_stops_when_segment_ends(
         profiler_mode="thread",
         profile_session_sample_rate=1.0,
         _experiments={
-            "trace_lifecycle": "stream",
             "continuous_profiling_auto_start": True,
         },
     )
     capture_envelopes()
 
-    with sentry_sdk.traces.start_span(name="segment") as span:
+    with sentry_sdk.start_span(name="segment") as span:
         time.sleep(0.1)
         assert span._continuous_profile is not None
         assert span._continuous_profile.active is True
@@ -1420,15 +1865,14 @@ def test_default_attributes(sentry_init, capture_envelopes):
         release="1.0.0",
         dist="1.0",
         traces_sample_rate=1.0,
-        _experiments={"trace_lifecycle": "stream"},
     )
 
     envelopes = capture_envelopes()
 
-    with sentry_sdk.traces.start_span(name="test"):
+    with sentry_sdk.start_span(name="test"):
         ...
 
-    sentry_sdk.get_client().flush()
+    sentry_sdk.flush()
 
     assert len(envelopes) == 1
     assert len(envelopes[0].items) == 1
@@ -1441,27 +1885,63 @@ def test_default_attributes(sentry_init, capture_envelopes):
         "content_type": "application/vnd.sentry.items.span.v2+json",
     }
     assert item.payload.json["items"][0]["attributes"] == {
-        "thread.id": {"value": mock.ANY, "type": "string"},
-        "thread.name": {"value": "MainThread", "type": "string"},
-        "process.command_args": {"value": mock.ANY, "type": "array"},
-        "sentry.segment.id": {"value": mock.ANY, "type": "string"},
-        "sentry.segment.name": {"value": "test", "type": "string"},
-        "sentry.sdk.name": {"value": "sentry.python", "type": "string"},
-        "sentry.sdk.version": {"value": mock.ANY, "type": "string"},
-        "server.address": {"value": "test-server", "type": "string"},
-        "sentry.environment": {"value": "production", "type": "string"},
-        "sentry.platform": {"value": "python", "type": "string"},
-        "sentry.release": {"value": "1.0.0", "type": "string"},
-        "sentry.dist": {"value": "1.0", "type": "string"},
-        "sentry.origin": {"value": "manual", "type": "string"},
-        "sentry.sdk.integrations": {"value": mock.ANY, "type": "array"},
-        "sentry.trace_lifecycle": {"value": "stream", "type": "string"},
-        "process.runtime.name": {
+        ATTRIBUTE.THREAD_ID: {"value": mock.ANY, "type": "string"},
+        ATTRIBUTE.THREAD_NAME: {"value": "MainThread", "type": "string"},
+        ATTRIBUTE.PROCESS_COMMAND_ARGS: {"value": mock.ANY, "type": "array"},
+        ATTRIBUTE.SENTRY_SEGMENT_ID: {"value": mock.ANY, "type": "string"},
+        ATTRIBUTE.SENTRY_SEGMENT_NAME: {"value": "test", "type": "string"},
+        ATTRIBUTE.SENTRY_SDK_NAME: {"value": "sentry.python", "type": "string"},
+        ATTRIBUTE.SENTRY_SDK_VERSION: {"value": mock.ANY, "type": "string"},
+        ATTRIBUTE.SERVER_ADDRESS: {"value": "test-server", "type": "string"},
+        ATTRIBUTE.SENTRY_ENVIRONMENT: {"value": "production", "type": "string"},
+        ATTRIBUTE.SENTRY_PLATFORM: {"value": "python", "type": "string"},
+        ATTRIBUTE.SENTRY_RELEASE: {"value": "1.0.0", "type": "string"},
+        ATTRIBUTE.SENTRY_DIST: {"value": "1.0", "type": "string"},
+        ATTRIBUTE.SENTRY_ORIGIN: {"value": "manual", "type": "string"},
+        ATTRIBUTE.SENTRY_SDK_INTEGRATIONS: {"value": mock.ANY, "type": "array"},
+        ATTRIBUTE.SENTRY_TRACE_LIFECYCLE: {"value": "stream", "type": "string"},
+        ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE: {
+            "value": "custom",
+            "type": "string",
+        },
+        ATTRIBUTE.PROCESS_RUNTIME_NAME: {
             "type": "string",
             "value": mock.ANY,
         },
-        "process.runtime.version": {
+        ATTRIBUTE.PROCESS_RUNTIME_VERSION: {
             "type": "string",
             "value": mock.ANY,
         },
     }
+
+
+@pytest.mark.parametrize(
+    ("ignore_spans", "name", "attributes", "ignored"), IGNORE_SPANS_CASES
+)
+def test_ignore_spans_top_level(
+    sentry_init, capture_items, ignore_spans, name, attributes, ignored
+):
+    sentry_init(
+        traces_sample_rate=1.0,
+        ignore_spans=ignore_spans,
+    )
+
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name=name, attributes=attributes) as span:
+        if ignored:
+            assert span.sampled is False
+            assert isinstance(span, NoOpSpan)
+        else:
+            assert span.sampled is True
+            assert isinstance(span, Span)
+
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+
+    if ignored:
+        assert len(spans) == 0
+    else:
+        assert len(spans) == 1
+        (span,) = spans
+        assert span["name"] == name

@@ -1,21 +1,24 @@
 from collections.abc import Set
 from copy import deepcopy
 
+from sentry_conventions.attributes import ATTRIBUTE
+
 import sentry_sdk
-from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.consts import OP
+from sentry_sdk.data_collection import _apply_key_value_collection_filtering
 from sentry_sdk.integrations import (
     _DEFAULT_FAILED_REQUEST_STATUS_CODES,
     DidNotEnable,
     Integration,
+    _check_minimum_version,
 )
 from sentry_sdk.integrations.asgi import SentryAsgiMiddleware
-from sentry_sdk.integrations.logging import ignore_logger
-from sentry_sdk.scope import should_send_default_pii
-from sentry_sdk.tracing import SOURCE_FOR_STYLE, TransactionSource
-from sentry_sdk.tracing_utils import has_span_streaming_enabled
+from sentry_sdk.integrations.logging import ignore_logger_for_events
+from sentry_sdk.traces import SegmentNameSource
 from sentry_sdk.utils import (
     ensure_integration_enabled,
     event_from_exception,
+    package_version,
     transaction_from_function,
 )
 
@@ -27,7 +30,7 @@ try:
     from litestar.middleware import DefineMiddleware  # type: ignore
     from litestar.routes.http import HTTPRoute  # type: ignore
 except ImportError:
-    raise DidNotEnable("Litestar is not installed")
+    raise DidNotEnable("Litestar is not installed or incompatible")
 
 from typing import TYPE_CHECKING
 
@@ -66,6 +69,9 @@ class LitestarIntegration(Integration):
 
     @staticmethod
     def setup_once() -> None:
+        version = package_version("litestar")
+        _check_minimum_version(LitestarIntegration, version)
+
         patch_app_init()
         patch_middlewares()
         patch_http_route_handle()
@@ -78,7 +84,7 @@ class LitestarIntegration(Integration):
         # The `LitestarIntegration`` provides an after_exception hook (see `patch_app_init` below) to create a Sentry event
         # from an exception, which ends up being called during step 2 above. However, the Sentry `LoggingIntegration` will
         # by default create a Sentry event from error logs made in step 1 if we do not prevent it from doing so.
-        ignore_logger("litestar")
+        ignore_logger_for_events("litestar")
 
 
 class SentryLitestarASGIMiddleware(SentryAsgiMiddleware):
@@ -87,8 +93,6 @@ class SentryLitestarASGIMiddleware(SentryAsgiMiddleware):
     ) -> None:
         super().__init__(
             app=app,
-            unsafe_context_data=False,
-            transaction_style="endpoint",
             mechanism_type="asgi",
             span_origin=span_origin,
             asgi_version=3,
@@ -142,7 +146,7 @@ def patch_middlewares() -> None:
 
 def enable_span_for_middleware(middleware: "Middleware") -> "Middleware":
     if (
-        not hasattr(middleware, "__call__")  # noqa: B004
+        not hasattr(middleware, "__call__")
         or middleware is SentryLitestarASGIMiddleware
     ):
         return middleware
@@ -163,98 +167,60 @@ def enable_span_for_middleware(middleware: "Middleware") -> "Middleware":
             return await old_call(self, scope, receive, send)
 
         middleware_name = self.__class__.__name__
-        if has_span_streaming_enabled(client.options):
-            with sentry_sdk.traces.start_span(
-                name=middleware_name,
-                attributes={
-                    "sentry.op": OP.MIDDLEWARE_LITESTAR,
-                    "sentry.origin": LitestarIntegration.origin,
-                },
-            ) as middleware_span:
-                middleware_span.set_attribute(SPANDATA.MIDDLEWARE_NAME, middleware_name)
+        if sentry_sdk.get_current_span() is None:
+            return await old_call(self, scope, receive, send)
+        with sentry_sdk.start_span(
+            name=middleware_name,
+            attributes={
+                ATTRIBUTE.SENTRY_OP: OP.MIDDLEWARE,
+                ATTRIBUTE.SENTRY_ORIGIN: LitestarIntegration.origin,
+            },
+        ) as middleware_span:
+            middleware_span.set_attribute(ATTRIBUTE.MIDDLEWARE_NAME, middleware_name)
 
-                # Creating spans for the "receive" callback
-                async def _sentry_receive(
-                    *args: "Any", **kwargs: "Any"
-                ) -> "Union[HTTPReceiveMessage, WebSocketReceiveMessage]":
-                    if client.get_integration(LitestarIntegration) is None:
-                        return await receive(*args, **kwargs)
-                    with sentry_sdk.traces.start_span(
-                        name=getattr(receive, "__qualname__", str(receive)),
-                        attributes={
-                            "sentry.op": OP.MIDDLEWARE_LITESTAR_RECEIVE,
-                            "sentry.origin": LitestarIntegration.origin,
-                        },
-                    ) as span:
-                        span.set_attribute(SPANDATA.MIDDLEWARE_NAME, middleware_name)
-                        return await receive(*args, **kwargs)
+            # Creating spans for the "receive" callback
+            async def _sentry_receive(
+                *args: "Any", **kwargs: "Any"
+            ) -> "Union[HTTPReceiveMessage, WebSocketReceiveMessage]":
+                if client.get_integration(LitestarIntegration) is None:
+                    return await receive(*args, **kwargs)
+                if sentry_sdk.get_current_span() is None:
+                    return await receive(*args, **kwargs)
+                with sentry_sdk.start_span(
+                    name=getattr(receive, "__qualname__", str(receive)),
+                    attributes={
+                        ATTRIBUTE.SENTRY_OP: OP.MIDDLEWARE,
+                        ATTRIBUTE.SENTRY_ORIGIN: LitestarIntegration.origin,
+                    },
+                ) as span:
+                    span.set_attribute(ATTRIBUTE.MIDDLEWARE_NAME, middleware_name)
+                    return await receive(*args, **kwargs)
 
-                receive_name = getattr(receive, "__name__", str(receive))
-                receive_patched = receive_name == "_sentry_receive"
-                new_receive = _sentry_receive if not receive_patched else receive
+            receive_name = getattr(receive, "__name__", str(receive))
+            receive_patched = receive_name == "_sentry_receive"
+            new_receive = _sentry_receive if not receive_patched else receive
 
-                # Creating spans for the "send" callback
-                async def _sentry_send(message: "Message") -> None:
-                    if client.get_integration(LitestarIntegration) is None:
-                        return await send(message)
-                    with sentry_sdk.traces.start_span(
-                        name=getattr(send, "__qualname__", str(send)),
-                        attributes={
-                            "sentry.op": OP.MIDDLEWARE_LITESTAR_SEND,
-                            "sentry.origin": LitestarIntegration.origin,
-                        },
-                    ) as span:
-                        span.set_attribute(SPANDATA.MIDDLEWARE_NAME, middleware_name)
-                        return await send(message)
+            # Creating spans for the "send" callback
+            async def _sentry_send(message: "Message") -> None:
+                if client.get_integration(LitestarIntegration) is None:
+                    return await send(message)
+                if sentry_sdk.get_current_span() is None:
+                    return await send(message)
+                with sentry_sdk.start_span(
+                    name=getattr(send, "__qualname__", str(send)),
+                    attributes={
+                        ATTRIBUTE.SENTRY_OP: OP.MIDDLEWARE,
+                        ATTRIBUTE.SENTRY_ORIGIN: LitestarIntegration.origin,
+                    },
+                ) as span:
+                    span.set_attribute(ATTRIBUTE.MIDDLEWARE_NAME, middleware_name)
+                    return await send(message)
 
-                send_name = getattr(send, "__name__", str(send))
-                send_patched = send_name == "_sentry_send"
-                new_send = _sentry_send if not send_patched else send
+            send_name = getattr(send, "__name__", str(send))
+            send_patched = send_name == "_sentry_send"
+            new_send = _sentry_send if not send_patched else send
 
-                return await old_call(self, scope, new_receive, new_send)
-        else:
-            with sentry_sdk.start_span(
-                op=OP.MIDDLEWARE_LITESTAR,
-                name=middleware_name,
-                origin=LitestarIntegration.origin,
-            ) as middleware_span:
-                middleware_span.set_tag("litestar.middleware_name", middleware_name)
-
-                # Creating spans for the "receive" callback
-                async def _sentry_receive(
-                    *args: "Any", **kwargs: "Any"
-                ) -> "Union[HTTPReceiveMessage, WebSocketReceiveMessage]":
-                    if client.get_integration(LitestarIntegration) is None:
-                        return await receive(*args, **kwargs)
-                    with sentry_sdk.start_span(
-                        op=OP.MIDDLEWARE_LITESTAR_RECEIVE,
-                        name=getattr(receive, "__qualname__", str(receive)),
-                        origin=LitestarIntegration.origin,
-                    ) as span:
-                        span.set_tag("litestar.middleware_name", middleware_name)
-                        return await receive(*args, **kwargs)
-
-                receive_name = getattr(receive, "__name__", str(receive))
-                receive_patched = receive_name == "_sentry_receive"
-                new_receive = _sentry_receive if not receive_patched else receive
-
-                # Creating spans for the "send" callback
-                async def _sentry_send(message: "Message") -> None:
-                    if client.get_integration(LitestarIntegration) is None:
-                        return await send(message)
-                    with sentry_sdk.start_span(
-                        op=OP.MIDDLEWARE_LITESTAR_SEND,
-                        name=getattr(send, "__qualname__", str(send)),
-                        origin=LitestarIntegration.origin,
-                    ) as span:
-                        span.set_tag("litestar.middleware_name", middleware_name)
-                        return await send(message)
-
-                send_name = getattr(send, "__name__", str(send))
-                send_patched = send_name == "_sentry_send"
-                new_send = _sentry_send if not send_patched else send
-
-                return await old_call(self, scope, new_receive, new_send)
+            return await old_call(self, scope, new_receive, new_send)
 
     not_yet_patched = old_call.__name__ not in ["_create_span_call"]
 
@@ -273,7 +239,8 @@ def patch_http_route_handle() -> None:
     async def handle_wrapper(
         self: "HTTPRoute", scope: "HTTPScope", receive: "Receive", send: "Send"
     ) -> None:
-        if sentry_sdk.get_client().get_integration(LitestarIntegration) is None:
+        client = sentry_sdk.get_client()
+        if client.get_integration(LitestarIntegration) is None:
             return await old_handle(self, scope, receive, send)
 
         sentry_scope = sentry_sdk.get_isolation_scope()
@@ -289,6 +256,7 @@ def patch_http_route_handle() -> None:
 
         route_handler = scope.get("route_handler")
 
+        name = None
         func = None
         if route_handler.name is not None:
             name = route_handler.name
@@ -300,11 +268,11 @@ def patch_http_route_handle() -> None:
         if func is not None:
             name = transaction_from_function(func)
 
-        source = SOURCE_FOR_STYLE["endpoint"]
+        source = SegmentNameSource.COMPONENT
 
         if not name:
             name = _DEFAULT_TRANSACTION_NAME
-            source = TransactionSource.ROUTE
+            source = SegmentNameSource.ROUTE
 
         sentry_sdk.set_transaction_name(name, source)
         sentry_scope.set_transaction_name(name, source)
@@ -312,9 +280,19 @@ def patch_http_route_handle() -> None:
         def event_processor(event: "Event", _: "Hint") -> "Event":
             request_info = event.get("request", {})
             request_info["content_length"] = len(scope.get("_body", b""))
-            if should_send_default_pii():
-                request_info["cookies"] = extracted_request_data["cookies"]
-            if request_data is not None:
+            should_attach_request_body = True
+
+            cookies = _apply_key_value_collection_filtering(
+                items=extracted_request_data["cookies"],
+                behaviour=client.options["data_collection"]["cookies"],
+            )
+            if cookies:
+                request_info["cookies"] = cookies
+
+            should_attach_request_body = (
+                "incoming_request" in client.options["data_collection"]["http_bodies"]
+            )
+            if request_data is not None and should_attach_request_body:
                 request_info["data"] = request_data
 
             event["request"] = deepcopy(request_info)
@@ -341,8 +319,11 @@ def retrieve_user_from_scope(scope: "LitestarScope") -> "Optional[dict[str, Any]
 @ensure_integration_enabled(LitestarIntegration)
 def exception_handler(exc: Exception, scope: "LitestarScope") -> None:
     user_info: "Optional[dict[str, Any]]" = None
-    if should_send_default_pii():
+    client_options = sentry_sdk.get_client().options
+
+    if client_options["data_collection"]["user_info"]:
         user_info = retrieve_user_from_scope(scope)
+
     if user_info and isinstance(user_info, dict):
         sentry_scope = sentry_sdk.get_isolation_scope()
         sentry_scope.set_user(user_info)
@@ -357,7 +338,6 @@ def exception_handler(exc: Exception, scope: "LitestarScope") -> None:
 
     event, hint = event_from_exception(
         exc,
-        client_options=sentry_sdk.get_client().options,
         mechanism={"type": LitestarIntegration.identifier, "handled": False},
     )
 

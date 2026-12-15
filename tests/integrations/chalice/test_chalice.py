@@ -4,11 +4,15 @@ import pytest
 from chalice import BadRequestError, Chalice
 from chalice.local import LambdaContext, LocalGateway
 from pytest_chalice.handlers import RequestHandler
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk import capture_message
 from sentry_sdk.integrations.chalice import CHALICE_VERSION, ChaliceIntegration
 from sentry_sdk.utils import parse_version
+
+CHALICE_VERSION_TUPLE = parse_version(CHALICE_VERSION)
+assert CHALICE_VERSION_TUPLE is not None
 
 
 def _populate_lambda_context(context):
@@ -26,7 +30,6 @@ def _generate_lambda_context(self):
     # Monkeypatch of the function _generate_lambda_context
     # from the class LocalGateway
     # for mock the timeout
-    # type: () -> LambdaContext
     if self._config.lambda_timeout is None:
         timeout = 10 * 1000
     else:
@@ -41,7 +44,10 @@ def _generate_lambda_context(self):
 
 @pytest.fixture
 def app(sentry_init):
-    sentry_init(integrations=[ChaliceIntegration()])
+    sentry_init(
+        integrations=[ChaliceIntegration()],
+        traces_sample_rate=1.0,
+    )
     app = Chalice(app_name="sentry_chalice")
 
     @app.route("/boom")
@@ -117,13 +123,12 @@ def test_scheduled_event(app, lambda_context_args):
         "id": "event-id",
         "resources": ["arn:aws:events:us-west-1:120987654312:rule/my-schedule"],
     }
-    with pytest.raises(Exception) as exc_info:
+    with pytest.raises(Exception, match="schedule event!"):
         every_hour(lambda_event, context=context)
-    assert str(exc_info.value) == "schedule event!"
 
 
 @pytest.mark.skipif(
-    parse_version(CHALICE_VERSION) >= (1, 26, 0),
+    CHALICE_VERSION_TUPLE >= (1, 26, 0),
     reason="different behavior based on chalice version",
 )
 def test_bad_request_old(client: RequestHandler) -> None:
@@ -137,7 +142,7 @@ def test_bad_request_old(client: RequestHandler) -> None:
 
 
 @pytest.mark.skipif(
-    parse_version(CHALICE_VERSION) < (1, 26, 0),
+    CHALICE_VERSION_TUPLE < (1, 26, 0),
     reason="different behavior based on chalice version",
 )
 def test_bad_request(client: RequestHandler) -> None:
@@ -175,45 +180,19 @@ def test_transaction(
     assert event["transaction_info"] == {"source": expected_source}
 
 
-def _make_span_streaming_app(sentry_init):
-    sentry_init(
-        integrations=[ChaliceIntegration()],
-        traces_sample_rate=1.0,
-        _experiments={"trace_lifecycle": "stream"},
-    )
-    app = Chalice(app_name="sentry_chalice")
-
-    @app.route("/message")
-    def hi():
-        capture_message("hi")
-        return {"status": "ok"}
-
-    @app.route("/boom")
-    def boom():
-        raise Exception("boom goes the dynamite!")
-
-    LocalGateway._generate_lambda_context = _generate_lambda_context
-
-    return app
-
-
-def test_span_streaming_existing_span(
-    sentry_init,
-    capture_items,
-):
+def test_existing_span(sentry_init, capture_items, app):
     """When a segment already exists (e.g. created by the AWS Lambda
     integration), Chalice decorates it instead of creating a duplicate."""
-    app = _make_span_streaming_app(sentry_init)
     client = RequestHandler(app)
     items = capture_items("span")
 
-    with sentry_sdk.traces.start_span(
+    with sentry_sdk.start_span(
         name="lambda_segment",
         parent_span=None,
         attributes={
-            "sentry.origin": "auto.function.aws_lambda",
-            "sentry.op": "function.aws",
-            "faas.name": "api_handler",
+            ATTRIBUTE.SENTRY_ORIGIN: "auto.function.aws_lambda",
+            ATTRIBUTE.SENTRY_OP: "function.aws",
+            ATTRIBUTE.FAAS_NAME: "api_handler",
         },
     ):
         response = client.get("/message")
@@ -226,24 +205,24 @@ def test_span_streaming_existing_span(
     span = segment_spans[0]
 
     attrs = span["attributes"]
-    assert attrs["sentry.origin"] == "auto.function.chalice"
-    assert attrs["sentry.op"] == "function.aws"
-    assert attrs["faas.name"] == "api_handler"
+    assert attrs[ATTRIBUTE.SENTRY_ORIGIN] == "auto.function.chalice"
+    assert attrs[ATTRIBUTE.SENTRY_OP] == "function.aws"
+    assert attrs[ATTRIBUTE.FAAS_NAME] == "api_handler"
     assert span["status"] == "ok"
 
 
-def test_span_streaming_existing_span_error(
+def test_existing_span_error(
     sentry_init,
     capture_items,
+    app,
 ):
-    app = _make_span_streaming_app(sentry_init)
     client = RequestHandler(app)
     items = capture_items("event", "span")
 
-    with sentry_sdk.traces.start_span(
+    with sentry_sdk.start_span(
         name="lambda_segment",
         parent_span=None,
-        attributes={"sentry.origin": "auto.function.aws_lambda"},
+        attributes={ATTRIBUTE.SENTRY_ORIGIN: "auto.function.aws_lambda"},
     ):
         response = client.get("/boom")
         assert response.status_code == 500
@@ -257,5 +236,8 @@ def test_span_streaming_existing_span_error(
         s.payload for s in items if s.type == "span" and s.payload.get("is_segment")
     ]
     assert len(segment_spans) == 1
-    assert segment_spans[0]["attributes"]["sentry.origin"] == "auto.function.chalice"
+    assert (
+        segment_spans[0]["attributes"][ATTRIBUTE.SENTRY_ORIGIN]
+        == "auto.function.chalice"
+    )
     assert segment_spans[0]["status"] == "error"

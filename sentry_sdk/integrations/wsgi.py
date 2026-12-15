@@ -1,23 +1,24 @@
 import sys
+from contextlib import nullcontext
+from contextvars import ContextVar
 from functools import partial
 from typing import TYPE_CHECKING
 
+from sentry_conventions.attributes import ATTRIBUTE
+
 import sentry_sdk
 from sentry_sdk._werkzeug import _get_headers, get_host
-from sentry_sdk.api import continue_trace
-from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.consts import OP
+from sentry_sdk.data_collection import _apply_data_collection_filtering_to_query_string
 from sentry_sdk.integrations._wsgi_common import (
     DEFAULT_HTTP_METHODS_TO_CAPTURE,
     _filter_headers,
-    nullcontext,
 )
-from sentry_sdk.scope import Scope, should_send_default_pii, use_isolation_scope
+from sentry_sdk.scope import Scope, use_isolation_scope
 from sentry_sdk.sessions import track_session
-from sentry_sdk.traces import SegmentSource, StreamedSpan
-from sentry_sdk.tracing import Span, TransactionSource
-from sentry_sdk.tracing_utils import has_span_streaming_enabled
+from sentry_sdk.traces import SegmentNameSource
 from sentry_sdk.utils import (
-    ContextVar,
+    _is_localhost,
     capture_internal_exceptions,
     event_from_exception,
     reraise,
@@ -38,6 +39,7 @@ if TYPE_CHECKING:
     )
 
     from sentry_sdk._types import Event, EventProcessor
+    from sentry_sdk.traces import Span
     from sentry_sdk.utils import ExcInfo
 
     WsgiResponseIter = TypeVar("WsgiResponseIter")
@@ -54,7 +56,9 @@ if TYPE_CHECKING:
             pass
 
 
-_wsgi_middleware_applied = ContextVar("sentry_wsgi_middleware_applied")
+_wsgi_middleware_applied: "ContextVar[bool]" = ContextVar(
+    "sentry_wsgi_middleware_applied"
+)
 _DEFAULT_TRANSACTION_NAME = "generic WSGI request"
 
 
@@ -109,7 +113,6 @@ class SentryWsgiMiddleware:
             return self.app(environ, start_response)
 
         client = sentry_sdk.get_client()
-        span_streaming = has_span_streaming_enabled(client.options)
 
         _wsgi_middleware_applied.set(True)
         try:
@@ -124,56 +127,56 @@ class SentryWsgiMiddleware:
                             )
                         )
 
+                    scope.set_attribute(
+                        ATTRIBUTE.SENTRY_IS_LOCALHOST,
+                        _is_localhost(
+                            client_ip=get_client_ip(environ),
+                            url_host=environ.get("SERVER_NAME")
+                            if not environ.get("HTTP_HOST")
+                            else None,
+                            host_header=environ.get("HTTP_HOST"),
+                            forwarded_host_header=environ.get("HTTP_X_FORWARDED_HOST"),
+                        ),
+                    )
+                    if environ.get("HTTP_USER_AGENT"):
+                        scope.set_attribute(
+                            ATTRIBUTE.USER_AGENT_ORIGINAL,
+                            environ["HTTP_USER_AGENT"],
+                        )
+
                     method = environ.get("REQUEST_METHOD", "").upper()
 
-                    span_ctx: "Optional[ContextManager[Union[Span, StreamedSpan, None]]]" = None
+                    span_ctx: "ContextManager[Union[Span, None]]" = nullcontext()
                     if method in self.http_methods_to_capture:
-                        if span_streaming:
-                            sentry_sdk.traces.continue_trace(
-                                dict(_get_headers(environ))
-                            )
-                            Scope.set_custom_sampling_context({"wsgi_environ": environ})
+                        sentry_sdk.continue_trace(dict(_get_headers(environ)))
+                        Scope.set_custom_sampling_context({"wsgi_environ": environ})
 
-                            if should_send_default_pii():
-                                client_ip = get_client_ip(environ)
-                                if client_ip:
-                                    scope.set_attribute(
-                                        SPANDATA.USER_IP_ADDRESS, client_ip
-                                    )
+                        if client.options["data_collection"]["user_info"]:
+                            client_ip = get_client_ip(environ)
+                            if client_ip:
+                                scope.set_attribute(
+                                    ATTRIBUTE.USER_IP_ADDRESS, client_ip
+                                )
 
-                            span_ctx = sentry_sdk.traces.start_span(
-                                name=_DEFAULT_TRANSACTION_NAME,
-                                attributes={
-                                    "sentry.span.source": SegmentSource.ROUTE,
-                                    "sentry.origin": self.span_origin,
-                                    "sentry.op": OP.HTTP_SERVER,
-                                },
-                                parent_span=None,
-                            )
-                        else:
-                            transaction = continue_trace(
-                                environ,
-                                op=OP.HTTP_SERVER,
-                                name=_DEFAULT_TRANSACTION_NAME,
-                                source=TransactionSource.ROUTE,
-                                origin=self.span_origin,
+                        request_attributes: "Dict[str, Any]" = {}
+                        with capture_internal_exceptions():
+                            request_attributes = _get_request_attributes(
+                                environ, self.use_x_forwarded_for
                             )
 
-                            span_ctx = sentry_sdk.start_transaction(
-                                transaction,
-                                custom_sampling_context={"wsgi_environ": environ},
-                            )
-
-                    span_ctx = span_ctx or nullcontext()
+                        span_ctx = sentry_sdk.start_span(
+                            name=_DEFAULT_TRANSACTION_NAME,
+                            attributes={
+                                **request_attributes,
+                                ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE: SegmentNameSource.ROUTE,
+                                ATTRIBUTE.SENTRY_ORIGIN: self.span_origin,
+                                ATTRIBUTE.SENTRY_OP: OP.HTTP_SERVER,
+                            },
+                            parent_span=None,
+                        )
+                        scope.get_current_scope()._server_segment_span = span_ctx
 
                     with span_ctx as span:
-                        if isinstance(span, StreamedSpan):
-                            with capture_internal_exceptions():
-                                for attr, value in _get_request_attributes(
-                                    environ, self.use_x_forwarded_for
-                                ).items():
-                                    span.set_attribute(attr, value)
-
                         try:
                             response = self.app(
                                 environ,
@@ -212,7 +215,7 @@ class SentryWsgiMiddleware:
 
 def _sentry_start_response(
     old_start_response: "StartResponse",
-    span: "Optional[Union[Span, StreamedSpan]]",
+    span: "Optional[Union[Span]]",
     status: str,
     response_headers: "WsgiResponseHeaders",
     exc_info: "Optional[WsgiExcInfo]" = None,
@@ -220,11 +223,8 @@ def _sentry_start_response(
     with capture_internal_exceptions():
         status_int = int(status.split(" ", 1)[0])
         if span is not None:
-            if isinstance(span, StreamedSpan):
-                span.status = "error" if status_int >= 400 else "ok"
-                span.set_attribute("http.response.status_code", status_int)
-            else:
-                span.set_http_status(status_int)
+            span.status = "error" if status_int >= 400 else "ok"
+            span.set_attribute(ATTRIBUTE.HTTP_RESPONSE_STATUS_CODE, status_int)
 
     if exc_info is None:
         # The Django Rest Framework WSGI test client, and likely other
@@ -238,12 +238,14 @@ def _sentry_start_response(
 def _get_environ(environ: "Dict[str, str]") -> "Iterator[Tuple[str, str]]":
     """
     Returns our explicitly included environment variables we want to
-    capture (server name, port and remote addr if pii is enabled).
+    capture (server name, port and remote addr if user info collection is enabled).
     """
     keys = ["SERVER_NAME", "SERVER_PORT"]
-    if should_send_default_pii():
-        # make debugging of proxy setup easier. Proxy headers are
-        # in headers.
+    client_options = sentry_sdk.get_client().options
+
+    # make debugging of proxy setup easier. Proxy headers are
+    # in headers.
+    if client_options["data_collection"]["user_info"]:
         keys += ["REMOTE_ADDR"]
 
     for key in keys:
@@ -283,7 +285,6 @@ def _capture_exception() -> "ExcInfo":
     if not should_skip_capture:
         event, hint = event_from_exception(
             exc_info,
-            client_options=sentry_sdk.get_client().options,
             mechanism={"type": "wsgi", "handled": False},
         )
         sentry_sdk.capture_event(event, hint=hint)
@@ -355,22 +356,30 @@ def _make_wsgi_event_processor(
     method = environ.get("REQUEST_METHOD")
     env = dict(_get_environ(environ))
     headers = _filter_headers(dict(_get_headers(environ)))
+    client_options = sentry_sdk.get_client().options
 
     def event_processor(event: "Event", hint: "Dict[str, Any]") -> "Event":
         with capture_internal_exceptions():
             # if the code below fails halfway through we at least have some data
             request_info = event.setdefault("request", {})
 
-            if should_send_default_pii():
+            if client_options["data_collection"]["user_info"]:
                 user_info = event.setdefault("user", {})
                 if client_ip:
                     user_info.setdefault("ip_address", client_ip)
 
             request_info["url"] = request_url
-            request_info["query_string"] = query_string
             request_info["method"] = method
             request_info["env"] = env
             request_info["headers"] = headers
+
+            if query_string:
+                filtered_qs = _apply_data_collection_filtering_to_query_string(
+                    query_string=query_string,
+                    behaviour=client_options["data_collection"]["url_query_params"],
+                )
+                if filtered_qs:
+                    request_info["query_string"] = filtered_qs
 
         return event
 
@@ -388,40 +397,46 @@ def _get_request_attributes(
 
     method = environ.get("REQUEST_METHOD")
     if method:
-        attributes["http.request.method"] = method.upper()
+        attributes[ATTRIBUTE.HTTP_REQUEST_METHOD] = method.upper()
 
-    headers = _filter_headers(dict(_get_headers(environ)), use_annotated_value=False)
+    headers = _filter_headers(dict(_get_headers(environ)))
     for header, value in headers.items():
-        attributes[f"http.request.header.{header.lower()}"] = value
+        attributes[f"http.request.header.{header.lower()}"] = [value]
 
     url_scheme = environ.get("wsgi.url_scheme")
     if url_scheme:
-        attributes["network.protocol.name"] = url_scheme
-
-    server_name = environ.get("SERVER_NAME")
-    if server_name:
-        attributes["server.address"] = server_name
+        attributes[ATTRIBUTE.NETWORK_PROTOCOL_NAME] = url_scheme
 
     server_port = environ.get("SERVER_PORT")
     if server_port:
         try:
-            attributes["server.port"] = int(server_port)
+            attributes[ATTRIBUTE.SERVER_PORT] = int(server_port)
         except ValueError:
             pass
 
-    if should_send_default_pii():
+    client_options = sentry_sdk.get_client().options
+
+    query_string = environ.get("QUERY_STRING")
+    filtered_qs = None
+    if query_string:
+        filtered_qs = _apply_data_collection_filtering_to_query_string(
+            query_string=query_string,
+            behaviour=client_options["data_collection"]["url_query_params"],
+        )
+        if filtered_qs:
+            attributes[ATTRIBUTE.HTTP_QUERY] = filtered_qs
+
+    path = environ.get("PATH_INFO", "")
+    if path:
+        attributes[ATTRIBUTE.URL_PATH] = path
+
+    attributes[ATTRIBUTE.URL_FULL] = get_request_url(environ, use_x_forwarded_for)
+    if filtered_qs is not None:
+        attributes[ATTRIBUTE.URL_FULL] += f"?{filtered_qs}"
+
+    if client_options["data_collection"]["user_info"]:
         client_ip = get_client_ip(environ)
         if client_ip:
-            attributes["client.address"] = client_ip
-
-        query_string = environ.get("QUERY_STRING")
-        if query_string:
-            attributes["http.query"] = query_string
-
-        path = environ.get("PATH_INFO", "")
-        if path:
-            attributes["url.path"] = path
-
-        attributes["url.full"] = get_request_url(environ, use_x_forwarded_for)
+            attributes[ATTRIBUTE.CLIENT_ADDRESS] = client_ip
 
     return attributes
