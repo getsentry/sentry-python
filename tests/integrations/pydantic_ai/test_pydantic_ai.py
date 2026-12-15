@@ -1616,35 +1616,6 @@ async def test_agent_without_name(
 
 
 @pytest.mark.asyncio
-async def test_available_tools_error_handling(
-    sentry_init: "Callable[..., None]",
-) -> None:
-    """
-    Test that _set_available_tools handles errors gracefully.
-    """
-    from unittest.mock import MagicMock
-
-    import sentry_sdk
-    from sentry_sdk.integrations.pydantic_ai.utils import _set_available_tools
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-    )
-
-    span = sentry_sdk.start_span(name="test_span")
-
-    # Create mock agent with invalid toolset
-    mock_agent = MagicMock()
-    mock_agent._function_toolset.tools.items.side_effect = Exception("Error")
-
-    # Should not raise, error is caught internally
-    _set_available_tools(span, mock_agent)
-
-    span.end()
-
-
-@pytest.mark.asyncio
 async def test_set_usage_data_with_none_usage(
     sentry_init: "Callable[..., None]",
 ) -> None:
@@ -1938,70 +1909,6 @@ async def test_get_model_name_with_none(
 
     # Should return None
     assert result is None
-
-
-@pytest.mark.asyncio
-async def test_set_available_tools_without_toolset(
-    sentry_init: "Callable[..., None]",
-) -> None:
-    """
-    Test that _set_available_tools handles agent without toolset.
-    """
-    from unittest.mock import MagicMock
-
-    import sentry_sdk
-    from sentry_sdk.integrations.pydantic_ai.utils import _set_available_tools
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-    )
-
-    span = sentry_sdk.start_span(name="test_span")
-
-    # Create agent without _function_toolset
-    mock_agent = MagicMock()
-    del mock_agent._function_toolset
-
-    # Should handle gracefully
-    _set_available_tools(span, mock_agent)
-
-    span.end()
-
-
-@pytest.mark.asyncio
-async def test_set_available_tools_with_schema(
-    sentry_init: "Callable[..., None]",
-) -> None:
-    """
-    Test that _set_available_tools extracts tool schema correctly.
-    """
-    from unittest.mock import MagicMock
-
-    import sentry_sdk
-    from sentry_sdk.integrations.pydantic_ai.utils import _set_available_tools
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-    )
-
-    span = sentry_sdk.start_span(name="test_span")
-
-    # Create agent with toolset containing schema
-    mock_agent = MagicMock()
-    mock_tool = MagicMock()
-    mock_schema = MagicMock()
-    mock_schema.description = "Test tool description"
-    mock_schema.json_schema = {"type": "object", "properties": {}}
-    mock_tool.function_schema = mock_schema
-
-    mock_agent._function_toolset.tools = {"test_tool": mock_tool}
-
-    # Should extract schema
-    _set_available_tools(span, mock_agent)
-
-    span.end()
 
 
 @pytest.mark.asyncio
