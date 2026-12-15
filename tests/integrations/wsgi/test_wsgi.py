@@ -9,7 +9,6 @@ import sentry_sdk
 from sentry_sdk import capture_message
 from sentry_sdk.integrations.wsgi import (
     SentryWsgiMiddleware,
-    _response_is_streamed,
     _ScopedResponse,
     get_request_url,
 )
@@ -596,38 +595,27 @@ def test_file_response_wrapping(
         assert result is response_mock
 
 
-def make_streaming_app(body):
-    """A WSGI app whose framework integration reports that `body` is streamed."""
-
+def call_streaming_app(body):
     def app(environ, start_response):
         start_response("200 OK", [])
-        _response_is_streamed.set(True)
         return body
 
-    return app
+    middleware = SentryWsgiMiddleware(app, is_streamed=lambda response: True)
+    return middleware(EnvironBuilder().get_environ(), lambda status, headers: None)
 
 
-def test_segment_ends_when_app_returns_unless_body_is_streamed(
-    sentry_init, capture_items
+@pytest.mark.parametrize("kwargs", [{}, {"is_streamed": lambda response: False}])
+def test_segment_ends_when_app_returns_if_body_is_not_streamed(
+    sentry_init, capture_items, kwargs
 ):
-    def app(environ, start_response):
-        start_response("200 OK", [])
-        return iter([b"chunk"])
-
     sentry_init(traces_sample_rate=1.0)
     items = capture_items("span")
 
-    SentryWsgiMiddleware(make_streaming_app(iter([b"chunk"])))(
+    SentryWsgiMiddleware(IterableApp(iter([b"chunk"])), **kwargs)(
         EnvironBuilder().get_environ(), lambda status, headers: None
     )
     sentry_sdk.flush()
-    assert items == []
 
-    # The streamed request before this one must not affect it.
-    SentryWsgiMiddleware(app)(
-        EnvironBuilder().get_environ(), lambda status, headers: None
-    )
-    sentry_sdk.flush()
     (span,) = items
     assert span.payload["is_segment"] is True
 
@@ -637,10 +625,7 @@ def test_segment_ends_when_streamed_body_is_read(sentry_init, capture_items):
     items = capture_items("span")
 
     # A WSGI server reads the body after the app returns.
-    app = make_streaming_app(iter([b"first chunk", b"last chunk"]))
-    response = SentryWsgiMiddleware(app)(
-        EnvironBuilder().get_environ(), lambda status, headers: None
-    )
+    response = call_streaming_app(iter([b"first chunk", b"last chunk"]))
     sentry_sdk.flush()
     assert items == []
 
@@ -658,10 +643,7 @@ def test_segment_ends_when_server_closes_unread_body(sentry_init, capture_items)
     sentry_init(traces_sample_rate=1.0)
     items = capture_items("span")
 
-    app = make_streaming_app(iter([b"first chunk", b"last chunk"]))
-    response = SentryWsgiMiddleware(app)(
-        EnvironBuilder().get_environ(), lambda status, headers: None
-    )
+    response = call_streaming_app(iter([b"first chunk", b"last chunk"]))
     assert next(iter(response)) == b"first chunk"
     sentry_sdk.flush()
     assert items == []
@@ -685,9 +667,7 @@ def test_segment_status_is_error_when_body_raises(
     events = capture_events()
     items = capture_items("span")
 
-    response = SentryWsgiMiddleware(make_streaming_app(body()))(
-        EnvironBuilder().get_environ(), lambda status, headers: None
-    )
+    response = call_streaming_app(body())
     with pytest.raises(ValueError, match="The upstream went away."):
         list(response)
     response.close()
@@ -714,9 +694,7 @@ def test_segment_status_is_error_when_closing_body_raises(
     events = capture_events()
     items = capture_items("span")
 
-    response = SentryWsgiMiddleware(make_streaming_app(body()))(
-        EnvironBuilder().get_environ(), lambda status, headers: None
-    )
+    response = call_streaming_app(body())
     assert next(iter(response)) == b"first chunk"
     with pytest.raises(ValueError, match="Releasing the upstream connection failed."):
         response.close()

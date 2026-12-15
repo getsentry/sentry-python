@@ -19,7 +19,7 @@ from sentry_sdk.integrations._wsgi_common import (
     RequestExtractor,
 )
 from sentry_sdk.integrations.logging import ignore_logger_for_events
-from sentry_sdk.integrations.wsgi import SentryWsgiMiddleware, _response_is_streamed
+from sentry_sdk.integrations.wsgi import SentryWsgiMiddleware
 from sentry_sdk.scope import add_global_event_processor
 from sentry_sdk.serializer import add_global_repr_processor, add_repr_sequence_type
 from sentry_sdk.traces import SegmentNameSource
@@ -167,6 +167,7 @@ class DjangoIntegration(Integration):
                     if integration
                     else DEFAULT_HTTP_METHODS_TO_CAPTURE
                 ),
+                is_streamed=lambda response: getattr(response, "streaming", False),
             )
             return middleware(environ, start_response)
 
@@ -531,7 +532,6 @@ def _patch_get_response() -> None:
         _before_get_response(request)
         rv = old_get_response(self, request)
         _after_get_response(request)
-        _response_is_streamed.set(getattr(rv, "streaming", False))
         return rv
 
     BaseHandler.get_response = sentry_patched_get_response

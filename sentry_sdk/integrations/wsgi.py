@@ -57,11 +57,6 @@ if TYPE_CHECKING:
 _wsgi_middleware_applied: "ContextVar[bool]" = ContextVar(
     "sentry_wsgi_middleware_applied"
 )
-# Framework integrations set this while handling a request, because WSGI has no way to
-# tell whether a body is streamed.
-_response_is_streamed: "ContextVar[bool]" = ContextVar(
-    "sentry_wsgi_response_is_streamed", default=False
-)
 _DEFAULT_TRANSACTION_NAME = "generic WSGI request"
 
 
@@ -95,6 +90,7 @@ class SentryWsgiMiddleware:
         "use_x_forwarded_for",
         "span_origin",
         "http_methods_to_capture",
+        "is_streamed",
     )
 
     def __init__(
@@ -103,11 +99,15 @@ class SentryWsgiMiddleware:
         use_x_forwarded_for: bool = False,
         span_origin: str = "manual",
         http_methods_to_capture: "Tuple[str, ...]" = DEFAULT_HTTP_METHODS_TO_CAPTURE,
+        is_streamed: "Optional[Callable[[Any], bool]]" = None,
     ) -> None:
         self.app = app
         self.use_x_forwarded_for = use_x_forwarded_for
         self.span_origin = span_origin
         self.http_methods_to_capture = http_methods_to_capture
+        # Tells whether the app's response is streamed. WSGI has no standard for that, so
+        # the framework integration has to provide it.
+        self.is_streamed = is_streamed
 
     def __call__(
         self, environ: "Dict[str, str]", start_response: "Callable[..., Any]"
@@ -118,7 +118,6 @@ class SentryWsgiMiddleware:
         client = sentry_sdk.get_client()
 
         _wsgi_middleware_applied.set(True)
-        _response_is_streamed.set(False)
         try:
             with sentry_sdk.isolation_scope() as scope:
                 with track_session(scope, session_mode="request"):
@@ -199,7 +198,9 @@ class SentryWsgiMiddleware:
                     # ends the span once the body has been read or closed. uWSGI sends a file
                     # response itself.
                     if span is not None and (
-                        is_file_response or not _response_is_streamed.get()
+                        is_file_response
+                        or self.is_streamed is None
+                        or not self.is_streamed(response)
                     ):
                         span.end()
                         span = None
