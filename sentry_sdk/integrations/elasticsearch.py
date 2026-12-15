@@ -1,6 +1,5 @@
 import functools
 import json
-from contextlib import contextmanager
 from typing import TYPE_CHECKING, TypeVar
 
 from sentry_conventions.attributes import ATTRIBUTE
@@ -14,7 +13,6 @@ from sentry_sdk.utils import capture_internal_exceptions
 # without introducing a hard dependency on `typing_extensions`
 # from: https://stackoverflow.com/a/71944042/300572
 if TYPE_CHECKING:
-    from collections.abc import Iterator
     from typing import Any, Awaitable, Callable, ParamSpec
 
     from sentry_sdk._types import Attributes
@@ -82,7 +80,22 @@ def _wrap_perform_request(f: "Callable[P, T]") -> "Callable[P, T]":
         if sentry_sdk.get_client().get_integration(ElasticsearchIntegration) is None:
             return f(*args, **kwargs)
 
-        with _es_span(args, kwargs):
+        name, attributes = _get_request_data(args, kwargs)
+
+        with capture_internal_exceptions():
+            sentry_sdk.add_breadcrumb(message=name, category="query", data=attributes)
+
+        if sentry_sdk.get_current_span() is None:
+            return f(*args, **kwargs)
+
+        with sentry_sdk.start_span(
+            name=name,
+            attributes={
+                **attributes,
+                ATTRIBUTE.SENTRY_OP: OP.DB,
+                ATTRIBUTE.SENTRY_ORIGIN: ElasticsearchIntegration.origin,
+            },
+        ):
             return f(*args, **kwargs)
 
     return _inner
@@ -96,14 +109,28 @@ def _wrap_perform_request_async(
         if sentry_sdk.get_client().get_integration(ElasticsearchIntegration) is None:
             return await f(*args, **kwargs)
 
-        with _es_span(args, kwargs):
+        name, attributes = _get_request_data(args, kwargs)
+
+        with capture_internal_exceptions():
+            sentry_sdk.add_breadcrumb(message=name, category="query", data=attributes)
+
+        if sentry_sdk.get_current_span() is None:
+            return await f(*args, **kwargs)
+
+        with sentry_sdk.start_span(
+            name=name,
+            attributes={
+                **attributes,
+                ATTRIBUTE.SENTRY_OP: OP.DB,
+                ATTRIBUTE.SENTRY_ORIGIN: ElasticsearchIntegration.origin,
+            },
+        ):
             return await f(*args, **kwargs)
 
     return _inner
 
 
-@contextmanager
-def _es_span(args: "Any", kwargs: "Any") -> "Iterator[None]":
+def _get_request_data(args: "Any", kwargs: "Any") -> "tuple[str, Attributes]":
     instance = args[0]
     method = args[1] if len(args) > 1 else kwargs.get("method")
     path = args[2] if len(args) > 2 else kwargs.get("path")
@@ -144,19 +171,4 @@ def _es_span(args: "Any", kwargs: "Any") -> "Iterator[None]":
         with capture_internal_exceptions():
             attributes[ATTRIBUTE.DB_QUERY_TEXT] = json.dumps(body, default=str)
 
-    with capture_internal_exceptions():
-        sentry_sdk.add_breadcrumb(message=name, category="query", data=attributes)
-
-    if sentry_sdk.get_current_span() is None:
-        yield
-        return
-
-    with sentry_sdk.start_span(
-        name=name,
-        attributes={
-            **attributes,
-            ATTRIBUTE.SENTRY_OP: OP.DB,
-            ATTRIBUTE.SENTRY_ORIGIN: ElasticsearchIntegration.origin,
-        },
-    ):
-        yield
+    return name, attributes
