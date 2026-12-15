@@ -170,14 +170,19 @@ def _start_client_span(
     }
     attributes.update(_get_client_attributes(ctx))
 
-    # `sentry.op` is set to a generic default, which a service extension can override
-    # with `get_span_op()`.
+    # `sentry.op` and `sentry.origin` are set to generic defaults, which a service
+    # extension can override with `get_span_op()` and `get_span_origin()`.
     span_op = OP.RPC
+    span_origin = ORIGIN
 
     if service_ext is not None:
         service_op = service_ext.get_span_op(ctx)
         if service_op is not None:
             span_op = service_op
+
+        service_origin = service_ext.get_span_origin(ctx)
+        if service_origin is not None:
+            span_origin = service_origin
 
         attributes.update(service_ext.get_request_attributes(ctx))
 
@@ -191,7 +196,7 @@ def _start_client_span(
     attributes.update(
         {
             ATTRIBUTE.SENTRY_OP: span_op,
-            ATTRIBUTE.SENTRY_ORIGIN: ORIGIN,
+            ATTRIBUTE.SENTRY_ORIGIN: span_origin,
         }
     )
     return sentry_sdk.start_span(

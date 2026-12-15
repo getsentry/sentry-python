@@ -91,6 +91,12 @@ def _strip_pii(command: "Dict[str, Any]") -> "Dict[str, Any]":
     return command
 
 
+def _json_default(obj: "Any") -> str:
+    if isinstance(obj, bytes):
+        return repr(obj)
+    return str(obj)
+
+
 def _get_db_data(event: "Any") -> "Dict[str, Any]":
     data = {}
 
@@ -144,7 +150,7 @@ class CommandTracer(monitoring.CommandListener):
             if not client.options["data_collection"]["database_query_data"]:
                 command = _strip_pii(command)
 
-            query = json.dumps(command, default=str)
+            query = json.dumps(command, default=_json_default)
 
             data = {
                 ATTRIBUTE.DB_OPERATION_NAME: operation_name,
