@@ -3,12 +3,11 @@ import json
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, TypeVar
 
+from sentry_conventions.attributes import ATTRIBUTE
+
 import sentry_sdk
-from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.consts import OP
 from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
-from sentry_sdk.scope import should_send_default_pii
-from sentry_sdk.traces import StreamedSpan
-from sentry_sdk.tracing_utils import has_span_streaming_enabled
 from sentry_sdk.utils import capture_internal_exceptions
 
 # Hack to get new Python features working in older versions
@@ -16,9 +15,9 @@ from sentry_sdk.utils import capture_internal_exceptions
 # from: https://stackoverflow.com/a/71944042/300572
 if TYPE_CHECKING:
     from collections.abc import Iterator
-    from typing import Any, Awaitable, Callable, Mapping, Optional, ParamSpec, Union
+    from typing import Any, Awaitable, Callable, ParamSpec
 
-    from sentry_sdk.tracing import Span
+    from sentry_sdk._types import Attributes
 else:
     # Fake ParamSpec
     class ParamSpec:
@@ -80,11 +79,10 @@ T = TypeVar("T")
 def _wrap_perform_request(f: "Callable[P, T]") -> "Callable[P, T]":
     @functools.wraps(f)
     def _inner(*args: "P.args", **kwargs: "P.kwargs") -> "T":
-        client = sentry_sdk.get_client()
-        if client.get_integration(ElasticsearchIntegration) is None:
+        if sentry_sdk.get_client().get_integration(ElasticsearchIntegration) is None:
             return f(*args, **kwargs)
 
-        with _es_span(client, args, kwargs):
+        with _es_span(args, kwargs):
             return f(*args, **kwargs)
 
     return _inner
@@ -95,20 +93,17 @@ def _wrap_perform_request_async(
 ) -> "Callable[P, Awaitable[T]]":
     @functools.wraps(f)
     async def _inner(*args: "P.args", **kwargs: "P.kwargs") -> "T":
-        client = sentry_sdk.get_client()
-        if client.get_integration(ElasticsearchIntegration) is None:
+        if sentry_sdk.get_client().get_integration(ElasticsearchIntegration) is None:
             return await f(*args, **kwargs)
 
-        with _es_span(client, args, kwargs):
+        with _es_span(args, kwargs):
             return await f(*args, **kwargs)
 
     return _inner
 
 
 @contextmanager
-def _es_span(
-    client: "sentry_sdk.client.BaseClient", args: "Any", kwargs: "Any"
-) -> "Iterator[None]":
+def _es_span(args: "Any", kwargs: "Any") -> "Iterator[None]":
     instance = args[0]
     method = args[1] if len(args) > 1 else kwargs.get("method")
     path = args[2] if len(args) > 2 else kwargs.get("path")
@@ -119,81 +114,49 @@ def _es_span(
 
     name = str(endpoint_id) if endpoint_id else "{} {}".format(method, path)
 
-    if has_span_streaming_enabled(client.options):
-        span = sentry_sdk.traces.start_span(
-            name=name,
-            attributes={
-                "sentry.op": OP.DB,
-                "sentry.origin": ElasticsearchIntegration.origin,
-                SPANDATA.DB_SYSTEM_NAME: "elasticsearch",
-            },
-        )
-        _set_db_data(span, instance, method, path, endpoint_id, path_parts, kwargs)
-        try:
-            yield
-        finally:
-            span.end()
-    else:
-        with sentry_sdk.start_span(
-            op=OP.DB,
-            name=name,
-            origin=ElasticsearchIntegration.origin,
-        ) as span:
-            span.set_data(SPANDATA.DB_SYSTEM, "elasticsearch")
-            _set_db_data(span, instance, method, path, endpoint_id, path_parts, kwargs)
-
-            try:
-                yield
-            finally:
-                with capture_internal_exceptions():
-                    if span.scope is not None:
-                        span.scope.add_breadcrumb(
-                            message=name, category="query", data=dict(span._data)
-                        )
-
-
-def _set_db_data(
-    span: "Union[Span, StreamedSpan]",
-    instance: "Any",
-    method: "Optional[str]",
-    path: "Optional[str]",
-    endpoint_id: "Optional[str]",
-    path_parts: "Optional[Mapping[str, Any]]",
-    kwargs: "Any",
-) -> None:
-    if isinstance(span, StreamedSpan):
-        set_on_span = span.set_attribute
-        db_operation_key = SPANDATA.DB_OPERATION_NAME
-    else:
-        set_on_span = span.set_data
-        db_operation_key = SPANDATA.DB_OPERATION
+    attributes: "Attributes" = {ATTRIBUTE.DB_SYSTEM_NAME: "elasticsearch"}
 
     if endpoint_id:
-        set_on_span(db_operation_key, str(endpoint_id))
+        attributes[ATTRIBUTE.DB_OPERATION_NAME] = str(endpoint_id)
 
     if method:
-        set_on_span("http.request.method", str(method))
+        attributes[ATTRIBUTE.HTTP_REQUEST_METHOD] = str(method)
 
     if path:
-        set_on_span("url.path", str(path))
+        attributes[ATTRIBUTE.URL_PATH] = str(path)
 
     if path_parts:
         with capture_internal_exceptions():
             for key, value in path_parts.items():
-                set_on_span("db.elasticsearch.path_parts.{}".format(key), str(value))
+                attributes["db.elasticsearch.path_parts.{}".format(key)] = str(value)
 
     with capture_internal_exceptions():
         # The client only knows which node served a request at the transport
         # layer, so only report the server when there is no ambiguity.
         nodes = list(instance.transport.node_pool.all())
         if len(nodes) == 1:
-            set_on_span(SPANDATA.SERVER_ADDRESS, nodes[0].config.host)
-            set_on_span(SPANDATA.SERVER_PORT, nodes[0].config.port)
+            attributes[ATTRIBUTE.SERVER_ADDRESS] = nodes[0].config.host
+            attributes[ATTRIBUTE.SERVER_PORT] = nodes[0].config.port
 
     body = kwargs.get("body")
-    if body is not None and should_send_default_pii():
-        if isinstance(span, StreamedSpan):
-            with capture_internal_exceptions():
-                set_on_span(SPANDATA.DB_QUERY_TEXT, json.dumps(body, default=str))
-        else:
-            set_on_span(SPANDATA.DB_QUERY_TEXT, body)
+    client_options = sentry_sdk.get_client().options
+    if body is not None and client_options["data_collection"]["database_query_data"]:
+        with capture_internal_exceptions():
+            attributes[ATTRIBUTE.DB_QUERY_TEXT] = json.dumps(body, default=str)
+
+    with capture_internal_exceptions():
+        sentry_sdk.add_breadcrumb(message=name, category="query", data=attributes)
+
+    if sentry_sdk.get_current_span() is None:
+        yield
+        return
+
+    with sentry_sdk.start_span(
+        name=name,
+        attributes={
+            **attributes,
+            ATTRIBUTE.SENTRY_OP: OP.DB,
+            ATTRIBUTE.SENTRY_ORIGIN: ElasticsearchIntegration.origin,
+        },
+    ):
+        yield

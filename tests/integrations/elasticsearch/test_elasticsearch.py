@@ -13,10 +13,11 @@ import uuid
 
 import elasticsearch
 import pytest
-from elasticsearch import Elasticsearch
+from elasticsearch import Elasticsearch, NotFoundError
+from sentry_conventions.attributes import ATTRIBUTE
 
-from sentry_sdk import capture_message, start_transaction
-from sentry_sdk.consts import SPANDATA
+import sentry_sdk
+from sentry_sdk import capture_message
 from sentry_sdk.integrations.elasticsearch import ElasticsearchIntegration
 from tests.conftest import ApproxDict
 
@@ -71,103 +72,116 @@ def test_breadcrumbs(sentry_init, capture_events, index) -> None:
     for crumb in crumbs:
         assert crumb["data"] == ApproxDict(
             {
-                SPANDATA.DB_SYSTEM: "elasticsearch",
-                SPANDATA.SERVER_ADDRESS: ES_HOST,
-                SPANDATA.SERVER_PORT: 9200,
+                ATTRIBUTE.DB_SYSTEM_NAME: "elasticsearch",
+                ATTRIBUTE.SERVER_ADDRESS: ES_HOST,
+                ATTRIBUTE.SERVER_PORT: 9200,
             }
         )
 
     if HAS_ENDPOINT_METADATA:
-        assert crumbs[2]["data"][SPANDATA.DB_OPERATION] == "search"
+        assert crumbs[2]["data"][ATTRIBUTE.DB_OPERATION_NAME] == "search"
         assert crumbs[2]["data"]["db.elasticsearch.path_parts.index"] == index
 
 
-def test_transaction_spans(sentry_init, capture_events, index) -> None:
+def test_spans(sentry_init, capture_items, index) -> None:
     sentry_init(integrations=[ElasticsearchIntegration()], traces_sample_rate=1.0)
-    events = capture_events()
+    items = capture_items("span")
 
     client = Elasticsearch(ES_URL)
 
-    with start_transaction(name="test_transaction"):
+    with sentry_sdk.start_span(name="test_segment") as segment:
         client.index(index=index, id="1", document={"title": "hello"})
         client.indices.refresh(index=index)
         client.search(index=index, query={"match": {"title": "hello"}})
 
-    (event,) = events
-    spans = [span for span in event["spans"] if span["op"] == "db"]
+    sentry_sdk.flush()
 
-    assert [span["description"] for span in spans] == expected_span_names(index)
+    spans = [
+        item.payload
+        for item in items
+        if item.payload["attributes"].get(ATTRIBUTE.SENTRY_OP) == "db"
+    ]
+
+    assert [span["name"] for span in spans] == expected_span_names(index)
     for span in spans:
-        assert span["op"] == "db"
-        assert span["origin"] == "auto.db.elasticsearch"
-        assert span["data"][SPANDATA.DB_SYSTEM] == "elasticsearch"
-        assert span["data"][SPANDATA.SERVER_ADDRESS] == ES_HOST
-        assert span["data"][SPANDATA.SERVER_PORT] == 9200
+        assert span["trace_id"] == segment.trace_id
+        assert span["parent_span_id"] == segment.span_id
+        assert span["status"] == "ok"
+        assert span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.db.elasticsearch"
+        assert span["attributes"][ATTRIBUTE.DB_SYSTEM_NAME] == "elasticsearch"
+        assert span["attributes"][ATTRIBUTE.SERVER_ADDRESS] == ES_HOST
+        assert span["attributes"][ATTRIBUTE.SERVER_PORT] == 9200
 
     search_span = spans[2]
-    assert search_span["data"]["url.path"] == "/{}/_search".format(index)
-    assert search_span["data"]["http.request.method"] == "POST"
+    assert search_span["attributes"][ATTRIBUTE.URL_PATH] == "/{}/_search".format(index)
+    assert search_span["attributes"][ATTRIBUTE.HTTP_REQUEST_METHOD] == "POST"
     if HAS_ENDPOINT_METADATA:
-        assert search_span["data"][SPANDATA.DB_OPERATION] == "search"
-        assert search_span["data"]["db.elasticsearch.path_parts.index"] == index
+        assert search_span["attributes"][ATTRIBUTE.DB_OPERATION_NAME] == "search"
+        assert search_span["attributes"]["db.elasticsearch.path_parts.index"] == index
 
 
-def test_no_query_body_without_pii(sentry_init, capture_events, index) -> None:
-    sentry_init(integrations=[ElasticsearchIntegration()], traces_sample_rate=1.0)
-    events = capture_events()
-
-    client = Elasticsearch(ES_URL)
-
-    with start_transaction(name="test_transaction"):
-        client.search(index=index, query={"match": {"title": "hello"}})
-
-    (event,) = events
-    (span,) = [span for span in event["spans"] if span["op"] == "db"]
-
-    assert SPANDATA.DB_QUERY_TEXT not in span["data"]
-
-
-def test_query_body_with_pii(sentry_init, capture_events, index) -> None:
+@pytest.mark.parametrize(
+    "data_collection,expect_query_body",
+    [
+        pytest.param({"database_query_data": True}, True, id="query_data_enabled"),
+        pytest.param({"database_query_data": False}, False, id="query_data_disabled"),
+        pytest.param({}, True, id="query_data_default"),
+    ],
+)
+def test_query_body(
+    sentry_init, capture_items, index, data_collection, expect_query_body
+) -> None:
     sentry_init(
         integrations=[ElasticsearchIntegration()],
         traces_sample_rate=1.0,
-        send_default_pii=True,
+        data_collection=data_collection,
     )
-    events = capture_events()
+    items = capture_items("span")
 
     client = Elasticsearch(ES_URL)
 
-    with start_transaction(name="test_transaction"):
+    with sentry_sdk.start_span(name="test_segment"):
         client.search(index=index, query={"match": {"title": "hello"}})
 
-    (event,) = events
-    (span,) = [span for span in event["spans"] if span["op"] == "db"]
+    sentry_sdk.flush()
 
-    assert span["data"][SPANDATA.DB_QUERY_TEXT] == {
-        "query": {"match": {"title": "hello"}}
-    }
+    (span,) = [
+        item.payload
+        for item in items
+        if item.payload["attributes"].get(ATTRIBUTE.SENTRY_OP) == "db"
+    ]
+
+    if expect_query_body:
+        assert json.loads(span["attributes"][ATTRIBUTE.DB_QUERY_TEXT]) == {
+            "query": {"match": {"title": "hello"}}
+        }
+    else:
+        assert ATTRIBUTE.DB_QUERY_TEXT not in span["attributes"]
 
 
-def test_errors_do_not_go_unnoticed(sentry_init, capture_events, index) -> None:
-    from elasticsearch import NotFoundError
-
+def test_errors_do_not_go_unnoticed(sentry_init, capture_items, index) -> None:
     sentry_init(integrations=[ElasticsearchIntegration()], traces_sample_rate=1.0)
-    events = capture_events()
+    items = capture_items("span")
 
     client = Elasticsearch(ES_URL)
 
-    with start_transaction(name="test_transaction"):
+    with sentry_sdk.start_span(name="test_segment"):
         with pytest.raises(NotFoundError):
             client.get(index="does-not-exist-{}".format(index), id="1")
 
-    (event,) = events
-    (span,) = [span for span in event["spans"] if span["op"] == "db"]
+    sentry_sdk.flush()
+
+    (span,) = [
+        item.payload
+        for item in items
+        if item.payload["attributes"].get(ATTRIBUTE.SENTRY_OP) == "db"
+    ]
 
     if HAS_ENDPOINT_METADATA:
-        assert span["description"] == "get"
+        assert span["name"] == "get"
     else:
-        assert span["description"] == "GET /does-not-exist-{}/_doc/1".format(index)
-    assert span["status"] == "internal_error"
+        assert span["name"] == "GET /does-not-exist-{}/_doc/1".format(index)
+    assert span["status"] == "error"
 
 
 def test_client_untouched_when_integration_disabled(sentry_init, index) -> None:
@@ -179,23 +193,6 @@ def test_client_untouched_when_integration_disabled(sentry_init, index) -> None:
 
     res = client.search(index=index, query={"match": {"title": "hello"}})
     assert res["hits"]["total"]["value"] == 1
-
-
-def test_span_origin(sentry_init, capture_events, index) -> None:
-    sentry_init(integrations=[ElasticsearchIntegration()], traces_sample_rate=1.0)
-    events = capture_events()
-
-    client = Elasticsearch(ES_URL)
-
-    with start_transaction(name="test_transaction"):
-        client.indices.refresh(index=index)
-
-    (event,) = events
-
-    assert event["contexts"]["trace"]["origin"] == "manual"
-    for span in event["spans"]:
-        if span["op"] == "db":
-            assert span["origin"] == "auto.db.elasticsearch"
 
 
 @pytest.mark.asyncio
@@ -228,86 +225,41 @@ async def test_async_breadcrumbs(sentry_init, capture_events, index) -> None:
     for crumb in crumbs:
         assert crumb["data"] == ApproxDict(
             {
-                SPANDATA.DB_SYSTEM: "elasticsearch",
-                SPANDATA.SERVER_ADDRESS: ES_HOST,
-                SPANDATA.SERVER_PORT: 9200,
+                ATTRIBUTE.DB_SYSTEM_NAME: "elasticsearch",
+                ATTRIBUTE.SERVER_ADDRESS: ES_HOST,
+                ATTRIBUTE.SERVER_PORT: 9200,
             }
         )
 
 
 @pytest.mark.asyncio
-async def test_async_transaction_spans(sentry_init, capture_events, index) -> None:
+async def test_async_spans(sentry_init, capture_items, index) -> None:
     AsyncElasticsearch = pytest.importorskip("elasticsearch").AsyncElasticsearch
     pytest.importorskip("aiohttp")
 
     sentry_init(integrations=[ElasticsearchIntegration()], traces_sample_rate=1.0)
-    events = capture_events()
+    items = capture_items("span")
 
     client = AsyncElasticsearch(ES_URL)
     try:
-        with start_transaction(name="test_transaction"):
+        with sentry_sdk.start_span(name="test_segment") as segment:
             await client.search(index=index, query={"match": {"title": "hello"}})
     finally:
         await client.close()
-
-    (event,) = events
-    (span,) = [span for span in event["spans"] if span["op"] == "db"]
-
-    if HAS_ENDPOINT_METADATA:
-        assert span["description"] == "search"
-        assert span["data"][SPANDATA.DB_OPERATION] == "search"
-    else:
-        assert span["description"] == "POST /{}/_search".format(index)
-    assert span["origin"] == "auto.db.elasticsearch"
-    assert span["data"][SPANDATA.DB_SYSTEM] == "elasticsearch"
-
-
-@pytest.mark.parametrize("with_pii", [True, False])
-def test_span_streaming(sentry_init, capture_items, index, with_pii) -> None:
-    import sentry_sdk
-
-    sentry_init(
-        integrations=[ElasticsearchIntegration()],
-        _experiments={"trace_lifecycle": "stream"},
-        traces_sample_rate=1.0,
-        send_default_pii=with_pii,
-    )
-    items = capture_items("span")
-
-    with sentry_sdk.traces.start_span(name="custom parent") as parent:
-        trace_id = parent.trace_id
-        span_id = parent.span_id
-
-        client = Elasticsearch(ES_URL)
-        client.search(index=index, query={"match": {"title": "hello"}})
 
     sentry_sdk.flush()
 
     (span,) = [
         item.payload
         for item in items
-        if item.payload["attributes"].get(SPANDATA.DB_SYSTEM_NAME) == "elasticsearch"
+        if item.payload["attributes"].get(ATTRIBUTE.SENTRY_OP) == "db"
     ]
 
     if HAS_ENDPOINT_METADATA:
         assert span["name"] == "search"
-        assert span["attributes"][SPANDATA.DB_OPERATION_NAME] == "search"
-        assert span["attributes"]["db.elasticsearch.path_parts.index"] == index
+        assert span["attributes"][ATTRIBUTE.DB_OPERATION_NAME] == "search"
     else:
         assert span["name"] == "POST /{}/_search".format(index)
-
-    assert span["trace_id"] == trace_id
-    assert span["parent_span_id"] == span_id
-    assert span["attributes"]["sentry.op"] == "db"
-    assert span["attributes"]["sentry.origin"] == "auto.db.elasticsearch"
-    assert span["attributes"]["url.path"] == "/{}/_search".format(index)
-    assert span["attributes"]["http.request.method"] == "POST"
-    assert span["attributes"][SPANDATA.SERVER_ADDRESS] == ES_HOST
-    assert span["attributes"][SPANDATA.SERVER_PORT] == 9200
-
-    if with_pii:
-        assert json.loads(span["attributes"][SPANDATA.DB_QUERY_TEXT]) == {
-            "query": {"match": {"title": "hello"}}
-        }
-    else:
-        assert SPANDATA.DB_QUERY_TEXT not in span["attributes"]
+    assert span["parent_span_id"] == segment.span_id
+    assert span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.db.elasticsearch"
+    assert span["attributes"][ATTRIBUTE.DB_SYSTEM_NAME] == "elasticsearch"
