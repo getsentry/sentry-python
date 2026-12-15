@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from typing import Any, Dict, List, Optional, Union
 
     from pydantic_ai import Agent
-    from pydantic_ai.messages import ModelMessage, ModelResponse, SystemPromptPart
+    from pydantic_ai.messages import ModelMessage, ModelResponse
     from pydantic_ai.models import Model
     from pydantic_ai.settings import ModelSettings
 
@@ -40,6 +40,7 @@ try:
         BaseToolReturnPart,
         BinaryContent,
         ImageUrl,
+        ModelRequest,
         SystemPromptPart,
         TextPart,
         ThinkingPart,
@@ -49,6 +50,7 @@ except ImportError:
     # Fallback if these classes are not available
     BaseToolCallPart = None  # type: ignore[misc,assignment]
     BaseToolReturnPart = None  # type: ignore[misc,assignment]
+    ModelRequest = None  # type: ignore[misc,assignment]
     SystemPromptPart = None  # type: ignore[misc,assignment]
     UserPromptPart = None  # type: ignore[misc,assignment]
     TextPart = None  # type: ignore[misc,assignment]
@@ -58,45 +60,24 @@ except ImportError:
     ThinkingPart = None  # type: ignore[misc,assignment]
 
 
-def _transform_system_instructions(
-    permanent_instructions: "list[SystemPromptPart]",
-    current_instructions: "list[str]",
-) -> "list[_types.TextPart]":
-    text_parts: "list[_types.TextPart]" = [
-        {
-            "type": "text",
-            "content": instruction.content,
-        }
-        for instruction in permanent_instructions
-    ]
-
-    text_parts.extend(
-        {
-            "type": "text",
-            "content": instruction,
-        }
-        for instruction in current_instructions
-    )
-
-    return text_parts
-
-
 def _get_system_instructions(
     messages: "list[ModelMessage]",
-) -> "tuple[list[SystemPromptPart], list[str]]":
-    permanent_instructions = []
-    current_instructions = []
-
+) -> "list[_types.TextPart]":
+    instructions: "list[_types.TextPart]" = []
+    current_instructions = None
     for msg in messages:
-        if hasattr(msg, "parts"):
-            for part in msg.parts:
-                if SystemPromptPart is not None and isinstance(part, SystemPromptPart):
-                    permanent_instructions.append(part)
+        if ModelRequest is None or not isinstance(msg, ModelRequest):
+            continue
+        # System prompts persist, but instructions belong to the latest request.
+        current_instructions = msg.instructions
+        for part in msg.parts:
+            if SystemPromptPart is not None and isinstance(part, SystemPromptPart):
+                instructions.append({"type": "text", "content": part.content})
 
-        if hasattr(msg, "instructions") and msg.instructions is not None:
-            current_instructions.append(msg.instructions)
+    if current_instructions is not None:
+        instructions.append({"type": "text", "content": current_instructions})
 
-    return permanent_instructions, current_instructions
+    return instructions
 
 
 def _set_input_messages(span: "Span", messages: "list[ModelMessage]") -> None:
@@ -107,15 +88,10 @@ def _set_input_messages(span: "Span", messages: "list[ModelMessage]") -> None:
     if not messages:
         return
 
-    permanent_instructions, current_instructions = _get_system_instructions(messages)
-    if len(permanent_instructions) > 0 or len(current_instructions) > 0:
+    instructions = _get_system_instructions(messages)
+    if instructions:
         span.set_attribute(
-            ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS,
-            json.dumps(
-                _transform_system_instructions(
-                    permanent_instructions, current_instructions
-                )
-            ),
+            ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS, json.dumps(instructions)
         )
 
     try:

@@ -939,6 +939,36 @@ async def test_multiple_agents_concurrent(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "instructions", ["Answer in English", "Answer in French", None]
+)
+async def test_chat_instructions_with_history(sentry_init, capture_items, instructions):
+    sentry_init(
+        integrations=[PydanticAIIntegration()],
+        traces_sample_rate=1.0,
+        data_collection={"gen_ai": {"inputs": True}},
+    )
+    agent = Agent("test", system_prompt="Be concise")
+    first = await agent.run("Hello", instructions="Answer in English")
+    items = capture_items("span")
+
+    await agent.run(
+        "Goodbye", message_history=first.all_messages(), instructions=instructions
+    )
+    sentry_sdk.flush()
+
+    [chat] = [
+        item.payload["attributes"]
+        for item in items
+        if item.payload["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.chat"
+    ]
+    expected = [{"type": "text", "content": "Be concise"}]
+    if instructions:
+        expected.append({"type": "text", "content": instructions})
+    assert json.loads(chat[ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS]) == expected
+
+
+@pytest.mark.asyncio
 async def test_message_history(
     sentry_init,
     capture_items,
