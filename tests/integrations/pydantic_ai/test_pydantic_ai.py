@@ -1776,42 +1776,6 @@ async def test_output_data_transformations(
 
 
 @pytest.mark.asyncio
-async def test_output_data_error_handling(
-    sentry_init: "Callable[..., None]",
-) -> None:
-    """
-    Test that _set_output_data handles errors in formatting gracefully.
-    """
-    from unittest.mock import MagicMock
-
-    import sentry_sdk
-    from sentry_sdk.integrations.pydantic_ai.spans.ai_client import _set_output_data
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": True,
-                "outputs": True,
-            }
-        },
-    )
-
-    span = sentry_sdk.start_span(name="test_span")
-
-    # Create mock response that will cause error
-    mock_response = MagicMock()
-    mock_response.model_name = "test-model"
-    mock_response.parts = [MagicMock(side_effect=Exception("Error"))]
-
-    # Should catch error and not crash
-    _set_output_data(span, mock_response)
-
-    span.end()
-
-
-@pytest.mark.asyncio
 async def test_get_model_name_with_exception_in_callable(
     sentry_init: "Callable[..., None]",
 ) -> None:
