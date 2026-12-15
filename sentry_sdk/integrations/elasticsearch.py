@@ -154,8 +154,10 @@ def _get_request_data(args: "Any", kwargs: "Any") -> "tuple[str, Attributes]":
 
     if path_parts:
         with capture_internal_exceptions():
-            for key, value in path_parts.items():
-                attributes["db.elasticsearch.path_parts.{}".format(key)] = str(value)
+            index = path_parts.get("index")
+            if index:
+                # Comma-separated if the request targets multiple indices
+                attributes[ATTRIBUTE.DB_COLLECTION_NAME] = str(index)
 
     with capture_internal_exceptions():
         # The client only knows which node served a request at the transport

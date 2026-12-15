@@ -80,7 +80,7 @@ def test_breadcrumbs(sentry_init, capture_events, index) -> None:
 
     if HAS_ENDPOINT_METADATA:
         assert crumbs[2]["data"][ATTRIBUTE.DB_OPERATION_NAME] == "search"
-        assert crumbs[2]["data"]["db.elasticsearch.path_parts.index"] == index
+        assert crumbs[2]["data"][ATTRIBUTE.DB_COLLECTION_NAME] == index
 
 
 def test_spans(sentry_init, capture_items, index) -> None:
@@ -117,7 +117,7 @@ def test_spans(sentry_init, capture_items, index) -> None:
     assert search_span["attributes"][ATTRIBUTE.HTTP_REQUEST_METHOD] == "POST"
     if HAS_ENDPOINT_METADATA:
         assert search_span["attributes"][ATTRIBUTE.DB_OPERATION_NAME] == "search"
-        assert search_span["attributes"]["db.elasticsearch.path_parts.index"] == index
+        assert search_span["attributes"][ATTRIBUTE.DB_COLLECTION_NAME] == index
 
 
 @pytest.mark.parametrize(
