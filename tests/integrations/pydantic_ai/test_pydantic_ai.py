@@ -129,6 +129,10 @@ async def test_agent_run_async(
     assert chat_span["attributes"][ATTRIBUTE.GEN_AI_OPERATION_NAME] == "chat"
     assert json.loads(chat_span["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]) == [
         {
+            "role": "system",
+            "content": [{"type": "text", "text": "You are a helpful test assistant."}],
+        },
+        {
             "role": "user",
             "content": [
                 {
@@ -140,7 +144,7 @@ async def test_agent_run_async(
                     "text": "Test input",
                 },
             ],
-        }
+        },
     ]
     assert ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS in chat_span["attributes"]
     assert ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS in chat_span["attributes"]
@@ -212,6 +216,10 @@ async def test_agent_run_inputs(
     assert json.loads(
         chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]
     ) == [
+        {
+            "role": "system",
+            "content": [{"type": "text", "text": "You are a helpful test assistant."}],
+        },
         {"role": "user", "content": user_content},
     ]
     assert json.loads(
@@ -380,6 +388,10 @@ async def test_agent_run_stream(
         chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]
     ) == [
         {
+            "role": "system",
+            "content": [{"type": "text", "text": "You are a helpful test assistant."}],
+        },
+        {
             "role": "user",
             "content": [
                 {
@@ -391,7 +403,7 @@ async def test_agent_run_stream(
                     "text": "Test input",
                 },
             ],
-        }
+        },
     ]
     assert ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS in chat_spans[0]["attributes"]
     # Streaming responses should still have output data
