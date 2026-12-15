@@ -31,7 +31,7 @@ jobs:
         token: ${{ steps.token.outputs.token }}
         fetch-depth: 0
     - name: Prepare release
-      uses: getsentry/craft@e5409592f80c355d192d13124cf2f4359d8fe27f # 3.15.0
+      uses: getsentry/craft@354e856e32aa8e93553639cd4cc532cdaa03a6cb # 3.18.1
       env:
         GITHUB_TOKEN: ${{ steps.token.outputs.token }}
       with:

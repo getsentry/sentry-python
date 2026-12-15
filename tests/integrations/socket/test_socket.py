@@ -84,3 +84,22 @@ def test_span_origin(sentry_init, capture_items):
 
     assert dns_span["attributes"][ATTRIBUTE.SENTRY_OP] == "socket.dns"
     assert dns_span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.socket.socket"
+
+
+def test_ignore_spans_server_attributes(sentry_init, capture_items):
+    sentry_init(
+        integrations=[SocketIntegration()],
+        traces_sample_rate=1.0,
+        ignore_spans=[{"attributes": {ATTRIBUTE.SERVER_PORT: PORT}}],
+    )
+
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name="root"):
+        socket.getaddrinfo("localhost", PORT)
+        socket.create_connection(("localhost", PORT), 10, None).close()
+
+    sentry_sdk.flush()
+
+    (root,) = [item.payload for item in items]
+    assert root["name"] == "root"
