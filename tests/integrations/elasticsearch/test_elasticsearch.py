@@ -147,27 +147,36 @@ def test_query_body(
         traces_sample_rate=1.0,
         data_collection=data_collection,
     )
-    items = capture_items("span")
+    items = capture_items("span", "event")
 
     client = Elasticsearch(ES_URL)
 
     with sentry_sdk.start_span(name="test_segment"):
         client.search(index=index, query={"match": {"title": "hello"}})
+        capture_message("hi")
 
     sentry_sdk.flush()
 
     (span,) = [
         item.payload
         for item in items
-        if item.payload["attributes"].get(ATTRIBUTE.SENTRY_OP) == "db"
+        if item.type == "span"
+        and item.payload["attributes"].get(ATTRIBUTE.SENTRY_OP) == "db"
+    ]
+    (event,) = [item.payload for item in items if item.type == "event"]
+    (crumb,) = [
+        crumb
+        for crumb in event["breadcrumbs"]["values"]
+        if crumb["category"] == "query"
     ]
 
     if expect_query_body:
-        assert json.loads(span["attributes"][ATTRIBUTE.DB_QUERY_TEXT]) == {
-            "query": {"match": {"title": "hello"}}
-        }
+        expected = {"query": {"match": {"title": "hello"}}}
+        assert json.loads(span["attributes"][ATTRIBUTE.DB_QUERY_TEXT]) == expected
+        assert json.loads(crumb["data"][ATTRIBUTE.DB_QUERY_TEXT]) == expected
     else:
         assert ATTRIBUTE.DB_QUERY_TEXT not in span["attributes"]
+        assert ATTRIBUTE.DB_QUERY_TEXT not in crumb["data"]
 
 
 def test_errors_do_not_go_unnoticed(sentry_init, capture_items, index) -> None:
