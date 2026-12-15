@@ -27,14 +27,14 @@ if TYPE_CHECKING:
     from typing import Any, Dict, List, Optional, Union
 
     from pydantic_ai import Agent
-    from pydantic_ai.messages import ModelMessage, SystemPromptPart
+    from pydantic_ai.messages import ModelMessage, ModelResponse, SystemPromptPart
     from pydantic_ai.models import Model
     from pydantic_ai.settings import ModelSettings
 
     from sentry_sdk import _types
 
 try:
-    from pydantic_ai import ModelRequest, ModelResponse
+    from pydantic_ai import ModelRequest
 except ImportError:
     raise DidNotEnable("pydantic-ai not installed")
 
@@ -97,11 +97,9 @@ def _set_input_messages(span: "Span", messages: "list[ModelMessage]") -> None:
 
     try:
         formatted_messages = []
-        content: "List[Dict[str, Any] | str]"
-        message: "Dict[str, Any]"
 
         for msg in messages:
-            if isinstance(msg, ModelRequest):
+            if hasattr(msg, "parts"):
                 for part in msg.parts:
                     role = "user"
                     # Use isinstance checks with proper base classes
@@ -109,20 +107,43 @@ def _set_input_messages(span: "Span", messages: "list[ModelMessage]") -> None:
                         part, SystemPromptPart
                     ):
                         role = "system"
+                    elif (
+                        (TextPart is not None and isinstance(part, TextPart))
+                        or (ThinkingPart is not None and isinstance(part, ThinkingPart))
+                        or (
+                            BaseToolCallPart is not None
+                            and isinstance(part, BaseToolCallPart)
+                        )
+                    ):
+                        role = "assistant"
                     elif BaseToolReturnPart is not None and isinstance(
                         part, BaseToolReturnPart
                     ):
                         role = "tool"
 
-                    content = []
+                    content: "List[Dict[str, Any] | str]" = []
+                    tool_calls = None
                     tool_call_id = None
 
+                    # Handle ToolCallPart (assistant requesting tool use)
+                    if BaseToolCallPart is not None and isinstance(
+                        part, BaseToolCallPart
+                    ):
+                        tool_call_data = {}
+                        if hasattr(part, "tool_name"):
+                            tool_call_data["name"] = part.tool_name
+                        if hasattr(part, "args"):
+                            tool_call_data["arguments"] = safe_serialize(part.args)
+                        if tool_call_data:
+                            tool_calls = [tool_call_data]
                     # Handle ToolReturnPart (tool result)
-                    if BaseToolReturnPart is not None and isinstance(
+                    elif BaseToolReturnPart is not None and isinstance(
                         part, BaseToolReturnPart
                     ):
-                        tool_call_id = part.tool_name
-                        content.append({"type": "text", "text": str(part.content)})
+                        if hasattr(part, "tool_name"):
+                            tool_call_id = part.tool_name
+                        if hasattr(part, "content"):
+                            content.append({"type": "text", "text": str(part.content)})
                     # Handle regular content
                     elif hasattr(part, "content"):
                         if isinstance(part.content, str):
@@ -154,64 +175,16 @@ def _set_input_messages(span: "Span", messages: "list[ModelMessage]") -> None:
                                     content.append(safe_serialize(item))
                         else:
                             content.append({"type": "text", "text": str(part.content)})
-                    if content:
-                        message = {"role": role}
-                        message["content"] = content
+                    # Add message if we have content or tool calls
+                    if content or tool_calls:
+                        message: "Dict[str, Any]" = {"role": role}
+                        if content:
+                            message["content"] = content
+                        if tool_calls:
+                            message["tool_calls"] = tool_calls
                         if tool_call_id:
                             message["tool_call_id"] = tool_call_id
                         formatted_messages.append(message)
-
-            if not isinstance(msg, ModelResponse):
-                continue
-
-            for part in msg.parts:
-                role = "user"
-
-                if (
-                    (TextPart is not None and isinstance(part, TextPart))
-                    or (ThinkingPart is not None and isinstance(part, ThinkingPart))
-                    or (
-                        BaseToolCallPart is not None
-                        and isinstance(part, BaseToolCallPart)
-                    )
-                ):
-                    role = "assistant"
-                elif BaseToolReturnPart is not None and isinstance(
-                    part, BaseToolReturnPart
-                ):
-                    role = "tool"
-
-                content = []
-                tool_calls = None
-                tool_call_id = None
-
-                # Handle ToolCallPart (assistant requesting tool use)
-                if BaseToolCallPart is not None and isinstance(part, BaseToolCallPart):
-                    tool_calls = [
-                        {"name": part.tool_name, "arguments": safe_serialize(part.args)}
-                    ]
-                # Handle ToolReturnPart (tool result)
-                elif BaseToolReturnPart is not None and isinstance(
-                    part, BaseToolReturnPart
-                ):
-                    tool_call_id = part.tool_name
-                    content.append({"type": "text", "text": str(part.content)})
-                # Handle regular content
-                elif hasattr(part, "content"):
-                    if isinstance(part.content, str):
-                        content.append({"type": "text", "text": part.content})
-                    else:
-                        content.append({"type": "text", "text": str(part.content)})
-                # Add message if we have content or tool calls
-                if content or tool_calls:
-                    message = {"role": role}
-                    if content:
-                        message["content"] = content
-                    if tool_calls:
-                        message["tool_calls"] = tool_calls
-                    if tool_call_id:
-                        message["tool_call_id"] = tool_call_id
-                    formatted_messages.append(message)
 
         if formatted_messages:
             normalized_messages = normalize_message_roles(formatted_messages)
