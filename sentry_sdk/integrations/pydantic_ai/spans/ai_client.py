@@ -62,45 +62,22 @@ except ImportError:
     ThinkingPart = None  # type: ignore[misc,assignment]
 
 
-def _transform_system_instructions(
-    permanent_instructions: "list[SystemPromptPart]",
-    current_instructions: "list[str]",
-) -> "list[_types.TextPart]":
-    text_parts: "list[_types.TextPart]" = [
-        {
-            "type": "text",
-            "content": instruction.content,
-        }
-        for instruction in permanent_instructions
-    ]
-
-    text_parts.extend(
-        {
-            "type": "text",
-            "content": instruction,
-        }
-        for instruction in current_instructions
-    )
-
-    return text_parts
-
-
 def _get_system_instructions(
     messages: "list[ModelMessage]",
-) -> "tuple[list[SystemPromptPart], list[str]]":
-    permanent_instructions = []
-    current_instructions = []
-
-    for msg in messages:
-        if hasattr(msg, "parts"):
-            for part in msg.parts:
-                if SystemPromptPart is not None and isinstance(part, SystemPromptPart):
-                    permanent_instructions.append(part)
-
-        if hasattr(msg, "instructions") and msg.instructions is not None:
-            current_instructions.append(msg.instructions)
-
-    return permanent_instructions, current_instructions
+) -> "Optional[str]":
+    """
+    Mirrors pydantic-ai's lookup of the instructions in the current request:
+    https://github.com/pydantic/pydantic-ai/blob/5750cd69b8eab08a4b818dbf7e908ae4d069ef34/pydantic_ai_slim/pydantic_ai/_instrumentation.py#L1509-L1520
+    """
+    requests_seen = 0
+    for msg in reversed(messages):
+        if isinstance(msg, ModelRequest):
+            if msg.instructions is not None:
+                return msg.instructions
+            requests_seen += 1
+            if requests_seen == 2:
+                break
+    return None
 
 
 def _set_input_messages(span: "Span", messages: "list[ModelMessage]") -> None:
@@ -111,15 +88,11 @@ def _set_input_messages(span: "Span", messages: "list[ModelMessage]") -> None:
     if not messages:
         return
 
-    permanent_instructions, current_instructions = _get_system_instructions(messages)
-    if len(permanent_instructions) > 0 or len(current_instructions) > 0:
+    instructions = _get_system_instructions(messages)
+    if instructions is not None:
         span.set_attribute(
             ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS,
-            json.dumps(
-                _transform_system_instructions(
-                    permanent_instructions, current_instructions
-                )
-            ),
+            json.dumps([{"type": "text", "content": instructions}]),
         )
 
     try:
@@ -135,7 +108,7 @@ def _set_input_messages(span: "Span", messages: "list[ModelMessage]") -> None:
                     if SystemPromptPart is not None and isinstance(
                         part, SystemPromptPart
                     ):
-                        continue
+                        role = "system"
                     elif BaseToolReturnPart is not None and isinstance(
                         part, BaseToolReturnPart
                     ):
