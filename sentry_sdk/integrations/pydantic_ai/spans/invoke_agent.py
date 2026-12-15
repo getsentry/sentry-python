@@ -14,10 +14,6 @@ from ..consts import SPAN_ORIGIN
 from ..utils import (
     _set_agent_data,
 )
-from .utils import (
-    _serialize_binary_content_item,
-    _serialize_image_url_item,
-)
 
 if TYPE_CHECKING:
     from typing import Any, Optional, Sequence, Union
@@ -107,9 +103,16 @@ def invoke_agent_span(
                 if isinstance(item, str):
                     content.append({"text": item, "type": "text"})
                 elif ImageUrl is not None and isinstance(item, ImageUrl):
-                    content.append(_serialize_image_url_item(item))
+                    content.append(
+                        {"type": "uri", "modality": "image", "uri": item.url}
+                    )
                 elif BinaryContent is not None and isinstance(item, BinaryContent):
-                    content.append(_serialize_binary_content_item(item))
+                    content.append(
+                        {
+                            "type": "blob",
+                            "mime_type": item.media_type,
+                        }
+                    )
             if content:
                 messages.append(
                     {
