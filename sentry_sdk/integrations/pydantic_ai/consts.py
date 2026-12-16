@@ -1,7 +1,5 @@
-from importlib.metadata import PackageNotFoundError, version
-
 from sentry_sdk.integrations import DidNotEnable
-from sentry_sdk.utils import parse_version
+from sentry_sdk.utils import package_version
 
 try:
     from opentelemetry.metrics import NoOpMeterProvider
@@ -12,10 +10,7 @@ except ImportError:
 
 SPAN_ORIGIN = "auto.ai.pydantic_ai"
 
-try:
-    PYDANTIC_AI_VERSION = parse_version(version("pydantic-ai-slim"))
-except PackageNotFoundError:
-    PYDANTIC_AI_VERSION = None
+PYDANTIC_AI_VERSION = package_version("pydantic-ai-slim")
 
 try:
     OTEL_INSTRUMENTATION_SETTINGS = InstrumentationSettings(
