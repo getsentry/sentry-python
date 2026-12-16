@@ -1,7 +1,7 @@
 import asyncio
 import json
 from collections.abc import Callable, Iterator
-from typing import Annotated
+from typing import Annotated, Optional
 
 import pytest
 from pydantic import Field
@@ -13,7 +13,10 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelResponse,
 )
+from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.models.test import TestModel
+from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RequestUsage
 from sentry_conventions.attributes import ATTRIBUTE
 
@@ -26,12 +29,26 @@ from tests.conftest import UnwrappedItem
 PYDANTIC_AI_VERSION = package_version("pydantic-ai")
 
 
+class FinishReasonTestModel(TestModel):
+    async def request(
+        self,
+        messages: "list[ModelMessage]",
+        model_settings: "Optional[ModelSettings]",
+        model_request_parameters: "ModelRequestParameters",
+    ) -> "ModelResponse":
+        response = await super().request(
+            messages, model_settings, model_request_parameters
+        )
+        response.finish_reason = "stop"
+        return response
+
+
 @pytest.fixture
 def get_test_agent() -> "Callable[[], Agent[None, str]]":
     def inner() -> "Agent[None, str]":
         """Create a test agent with model settings."""
         return Agent(
-            "test",
+            FinishReasonTestModel(),
             name="test_agent",
             system_prompt="You are a helpful test assistant.",
         )
@@ -310,6 +327,9 @@ def test_agent_run_sync(
         if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.chat"
     ]
     assert len(chat_spans) == 1
+    assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_FINISH_REASONS] == [
+        "stop"
+    ]
 
 
 def test_agent_run_sync_model_error(
