@@ -294,3 +294,23 @@ def test_span_origin(sentry_init, capture_items):
         set_span["attributes"][ATTRIBUTE.DB_QUERY_TEXT] == "SET 'somekey' 'somevalue'"
     )
     assert pipeline_span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.db.redis"
+
+
+def test_ignore_spans_client_attributes(sentry_init, capture_items):
+    sentry_init(
+        traces_sample_rate=1.0,
+        integrations=[RedisIntegration()],
+        ignore_spans=[{"attributes": {ATTRIBUTE.DB_OPERATION_NAME: "SET"}}],
+    )
+
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name="custom parent"):
+        connection = FakeRedis()
+        connection.set("foo", "bar")
+        connection.get("foo")
+
+    sentry_sdk.flush()
+
+    span_names = [item.payload["name"] for item in items]
+    assert span_names == ["GET 'foo'", "custom parent"]

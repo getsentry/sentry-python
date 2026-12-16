@@ -99,3 +99,25 @@ async def test_async_span_origin(sentry_init, capture_items):
     assert parent_span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "manual"
     assert set_span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.db.redis"
     assert pipeline_span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.db.redis"
+
+
+@pytest.mark.asyncio
+async def test_async_ignore_spans_client_attributes(sentry_init, capture_items):
+    sentry_init(
+        integrations=[RedisIntegration()],
+        traces_sample_rate=1.0,
+        ignore_spans=[{"attributes": {ATTRIBUTE.DB_OPERATION_NAME: "SET"}}],
+    )
+
+    connection = FakeRedis()
+
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name="custom parent"):
+        await connection.set("foo", "bar")
+        await connection.get("foo")
+
+    sentry_sdk.flush()
+
+    span_names = [item.payload["name"] for item in items]
+    assert span_names == ["GET 'foo'", "custom parent"]
