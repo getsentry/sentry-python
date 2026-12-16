@@ -145,20 +145,32 @@ def ai_client_context(
     if not settings and agent and hasattr(agent, "model_settings"):
         settings = agent.model_settings
 
-    if settings and isinstance(settings, dict):
-        settings_map = {
-            "max_tokens": ATTRIBUTE.GEN_AI_REQUEST_MAX_TOKENS,
-            "temperature": ATTRIBUTE.GEN_AI_REQUEST_TEMPERATURE,
-            "top_p": ATTRIBUTE.GEN_AI_REQUEST_TOP_P,
-            "frequency_penalty": ATTRIBUTE.GEN_AI_REQUEST_FREQUENCY_PENALTY,
-            "presence_penalty": ATTRIBUTE.GEN_AI_REQUEST_PRESENCE_PENALTY,
-        }
+    if isinstance(settings, dict):
+        max_tokens = settings.get("max_tokens")
+        if max_tokens is not None:
+            context.span.set_attribute(ATTRIBUTE.GEN_AI_REQUEST_MAX_TOKENS, max_tokens)
 
-        # ModelSettings is a TypedDict (dict at runtime), so use dict access
-        for setting_name, spandata_key in settings_map.items():
-            value = settings.get(setting_name)
-            if value is not None:
-                context.span.set_attribute(spandata_key, value)  # type: ignore[arg-type]
+        temperature = settings.get("temperature")
+        if temperature is not None:
+            context.span.set_attribute(
+                ATTRIBUTE.GEN_AI_REQUEST_TEMPERATURE, temperature
+            )
+
+        top_p = settings.get("top_p")
+        if top_p is not None:
+            context.span.set_attribute(ATTRIBUTE.GEN_AI_REQUEST_TOP_P, top_p)
+
+        frequency_penalty = settings.get("frequency_penalty")
+        if frequency_penalty is not None:
+            context.span.set_attribute(
+                ATTRIBUTE.GEN_AI_REQUEST_FREQUENCY_PENALTY, frequency_penalty
+            )
+
+        presence_penalty = settings.get("presence_penalty")
+        if presence_penalty is not None:
+            context.span.set_attribute(
+                ATTRIBUTE.GEN_AI_REQUEST_PRESENCE_PENALTY, presence_penalty
+            )
 
     _set_available_tools(context.span, agent)
 
