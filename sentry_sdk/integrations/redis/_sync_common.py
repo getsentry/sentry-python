@@ -31,7 +31,7 @@ def patch_redis_pipeline(
     pipeline_cls: "Any",
     is_cluster: bool,
     get_command_args_fn: "Any",
-    set_db_data_fn: "Callable[[Span, Any], None]",
+    get_db_attributes_fn: "Callable[[Any], Attributes]",
 ) -> None:
     old_execute = pipeline_cls.execute
 
@@ -55,18 +55,20 @@ def patch_redis_pipeline(
         if sentry_sdk.get_current_span() is None:
             return old_execute(self, *args, **kwargs)
 
+        db_attributes: "Attributes" = {}
+        with capture_internal_exceptions():
+            db_attributes = get_db_attributes_fn(self)
+
         span = sentry_sdk.start_span(
             name="redis.pipeline.execute",
             attributes={
+                **db_attributes,
                 ATTRIBUTE.SENTRY_ORIGIN: SPAN_ORIGIN,
                 ATTRIBUTE.SENTRY_OP: OP.DB_QUERY,
             },
         )
 
         with span:
-            with capture_internal_exceptions():
-                set_db_data_fn(span, self)
-
             return old_execute(self, *args, **kwargs)
 
     pipeline_cls.execute = sentry_patched_execute
@@ -75,7 +77,7 @@ def patch_redis_pipeline(
 def patch_redis_client(
     cls: "Any",
     is_cluster: bool,
-    set_db_data_fn: "Callable[[Span, Any], None]",
+    get_db_attributes_fn: "Callable[[Any], Attributes]",
 ) -> None:
     """
     This function can be used to instrument custom redis client classes or
@@ -143,6 +145,8 @@ def patch_redis_client(
             additional_db_span_attributes[ATTRIBUTE.DB_QUERY_TEXT] = _get_safe_command(
                 name, args
             )
+        with capture_internal_exceptions():
+            additional_db_span_attributes.update(get_db_attributes_fn(self))
         additional_db_span_attributes.update(_get_client_attributes(name, args))
 
         db_span = sentry_sdk.start_span(
@@ -153,8 +157,6 @@ def patch_redis_client(
                 **additional_db_span_attributes,
             },
         )
-
-        set_db_data_fn(db_span, self)
 
         value = old_execute_command(self, name, *args, **kwargs)
 

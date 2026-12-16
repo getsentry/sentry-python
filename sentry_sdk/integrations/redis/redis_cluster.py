@@ -11,9 +11,10 @@ from sentry_sdk.integrations.redis._sync_common import (
     patch_redis_client,
     patch_redis_pipeline,
 )
-from sentry_sdk.integrations.redis.modules.queries import _set_db_data_on_span
+from sentry_sdk.integrations.redis.modules.queries import (
+    _get_db_attributes_from_connection_params,
+)
 from sentry_sdk.integrations.redis.utils import _parse_rediscluster_command
-from sentry_sdk.utils import capture_internal_exceptions
 
 if TYPE_CHECKING:
     from typing import Any
@@ -26,42 +27,38 @@ if TYPE_CHECKING:
         RedisCluster as AsyncRedisCluster,
     )
 
-    from sentry_sdk.traces import Span
+    from sentry_sdk._types import Attributes
 
 
-def _set_async_cluster_db_data(
-    span: "Span",
+def _get_async_cluster_db_attributes(
     async_redis_cluster_instance: "AsyncRedisCluster[Any]",
-) -> None:
+) -> "Attributes":
     default_node = async_redis_cluster_instance.get_default_node()
     if default_node is not None and default_node.connection_kwargs is not None:
-        _set_db_data_on_span(span, default_node.connection_kwargs)
+        return _get_db_attributes_from_connection_params(default_node.connection_kwargs)
+
+    return {}
 
 
-def _set_async_cluster_pipeline_db_data(
-    span: "Span",
+def _get_async_cluster_pipeline_db_attributes(
     async_redis_cluster_pipeline_instance: "AsyncClusterPipeline[Any]",
-) -> None:
-    with capture_internal_exceptions():
-        client = getattr(async_redis_cluster_pipeline_instance, "cluster_client", None)
-        if client is None:
-            # In older redis-py versions, the AsyncClusterPipeline had a `_client`
-            # attr but it is private so potentially problematic and mypy does not
-            # recognize it - see
-            # https://github.com/redis/redis-py/blame/v5.0.0/redis/asyncio/cluster.py#L1386
-            client = (
-                async_redis_cluster_pipeline_instance._client  # type: ignore[attr-defined]
-            )
-
-        _set_async_cluster_db_data(
-            span,
-            client,
+) -> "Attributes":
+    client = getattr(async_redis_cluster_pipeline_instance, "cluster_client", None)
+    if client is None:
+        # In older redis-py versions, the AsyncClusterPipeline had a `_client`
+        # attr but it is private so potentially problematic and mypy does not
+        # recognize it - see
+        # https://github.com/redis/redis-py/blame/v5.0.0/redis/asyncio/cluster.py#L1386
+        client = (
+            async_redis_cluster_pipeline_instance._client  # type: ignore[attr-defined]
         )
 
+    return _get_async_cluster_db_attributes(client)
 
-def _set_cluster_db_data(
-    span: "Span", redis_cluster_instance: "RedisCluster[Any]"
-) -> None:
+
+def _get_cluster_db_attributes(
+    redis_cluster_instance: "RedisCluster[Any]",
+) -> "Attributes":
     default_node = redis_cluster_instance.get_default_node()
 
     if default_node is not None:
@@ -69,7 +66,9 @@ def _set_cluster_db_data(
             "host": default_node.host,
             "port": default_node.port,
         }
-        _set_db_data_on_span(span, connection_params)
+        return _get_db_attributes_from_connection_params(connection_params)
+
+    return {}
 
 
 def _patch_redis_cluster() -> None:
@@ -82,13 +81,13 @@ def _patch_redis_cluster() -> None:
         patch_redis_client(
             RedisCluster,
             is_cluster=True,
-            set_db_data_fn=_set_cluster_db_data,
+            get_db_attributes_fn=_get_cluster_db_attributes,
         )
         patch_redis_pipeline(
             cluster.ClusterPipeline,
             is_cluster=True,
             get_command_args_fn=_parse_rediscluster_command,
-            set_db_data_fn=_set_cluster_db_data,
+            get_db_attributes_fn=_get_cluster_db_attributes,
         )
 
     try:
@@ -104,11 +103,11 @@ def _patch_redis_cluster() -> None:
         patch_redis_async_client(
             async_cluster.RedisCluster,
             is_cluster=True,
-            set_db_data_fn=_set_async_cluster_db_data,
+            get_db_attributes_fn=_get_async_cluster_db_attributes,
         )
         patch_redis_async_pipeline(
             async_cluster.ClusterPipeline,
             is_cluster=True,
             get_command_args_fn=_parse_rediscluster_command,
-            set_db_data_fn=_set_async_cluster_pipeline_db_data,
+            get_db_attributes_fn=_get_async_cluster_pipeline_db_attributes,
         )
