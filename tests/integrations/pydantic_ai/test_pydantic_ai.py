@@ -53,6 +53,9 @@ def get_test_agent_with_settings() -> "Callable[[], Agent[None, str]]":
                 temperature=0.7,
                 max_tokens=100,
                 top_p=0.9,
+                top_k=40,
+                seed=12345,
+                thinking="high",
             ),
         )
 
@@ -788,6 +791,11 @@ async def test_model_settings(
     assert chat_span["attributes"].get(ATTRIBUTE.GEN_AI_REQUEST_TEMPERATURE) == 0.7
     assert chat_span["attributes"].get(ATTRIBUTE.GEN_AI_REQUEST_MAX_TOKENS) == 100
     assert chat_span["attributes"].get(ATTRIBUTE.GEN_AI_REQUEST_TOP_P) == 0.9
+    assert chat_span["attributes"].get(ATTRIBUTE.GEN_AI_REQUEST_TOP_K) == 40
+    assert chat_span["attributes"].get(ATTRIBUTE.GEN_AI_REQUEST_SEED) == 12345
+    assert (
+        chat_span["attributes"].get(ATTRIBUTE.GEN_AI_REQUEST_REASONING_LEVEL) == "high"
+    )
 
 
 @pytest.mark.asyncio
