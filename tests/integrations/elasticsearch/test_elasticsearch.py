@@ -10,6 +10,7 @@ docker run -d -p 9200:9200 --name elasticsearch-test --rm \
 import json
 import os
 import uuid
+from typing import TYPE_CHECKING
 
 import pytest
 from elasticsearch import AsyncElasticsearch, Elasticsearch, NotFoundError
@@ -20,12 +21,15 @@ from sentry_sdk import capture_message
 from sentry_sdk.integrations.elasticsearch import ElasticsearchIntegration
 from tests.conftest import ApproxDict
 
+if TYPE_CHECKING:
+    from typing import Any, Iterator
+
 ES_HOST = os.environ.get("SENTRY_PYTHON_TEST_ES_HOST", "localhost")
 ES_URL = "http://{}:9200".format(ES_HOST)
 
 
 @pytest.fixture
-def index():
+def index() -> "Iterator[str]":
     client = Elasticsearch(ES_URL)
     index = "sentry-test-{}".format(uuid.uuid4().hex[:8])
     client.indices.create(index=index)
@@ -33,7 +37,7 @@ def index():
     client.options(ignore_status=404).indices.delete(index=index)
 
 
-def test_breadcrumbs(sentry_init, capture_events, index) -> None:
+def test_breadcrumbs(sentry_init: "Any", capture_events: "Any", index: str) -> None:
     sentry_init(integrations=[ElasticsearchIntegration()])
     events = capture_events()
 
@@ -70,7 +74,7 @@ def test_breadcrumbs(sentry_init, capture_events, index) -> None:
     assert crumbs[2]["data"][ATTRIBUTE.DB_COLLECTION_NAME] == index
 
 
-def test_spans(sentry_init, capture_items, index) -> None:
+def test_spans(sentry_init: "Any", capture_items: "Any", index: str) -> None:
     sentry_init(integrations=[ElasticsearchIntegration()], traces_sample_rate=1.0)
     items = capture_items("span")
 
@@ -119,7 +123,11 @@ def test_spans(sentry_init, capture_items, index) -> None:
     ],
 )
 def test_query_body(
-    sentry_init, capture_items, index, data_collection, expect_query_body
+    sentry_init: "Any",
+    capture_items: "Any",
+    index: str,
+    data_collection: "dict[str, Any]",
+    expect_query_body: bool,
 ) -> None:
     sentry_init(
         integrations=[ElasticsearchIntegration()],
@@ -158,7 +166,7 @@ def test_query_body(
         assert ATTRIBUTE.DB_QUERY_TEXT not in crumb["data"]
 
 
-def test_errors(sentry_init, capture_items, index) -> None:
+def test_errors(sentry_init: "Any", capture_items: "Any", index: str) -> None:
     sentry_init(integrations=[ElasticsearchIntegration()], traces_sample_rate=1.0)
     items = capture_items("span")
 
@@ -181,7 +189,9 @@ def test_errors(sentry_init, capture_items, index) -> None:
 
 
 @pytest.mark.asyncio
-async def test_async_breadcrumbs(sentry_init, capture_events, index) -> None:
+async def test_async_breadcrumbs(
+    sentry_init: "Any", capture_events: "Any", index: str
+) -> None:
     sentry_init(integrations=[ElasticsearchIntegration()])
     events = capture_events()
 
@@ -219,7 +229,9 @@ async def test_async_breadcrumbs(sentry_init, capture_events, index) -> None:
 
 
 @pytest.mark.asyncio
-async def test_async_spans(sentry_init, capture_items, index) -> None:
+async def test_async_spans(
+    sentry_init: "Any", capture_items: "Any", index: str
+) -> None:
     sentry_init(integrations=[ElasticsearchIntegration()], traces_sample_rate=1.0)
     items = capture_items("span")
 
