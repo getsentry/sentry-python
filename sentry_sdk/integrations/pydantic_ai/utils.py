@@ -1,19 +1,22 @@
+import itertools
+import json
 from typing import TYPE_CHECKING
 
 from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.traces import Span
-from sentry_sdk.utils import (
-    event_from_exception,
-    safe_serialize,
-)
+from sentry_sdk.utils import event_from_exception
+
+from .consts import PYDANTIC_AI_VERSION
 
 if TYPE_CHECKING:
     from typing import Any, Optional, Union
 
     from pydantic_ai import Agent
-    from pydantic_ai.models import AbstractModel, Model
+    from pydantic_ai.models import AbstractModel, Model, ModelRequestParameters
+
+    from sentry_sdk._types import ToolDefinition
 
 
 def _set_agent_data(span: "Span", agent: "Optional[Agent]") -> None:
@@ -54,47 +57,49 @@ def _get_model_name(
         return str(model_obj)
 
 
-def _set_available_tools(span: "Span", agent: "Optional[Agent[Any, Any]]") -> None:
-    """Set available tools data on a span from an agent's function toolset.
-
-    Args:
-        span: The span to set data on
-        agent: Agent object with _function_toolset attribute
-    """
-    if not agent or not hasattr(agent, "_function_toolset"):
+def _set_available_tools(
+    span: "Span", model_request_parameters: "ModelRequestParameters"
+) -> None:
+    if not sentry_sdk.get_client().options["data_collection"]["gen_ai"]["inputs"]:
         return
 
-    client_options = sentry_sdk.get_client().options
-    if not client_options["data_collection"]["gen_ai"]["inputs"]:
-        return
+    has_tool_visibility = PYDANTIC_AI_VERSION is not None and PYDANTIC_AI_VERSION >= (
+        2,
+        26,
+    )
 
-    try:
-        tools = []
-        # Get tools from the function toolset
-        if hasattr(agent._function_toolset, "tools"):
-            for tool_name, tool in agent._function_toolset.tools.items():
-                tool_info: "dict[str, Any]" = {"name": tool_name}
+    all_tools = itertools.chain(
+        model_request_parameters.function_tools or [],
+        model_request_parameters.output_tools or [],
+    )
 
-                # Add description from function_schema if available
-                if hasattr(tool, "function_schema"):
-                    schema = tool.function_schema
-                    if getattr(schema, "description", None):
-                        tool_info["description"] = schema.description
+    tool_definitions: "list[ToolDefinition]" = []
+    for tool in all_tools:
+        # See https://github.com/pydantic/pydantic-ai/blob/6e2387547f9c478ea4f796399e025f48d63bc655/pydantic_ai_slim/pydantic_ai/_instrumentation.py#L1033-L1038
+        if (
+            has_tool_visibility
+            and model_request_parameters.visibility_of(tool.name) == "withheld"
+        ):
+            continue
 
-                    # Add parameters from json_schema
-                    if getattr(schema, "json_schema", None):
-                        tool_info["parameters"] = schema.json_schema
+        tool_definition: "ToolDefinition" = {"type": "function", "name": tool.name}
+        if tool.description:
+            tool_definition["description"] = tool.description
+        if tool.parameters_json_schema:
+            tool_definition["parameters"] = tool.parameters_json_schema
+        tool_definitions.append(tool_definition)
 
-                tools.append(tool_info)
+    if PYDANTIC_AI_VERSION is not None and PYDANTIC_AI_VERSION >= (1, 95):
+        server_side_tools = model_request_parameters.native_tools
+    else:
+        server_side_tools = model_request_parameters.builtin_tools  # type: ignore[attr-defined]
+    for server_side_tool in server_side_tools:
+        tool_definitions.append({"type": server_side_tool.kind})
 
-        if tools:
-            span.set_attribute(
-                ATTRIBUTE.GEN_AI_REQUEST_AVAILABLE_TOOLS, safe_serialize(tools)
-            )
-
-    except Exception:
-        # If we can't extract tools, just skip it
-        pass
+    if tool_definitions:
+        span.set_attribute(
+            ATTRIBUTE.GEN_AI_TOOL_DEFINITIONS, json.dumps(tool_definitions)
+        )
 
 
 def _capture_exception(exc: "Any", handled: bool = False) -> None:

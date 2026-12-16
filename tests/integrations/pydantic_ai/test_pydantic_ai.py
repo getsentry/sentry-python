@@ -4,7 +4,7 @@ from collections.abc import Callable, Iterator
 from typing import Annotated, Optional
 
 import pytest
-from pydantic import Field
+from pydantic import BaseModel, Field
 from pydantic_ai import Agent, AgentRunResult
 from pydantic_ai.exceptions import ModelRetry, UnexpectedModelBehavior
 from pydantic_ai.messages import (
@@ -12,6 +12,7 @@ from pydantic_ai.messages import (
     ImageUrl,
     ModelMessage,
     ModelResponse,
+    ToolCallPart,
 )
 from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.models.function import AgentInfo, FunctionModel
@@ -545,14 +546,11 @@ async def test_agent_with_tools(
     assert ATTRIBUTE.GEN_AI_TOOL_CALL_ARGUMENTS in tool_span["attributes"]
     assert ATTRIBUTE.GEN_AI_TOOL_CALL_RESULT in tool_span["attributes"]
 
-    # Check chat spans have available_tools
     for chat_span in chat_spans:
-        assert ATTRIBUTE.GEN_AI_REQUEST_AVAILABLE_TOOLS in chat_span["attributes"]
-        available_tools_str = chat_span["attributes"][
-            ATTRIBUTE.GEN_AI_REQUEST_AVAILABLE_TOOLS
-        ]
-        # Available tools is serialized as a string
-        assert "add_numbers" in available_tools_str
+        (tool_definition,) = json.loads(
+            chat_span["attributes"][ATTRIBUTE.GEN_AI_TOOL_DEFINITIONS]
+        )
+        assert tool_definition["name"] == "add_numbers"
 
 
 @pytest.mark.parametrize(
@@ -644,15 +642,11 @@ async def test_agent_with_tool_model_retry(
     assert ATTRIBUTE.GEN_AI_TOOL_CALL_ARGUMENTS in tool_span["attributes"]
     assert ATTRIBUTE.GEN_AI_TOOL_CALL_RESULT in tool_span["attributes"]
 
-    # Check chat spans have available_tools
     for chat_span in chat_spans:
-        assert ATTRIBUTE.GEN_AI_REQUEST_AVAILABLE_TOOLS in chat_span["attributes"]
-        available_tools_str = chat_span["attributes"][
-            ATTRIBUTE.GEN_AI_REQUEST_AVAILABLE_TOOLS
-        ]
-
-        # Available tools is serialized as a string
-        assert "add_numbers" in available_tools_str
+        (tool_definition,) = json.loads(
+            chat_span["attributes"][ATTRIBUTE.GEN_AI_TOOL_DEFINITIONS]
+        )
+        assert tool_definition["name"] == "add_numbers"
 
 
 @pytest.mark.parametrize(
@@ -714,14 +708,10 @@ async def test_agent_with_tool_validation_error(
         if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.chat"
     ]
 
-    # Check chat spans have available_tools
-    assert ATTRIBUTE.GEN_AI_REQUEST_AVAILABLE_TOOLS in chat_spans[0]["attributes"]
-    available_tools_str = chat_spans[0]["attributes"][
-        ATTRIBUTE.GEN_AI_REQUEST_AVAILABLE_TOOLS
-    ]
-
-    # Available tools is serialized as a string
-    assert "add_numbers" in available_tools_str
+    (tool_definition,) = json.loads(
+        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_TOOL_DEFINITIONS]
+    )
+    assert tool_definition["name"] == "add_numbers"
 
 
 @pytest.mark.asyncio
@@ -1346,45 +1336,103 @@ async def test_agent_data_from_scope(
 
 
 @pytest.mark.asyncio
-async def test_available_tools_without_description(
+async def test_tool_definitions(
     sentry_init: "Callable[..., None]",
     capture_items: "Callable[..., list[UnwrappedItem]]",
-    get_test_agent: "Callable[[], Agent[None, str]]",
 ) -> None:
-    """
-    Test that available tools are captured even when description is missing.
-    """
     sentry_init(
         integrations=[PydanticAIIntegration()],
         traces_sample_rate=1.0,
+        data_collection={"gen_ai": {"inputs": True}},
     )
 
-    test_agent = get_test_agent()
+    class Weather(BaseModel):
+        """The weather in a location."""
 
-    @test_agent.tool_plain
+        temperature: float
+
+    def model(messages: "list[ModelMessage]", info: "AgentInfo") -> ModelResponse:
+        return ModelResponse(
+            parts=[ToolCallPart("final_result", {"temperature": 20.0})]
+        )
+
+    agent: "Agent[None, Weather]"
+    assert PYDANTIC_AI_VERSION is not None
+    if PYDANTIC_AI_VERSION >= (1, 95):
+        from pydantic_ai.capabilities import NativeTool
+        from pydantic_ai.native_tools import WebSearchTool
+
+        agent = Agent(
+            FunctionModel(model),
+            output_type=Weather,
+            capabilities=[NativeTool(WebSearchTool())],
+        )
+    else:
+        from pydantic_ai.builtin_tools import (  # type: ignore[import-not-found,no-redef]
+            WebSearchTool,
+        )
+
+        agent = Agent(  # type: ignore[call-overload]
+            FunctionModel(model),
+            output_type=Weather,
+            builtin_tools=[WebSearchTool()],
+        )
+
+    @agent.tool_plain
+    def get_weather(location: str) -> str:
+        """Get the current weather in a given location."""
+        return "sunny"
+
+    @agent.tool_plain
     def tool_without_desc(x: int) -> int:
-        # No docstring = no description
         return x * 2
 
     items = capture_items("span")
 
-    await test_agent.run("Use the tool with 5")
+    await agent.run("What is the weather in Vienna?")
 
     sentry_sdk.flush()
-    spans = [item.payload for item in items]
+    (chat_span,) = (
+        item.payload
+        for item in items
+        if item.payload["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.chat"
+    )
 
-    chat_spans = [
-        s
-        for s in spans
-        if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.chat"
+    assert json.loads(chat_span["attributes"][ATTRIBUTE.GEN_AI_TOOL_DEFINITIONS]) == [
+        {
+            "type": "function",
+            "name": "get_weather",
+            "description": "Get the current weather in a given location.",
+            "parameters": {
+                "additionalProperties": False,
+                "properties": {"location": {"type": "string"}},
+                "required": ["location"],
+                "type": "object",
+            },
+        },
+        {
+            "type": "function",
+            "name": "tool_without_desc",
+            "parameters": {
+                "additionalProperties": False,
+                "properties": {"x": {"type": "integer"}},
+                "required": ["x"],
+                "type": "object",
+            },
+        },
+        {
+            "type": "function",
+            "name": "final_result",
+            "description": "The weather in a location.",
+            "parameters": {
+                "properties": {"temperature": {"type": "number"}},
+                "required": ["temperature"],
+                "title": "Weather",
+                "type": "object",
+            },
+        },
+        {"type": "web_search"},
     ]
-    if chat_spans:
-        chat_span = chat_spans[0]
-        if ATTRIBUTE.GEN_AI_REQUEST_AVAILABLE_TOOLS in chat_span["attributes"]:
-            tools_str = chat_span["attributes"][
-                ATTRIBUTE.GEN_AI_REQUEST_AVAILABLE_TOOLS
-            ]
-            assert "tool_without_desc" in tools_str
 
 
 @pytest.mark.asyncio
@@ -1466,35 +1514,6 @@ async def test_agent_without_name(
     spans = [item.payload for item in items]
 
     assert "invoke_agent" in spans[1]["name"]
-
-
-@pytest.mark.asyncio
-async def test_available_tools_error_handling(
-    sentry_init: "Callable[..., None]",
-) -> None:
-    """
-    Test that _set_available_tools handles errors gracefully.
-    """
-    from unittest.mock import MagicMock
-
-    import sentry_sdk
-    from sentry_sdk.integrations.pydantic_ai.utils import _set_available_tools
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-    )
-
-    span = sentry_sdk.start_span(name="test_span")
-
-    # Create mock agent with invalid toolset
-    mock_agent = MagicMock()
-    mock_agent._function_toolset.tools.items.side_effect = Exception("Error")
-
-    # Should not raise, error is caught internally
-    _set_available_tools(span, mock_agent)
-
-    span.end()
 
 
 @pytest.mark.asyncio
@@ -1666,70 +1685,6 @@ async def test_get_model_name_with_none(
 
     # Should return None
     assert result is None
-
-
-@pytest.mark.asyncio
-async def test_set_available_tools_without_toolset(
-    sentry_init: "Callable[..., None]",
-) -> None:
-    """
-    Test that _set_available_tools handles agent without toolset.
-    """
-    from unittest.mock import MagicMock
-
-    import sentry_sdk
-    from sentry_sdk.integrations.pydantic_ai.utils import _set_available_tools
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-    )
-
-    span = sentry_sdk.start_span(name="test_span")
-
-    # Create agent without _function_toolset
-    mock_agent = MagicMock()
-    del mock_agent._function_toolset
-
-    # Should handle gracefully
-    _set_available_tools(span, mock_agent)
-
-    span.end()
-
-
-@pytest.mark.asyncio
-async def test_set_available_tools_with_schema(
-    sentry_init: "Callable[..., None]",
-) -> None:
-    """
-    Test that _set_available_tools extracts tool schema correctly.
-    """
-    from unittest.mock import MagicMock
-
-    import sentry_sdk
-    from sentry_sdk.integrations.pydantic_ai.utils import _set_available_tools
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-    )
-
-    span = sentry_sdk.start_span(name="test_span")
-
-    # Create agent with toolset containing schema
-    mock_agent = MagicMock()
-    mock_tool = MagicMock()
-    mock_schema = MagicMock()
-    mock_schema.description = "Test tool description"
-    mock_schema.json_schema = {"type": "object", "properties": {}}
-    mock_tool.function_schema = mock_schema
-
-    mock_agent._function_toolset.tools = {"test_tool": mock_tool}
-
-    # Should extract schema
-    _set_available_tools(span, mock_agent)
-
-    span.end()
 
 
 @pytest.mark.asyncio
@@ -2008,7 +1963,7 @@ async def test_ai_client_span_with_streaming_flag(
     scope._contexts["pydantic_ai_agent"] = {"_streaming": True}
 
     # Create ai_client span
-    span = ai_client_context([], None, None, None).span  # type: ignore[arg-type]
+    span = ai_client_context([], None, None, None, ModelRequestParameters()).span  # type: ignore[arg-type]
     span.end()
 
 
@@ -2038,7 +1993,7 @@ async def test_ai_client_span_gets_agent_from_scope(
     scope._contexts["pydantic_ai_agent"] = {"_agent": mock_agent}
 
     # Create ai_client span without passing agent
-    span = ai_client_context([], None, None, None).span  # type: ignore[arg-type]
+    span = ai_client_context([], None, None, None, ModelRequestParameters()).span  # type: ignore[arg-type]
     span.end()
 
 
