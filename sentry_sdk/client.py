@@ -148,10 +148,10 @@ def _get_options(*args: "Optional[str]", **kwargs: "Any") -> "Dict[str, Any]":
                     )
                     continue
 
-                clamped = min(max(rate, 0.2), 1000)
+                clamped = min(max(rate, 0.4), 1000)
                 if clamped != rate:
                     logger.warning(
-                        "[Metrics] metrics_target_per_second for %s must be between 0.2 and 1000. Got %s, using %s.",
+                        "[Metrics] metrics_target_per_second for %s must be between 0.4 and 1000. Got %s, using %s.",
                         name,
                         rate,
                         clamped,
