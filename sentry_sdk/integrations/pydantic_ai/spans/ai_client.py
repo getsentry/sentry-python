@@ -145,7 +145,7 @@ def ai_client_context(
     if not settings and agent and hasattr(agent, "model_settings"):
         settings = agent.model_settings
 
-    if settings:
+    if settings and isinstance(settings, dict):
         settings_map = {
             "max_tokens": ATTRIBUTE.GEN_AI_REQUEST_MAX_TOKENS,
             "temperature": ATTRIBUTE.GEN_AI_REQUEST_TEMPERATURE,
@@ -155,18 +155,10 @@ def ai_client_context(
         }
 
         # ModelSettings is a TypedDict (dict at runtime), so use dict access
-        if isinstance(settings, dict):
-            for setting_name, spandata_key in settings_map.items():
-                value = settings.get(setting_name)
-                if value is not None:
-                    context.span.set_attribute(spandata_key, value)  # type: ignore[arg-type]
-        else:
-            # Fallback for object-style settings
-            for setting_name, spandata_key in settings_map.items():
-                if hasattr(settings, setting_name):
-                    value = getattr(settings, setting_name)
-                    if value is not None:
-                        context.span.set_attribute(spandata_key, value)
+        for setting_name, spandata_key in settings_map.items():
+            value = settings.get(setting_name)
+            if value is not None:
+                context.span.set_attribute(spandata_key, value)  # type: ignore[arg-type]
 
     _set_available_tools(context.span, agent)
 
