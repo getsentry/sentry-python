@@ -19,10 +19,7 @@ except ImportError:
 try:
     from compression import zstd
 except ImportError:
-    try:
-        import zstandard as zstd
-    except ImportError:
-        zstd = None
+    zstd = None
 
 try:
     import jsonschema

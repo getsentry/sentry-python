@@ -20,10 +20,7 @@ except ImportError:
 try:
     from compression import zstd  # type: ignore[import-not-found,unused-ignore]
 except ImportError:
-    try:
-        import zstandard as zstd  # type: ignore[no-redef,unused-ignore]
-    except ImportError:
-        zstd = None
+    zstd = None
 
 try:
     import httpcore
@@ -235,7 +232,7 @@ class HttpTransportCore(Transport):
         ):
             logger.warning(
                 "You asked for %s compression without the module it needs "
-                "(Brotli for br, Python 3.14+ or zstandard for zstd), falling back to gzip",
+                "(Brotli for br, Python 3.14+ for zstd), falling back to gzip",
                 compression_algo,
             )
             compression_algo = "gzip"
