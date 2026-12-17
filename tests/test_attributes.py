@@ -251,3 +251,31 @@ def test_unserializable_attributes(sentry_init, capture_items, bad_value, expect
 
     assert "bad_attr" in span["attributes"]
     assert span["attributes"]["bad_attr"] == expected
+
+
+def test_lone_surrogates_in_attributes_replaced(sentry_init, capture_items):
+    sentry_init(traces_sample_rate=1.0)
+
+    items = capture_items("log", "trace_metric", "span")
+
+    # What os.fsdecode returns for a non-UTF-8 file name on Linux and macOS
+    name = b"report-\xff.csv".decode("utf-8", "surrogateescape")
+
+    sentry_sdk.set_attribute("file.name", name)
+    sentry_sdk.set_attribute("file.names", [name, "ok-\U0001f600.csv"])
+    sentry_sdk.set_attribute("valid", "Grüße \U0001f600")
+
+    sentry_sdk.logger.info("log")
+    sentry_sdk.metrics.count("metric", 1)
+    with sentry_sdk.traces.start_span(name="span"):
+        pass
+
+    sentry_sdk.flush()
+
+    assert sorted(item.type for item in items) == ["log", "span", "trace_metric"]
+
+    for item in items:
+        attributes = item.payload["attributes"]
+        assert attributes["file.name"] == "report-\ufffd.csv"
+        assert attributes["file.names"] == ["report-\ufffd.csv", "ok-\U0001f600.csv"]
+        assert attributes["valid"] == "Grüße \U0001f600"
