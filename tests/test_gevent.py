@@ -32,8 +32,7 @@ def make_client(request, wsgi_capturing_server):
 @pytest.mark.parametrize("debug", (True, False))
 @pytest.mark.parametrize("client_flush_method", ["close", "flush"])
 @pytest.mark.parametrize("use_pickle", (True, False))
-@pytest.mark.parametrize("compression_level", (0, 9, None))
-@pytest.mark.parametrize("compression_algo", ("gzip", "br", "<invalid>", None))
+@pytest.mark.parametrize("compression", (True, False))
 @pytest.mark.parametrize("http2", [True, False] if PY38 else [False])
 def test_transport_works_gevent(
     capturing_server,
@@ -44,8 +43,7 @@ def test_transport_works_gevent(
     make_client,
     client_flush_method,
     use_pickle,
-    compression_level,
-    compression_algo,
+    compression,
     http2,
 ):
     caplog.set_level(logging.DEBUG)
@@ -57,8 +55,7 @@ def test_transport_works_gevent(
 
     client = make_client(
         debug=debug,
-        transport_compression=compression_algo,
-        transport_compression_level=compression_level,
+        transport_compression=compression,
         _experiments=experiments,
     )
 
@@ -78,18 +75,6 @@ def test_transport_works_gevent(
     out, err = capsys.readouterr()
     assert not err and not out
     assert capturing_server.captured
-    should_compress = (
-        # default is to compress with zstd or brotli if available, gzip otherwise
-        (compression_level is None)
-        or (
-            # setting compression level to 0 means don't compress
-            compression_level > 0
-        )
-    ) and (
-        # if we couldn't resolve to a known algo, we don't compress
-        compression_algo != "<invalid>"
-    )
-
-    assert capturing_server.captured[0].compressed == should_compress
+    assert capturing_server.captured[0].compressed == compression
 
     assert any("Sending envelope" in record.msg for record in caplog.records) == debug

@@ -94,66 +94,27 @@ def make_client(request, capturing_server):
     return inner
 
 
-# The compression-relevant dimensions (level x algo x http2) are fully
-# crossed; debug, flush method and pickling are rotated through the cases
-# so every value of every dimension is still exercised.
+# The compression and http2 dimensions are fully crossed; debug, flush method
+# and pickling are rotated through the cases so every value of every
+# dimension is still exercised.
 #
-# (debug, client_flush_method, use_pickle, compression_level, compression_algo, http2)
+# (debug, client_flush_method, use_pickle, compression, http2)
 if PY38:
     _transport_works_cases = [
-        (True, "close", True, None, "gzip", True),
-        (False, "flush", True, None, "gzip", False),
-        (True, "close", False, None, "br", True),
-        (False, "flush", False, None, "br", False),
-        (True, "close", True, None, "zstd", True),
-        (False, "flush", True, None, "zstd", False),
-        (True, "close", True, None, "<invalid>", True),
-        (False, "flush", True, None, "<invalid>", False),
-        (True, "close", False, None, None, True),
-        (False, "flush", False, None, None, False),
-        (True, "close", True, 0, "gzip", True),
-        (False, "flush", True, 0, "gzip", False),
-        (True, "close", False, 0, "br", True),
-        (False, "flush", False, 0, "br", False),
-        (True, "close", False, 0, "zstd", True),
-        (False, "flush", False, 0, "zstd", False),
-        (True, "close", True, 0, "<invalid>", True),
-        (False, "flush", True, 0, "<invalid>", False),
-        (True, "close", False, 0, None, True),
-        (False, "flush", False, 0, None, False),
-        (True, "close", True, 9, "gzip", True),
-        (False, "flush", True, 9, "gzip", False),
-        (True, "close", False, 9, "br", True),
-        (False, "flush", False, 9, "br", False),
-        (True, "close", True, 9, "zstd", True),
-        (False, "flush", True, 9, "zstd", False),
-        (True, "close", True, 9, "<invalid>", True),
-        (False, "flush", True, 9, "<invalid>", False),
-        (True, "close", False, 9, None, True),
-        (False, "flush", False, 9, None, False),
+        (True, "close", True, True, True),
+        (False, "flush", True, True, False),
+        (True, "flush", False, False, True),
+        (False, "close", False, False, False),
     ]
 else:
     _transport_works_cases = [
-        (True, "close", True, None, "gzip", False),
-        (False, "flush", True, None, "br", False),
-        (True, "close", False, None, "zstd", False),
-        (True, "close", False, None, "<invalid>", False),
-        (False, "flush", False, None, None, False),
-        (True, "close", True, 0, "gzip", False),
-        (False, "flush", True, 0, "br", False),
-        (True, "close", False, 0, "zstd", False),
-        (True, "close", False, 0, "<invalid>", False),
-        (False, "flush", False, 0, None, False),
-        (True, "close", True, 9, "gzip", False),
-        (False, "flush", True, 9, "br", False),
-        (True, "close", False, 9, "zstd", False),
-        (True, "close", False, 9, "<invalid>", False),
-        (False, "flush", False, 9, None, False),
+        (True, "close", True, True, False),
+        (False, "flush", False, False, False),
     ]
 
 
 @pytest.mark.parametrize(
-    "debug,client_flush_method,use_pickle,compression_level,compression_algo,http2",
+    "debug,client_flush_method,use_pickle,compression,http2",
     _transport_works_cases,
 )
 def test_transport_works(
@@ -165,8 +126,7 @@ def test_transport_works(
     make_client,
     client_flush_method,
     use_pickle,
-    compression_level,
-    compression_algo,
+    compression,
     http2,
 ):
     caplog.set_level(logging.DEBUG)
@@ -178,8 +138,7 @@ def test_transport_works(
 
     client = make_client(
         debug=debug,
-        transport_compression=compression_algo,
-        transport_compression_level=compression_level,
+        transport_compression=compression,
         _experiments=experiments,
     )
 
@@ -199,39 +158,25 @@ def test_transport_works(
     out, err = capsys.readouterr()
     assert not err and not out
     assert capturing_server.captured
-    should_compress = (
-        # default is to compress with zstd or brotli if available, gzip otherwise
-        (compression_level is None)
-        or (
-            # setting compression level to 0 means don't compress
-            compression_level > 0
-        )
-    ) and (
-        # if we couldn't resolve to a known algo, we don't compress
-        compression_algo != "<invalid>"
-    )
-
-    assert capturing_server.captured[0].compressed == should_compress
+    assert capturing_server.captured[0].compressed == compression
 
     assert any("Sending envelope" in record.msg for record in caplog.records) == debug
 
 
 @pytest.mark.parametrize(
-    "options,expected_content_encoding",
-    [
-        ({}, "zstd"),
-        ({"transport_compression": "gzip"}, "gzip"),
-        ({"transport_compression_level": 6}, "gzip"),
-        ({"transport_compression": False}, None),
-        ({"transport_compression": "zstd", "transport_compression_level": 0}, None),
-    ],
+    "transport_compression,expected_content_encoding",
+    [(True, "zstd"), (False, None)],
 )
 def test_transport_compression_defaults_to_zstd(
-    capturing_server, request, make_client, options, expected_content_encoding
+    capturing_server,
+    request,
+    make_client,
+    transport_compression,
+    expected_content_encoding,
 ):
     pytest.importorskip("compression.zstd")
 
-    client = make_client(**options)
+    client = make_client(transport_compression=transport_compression)
     sentry_sdk.get_global_scope().set_client(client)
     request.addfinalizer(lambda: sentry_sdk.get_global_scope().set_client(None))
 
@@ -242,40 +187,49 @@ def test_transport_compression_defaults_to_zstd(
     assert capturing_server.captured[0].envelope.get_event()["message"] == "löl"
 
 
-@pytest.mark.parametrize(
-    "options,expected_content_encoding",
-    [
-        ({"_experiments": {"transport_compression_algo": "gzip"}}, "gzip"),
-        ({"_experiments": {"transport_compression_level": 0}}, None),
-        ({"_experiments": {"transport_zlib_compression_level": 6}}, "gzip"),
-        (
-            {
-                "transport_compression": False,
-                "_experiments": {"transport_compression_algo": "gzip"},
-            },
-            None,
-        ),
-        (
-            {
-                "transport_compression_level": 0,
-                "_experiments": {"transport_compression_level": 9},
-            },
-            None,
-        ),
-    ],
-)
-def test_transport_compression_experiments_are_deprecated(
-    capturing_server, request, make_client, options, expected_content_encoding
+def test_transport_compression_falls_back_to_gzip_on_415(
+    capturing_server, request, make_client
 ):
-    with pytest.warns(DeprecationWarning, match="transport_compression"):
-        client = make_client(**options)
+    if sys.version_info < (3, 14):
+        pytest.importorskip("brotli")
+    rejected_encoding = "zstd" if sys.version_info >= (3, 14) else "br"
+
+    # Relay versions before 24.10.0 reject zstd with a 415
+    capturing_server.reject_content_encodings = {rejected_encoding}
+    request.addfinalizer(lambda: capturing_server.reject_content_encodings.clear())
+
+    client = make_client()
+    sentry_sdk.get_global_scope().set_client(client)
+    request.addfinalizer(lambda: sentry_sdk.get_global_scope().set_client(None))
+
+    capture_message("first")
+    client.flush()
+    capture_message("second")
+    client.flush()
+
+    assert capturing_server.rejected == [rejected_encoding]
+    assert {captured.content_encoding for captured in capturing_server.captured} == {
+        "gzip"
+    }
+    assert [
+        captured.envelope.get_event()["message"]
+        for captured in capturing_server.captured
+        if captured.envelope.get_event() is not None
+    ] == ["first", "second"]
+
+
+def test_transport_compression_experiments_are_ignored(
+    capturing_server, request, make_client
+):
+    with pytest.warns(DeprecationWarning, match="transport_compression=False"):
+        client = make_client(_experiments={"transport_compression_level": 0})
     sentry_sdk.get_global_scope().set_client(client)
     request.addfinalizer(lambda: sentry_sdk.get_global_scope().set_client(None))
 
     capture_message("löl")
     client.flush()
 
-    assert capturing_server.captured[0].content_encoding == expected_content_encoding
+    assert capturing_server.captured[0].compressed
 
 
 @pytest.mark.parametrize(
@@ -1080,27 +1034,12 @@ def test_failed_batched_items_record_item_count(capturing_server, make_client):
 @skip_under_gevent
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "debug,client_flush_method,use_pickle,compression_level,compression_algo",
+    "debug,client_flush_method,use_pickle,compression",
     [
-        # debug and client_flush_method alternate every case; use_pickle
-        # alternates every two cases. This rotates those dimensions through the
-        # fully-crossed (compression_level x compression_algo) grid so each
-        # value is exercised without running the full cross product.
-        (True, "close", True, None, "gzip"),
-        (False, "flush", True, None, "br"),
-        (True, "close", False, None, "zstd"),
-        (True, "close", False, None, "<invalid>"),
-        (False, "flush", False, None, None),
-        (True, "close", True, 0, "gzip"),
-        (False, "flush", True, 0, "br"),
-        (True, "close", False, 0, "zstd"),
-        (True, "close", False, 0, "<invalid>"),
-        (False, "flush", False, 0, None),
-        (True, "close", True, 9, "gzip"),
-        (False, "flush", True, 9, "br"),
-        (True, "close", False, 9, "zstd"),
-        (True, "close", False, 9, "<invalid>"),
-        (False, "flush", False, 9, None),
+        (True, "close", True, True),
+        (False, "flush", False, True),
+        (True, "flush", False, False),
+        (False, "close", True, False),
     ],
 )
 @pytest.mark.skipif(not PY38, reason="Async transport only supported in Python 3.8+")
@@ -1113,8 +1052,7 @@ async def test_transport_works_async(
     make_client,
     client_flush_method,
     use_pickle,
-    compression_level,
-    compression_algo,
+    compression,
 ):
     caplog.set_level(logging.DEBUG)
 
@@ -1125,8 +1063,7 @@ async def test_transport_works_async(
 
     client = make_client(
         debug=debug,
-        transport_compression=compression_algo,
-        transport_compression_level=compression_level,
+        transport_compression=compression,
         _experiments=experiments,
         integrations=[AsyncioIntegration()],
     )
@@ -1155,24 +1092,49 @@ async def test_transport_works_async(
     out, err = capsys.readouterr()
     assert not err and not out
     assert capturing_server.captured
-    should_compress = (
-        # default is to compress with zstd or brotli if available, gzip otherwise
-        (compression_level is None)
-        or (
-            # setting compression level to 0 means don't compress
-            compression_level > 0
-        )
-    ) and (
-        # if we couldn't resolve to a known algo, we don't compress
-        compression_algo != "<invalid>"
-    )
-
-    assert capturing_server.captured[0].compressed == should_compress
+    assert capturing_server.captured[0].compressed == compression
     # After flush, the worker task is still running, but the end of the test will shut down the event loop
     # Therefore, we need to explicitly close the client to clean up the worker task
     assert any("Sending envelope" in record.msg for record in caplog.records) == debug
     if client_flush_method == "flush":
         await client.close_async(timeout=2.0)
+
+
+@skip_under_gevent
+@pytest.mark.asyncio
+@pytest.mark.skipif(not PY38, reason="Async transport requires Python 3.8+")
+async def test_async_transport_compression_falls_back_to_gzip_on_415(
+    capturing_server, request, make_client
+):
+    if sys.version_info < (3, 14):
+        pytest.importorskip("brotli")
+    rejected_encoding = "zstd" if sys.version_info >= (3, 14) else "br"
+
+    # Relay versions before 24.10.0 reject zstd with a 415
+    capturing_server.reject_content_encodings = {rejected_encoding}
+    request.addfinalizer(lambda: capturing_server.reject_content_encodings.clear())
+
+    client = make_client(
+        _experiments={"transport_async": True}, integrations=[AsyncioIntegration()]
+    )
+    assert isinstance(client.transport, AsyncHttpTransport)
+    sentry_sdk.get_global_scope().set_client(client)
+    request.addfinalizer(lambda: sentry_sdk.get_global_scope().set_client(None))
+
+    capture_message("first")
+    await client.flush_async(timeout=2.0)
+    capture_message("second")
+    await client.close_async(timeout=2.0)
+
+    assert capturing_server.rejected == [rejected_encoding]
+    assert {captured.content_encoding for captured in capturing_server.captured} == {
+        "gzip"
+    }
+    assert [
+        captured.envelope.get_event()["message"]
+        for captured in capturing_server.captured
+        if captured.envelope.get_event() is not None
+    ] == ["first", "second"]
 
 
 @skip_under_gevent

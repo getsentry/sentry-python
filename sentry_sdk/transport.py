@@ -75,7 +75,9 @@ if TYPE_CHECKING:
 
     from sentry_sdk._types import EventDataCategory
 
-DEFAULT_COMPRESSION_LEVELS = {"zstd": 5, "br": 4, "gzip": 9}
+ZSTD_COMPRESSION_LEVEL = 5
+BROTLI_COMPRESSION_QUALITY = 4
+GZIP_COMPRESSION_LEVEL = 9
 
 KEEP_ALIVE_SOCKET_OPTIONS = []
 for option in [
@@ -224,59 +226,18 @@ class HttpTransportCore(Transport):
         ):
             deprecation_warning(
                 "The transport_compression_algo, transport_compression_level and "
-                "transport_zlib_compression_level experiments are deprecated. Use the "
-                "transport_compression and transport_compression_level options instead."
+                "transport_zlib_compression_level experiments are ignored. Use "
+                "transport_compression=False to turn compression off."
             )
-
-        compression_algo = options.get("transport_compression")
-        if compression_algo is None:
-            compression_algo = experiments.get("transport_compression_algo")
-        compression_level = options.get("transport_compression_level")
-        if compression_level is None:
-            compression_level = experiments.get(
-                "transport_compression_level",
-                experiments.get("transport_zlib_compression_level"),
-            )
-
-        if compression_algo is None:
-            if compression_level is not None:
-                # if only compression level is set, assume gzip for backwards compatibility
-                compression_algo = "gzip"
-            elif zstd is not None:
-                compression_algo = "zstd"
-            elif brotli is not None:
-                compression_algo = "br"
-            else:
-                compression_algo = "gzip"
-
-        if (compression_algo == "br" and brotli is None) or (
-            compression_algo == "zstd" and zstd is None
-        ):
-            logger.warning(
-                "You asked for %s compression without the module it needs "
-                "(Brotli for br, Python 3.14+ for zstd), falling back to gzip",
-                compression_algo,
-            )
-            compression_algo = "gzip"
-            # Level 0 still turns compression off; other levels were meant for the other algo
-            if compression_level != 0:
-                compression_level = None
 
         self._compression_algo: "Optional[str]" = None
-        self._compression_level = 0
-        if compression_algo is False or compression_level == 0:
-            pass  # compression is off
-        elif compression_algo not in DEFAULT_COMPRESSION_LEVELS:
-            logger.warning(
-                "Unknown compression algo %s, disabling compression", compression_algo
-            )
-        else:
-            self._compression_algo = compression_algo
-            self._compression_level = (
-                compression_level
-                if compression_level is not None
-                else DEFAULT_COMPRESSION_LEVELS[compression_algo]
-            )
+        if options.get("transport_compression", True):
+            if zstd is not None:
+                self._compression_algo = "zstd"
+            elif brotli is not None:
+                self._compression_algo = "br"
+            else:
+                self._compression_algo = "gzip"
 
     def _create_worker(self: "Self", options: "Dict[str, Any]") -> "Worker":
         raise NotImplementedError()
@@ -376,8 +337,21 @@ class HttpTransportCore(Transport):
         self: "Self",
         response: "Union[urllib3.BaseHTTPResponse, httpcore.Response]",
         envelope: "Optional[Envelope]",
-    ) -> None:
+        content_encoding: "Optional[str]" = None,
+    ) -> bool:
+        """Handle the response. Returns True if the envelope should be resent."""
         self._update_rate_limits(response)
+
+        if response.status == 415 and content_encoding in ("zstd", "br"):
+            # Relay versions before 24.10.0 reject zstd. Switch to gzip, which every
+            # Relay accepts, and resend.
+            if self._compression_algo == content_encoding:
+                logger.warning(
+                    "Sentry does not accept %s compression, switching to gzip",
+                    content_encoding,
+                )
+                self._compression_algo = "gzip"
+            return True
 
         if response.status == 413:
             size_exceeded_message = (
@@ -411,6 +385,8 @@ class HttpTransportCore(Transport):
             self._handle_request_error(
                 envelope=envelope, loss_reason="status_{}".format(response.status)
             )
+
+        return False
 
     def _update_headers(
         self: "Self",
@@ -526,27 +502,25 @@ class HttpTransportCore(Transport):
     def _serialize_envelope(
         self: "Self", envelope: "Envelope"
     ) -> "tuple[Optional[str], io.BytesIO]":
-        content_encoding = None
+        content_encoding = self._compression_algo
         body = io.BytesIO()
-        if self._compression_level == 0 or self._compression_algo is None:
-            envelope.serialize_into(body)
+        if content_encoding == "zstd" and zstd is not None:
+            body.write(
+                zstd.compress(envelope.serialize(), level=ZSTD_COMPRESSION_LEVEL)
+            )
+        elif content_encoding == "br" and brotli is not None:
+            body.write(
+                brotli.compress(
+                    envelope.serialize(), quality=BROTLI_COMPRESSION_QUALITY
+                )
+            )
+        elif content_encoding == "gzip":
+            with gzip.GzipFile(
+                fileobj=body, mode="w", compresslevel=GZIP_COMPRESSION_LEVEL
+            ) as f:
+                envelope.serialize_into(f)
         else:
-            content_encoding = self._compression_algo
-            if self._compression_algo == "zstd" and zstd is not None:
-                body.write(
-                    zstd.compress(envelope.serialize(), level=self._compression_level)
-                )
-            elif self._compression_algo == "br" and brotli is not None:
-                body.write(
-                    brotli.compress(
-                        envelope.serialize(), quality=self._compression_level
-                    )
-                )
-            else:  # assume gzip as we sanitize the algo value in init
-                with gzip.GzipFile(
-                    fileobj=body, mode="w", compresslevel=self._compression_level
-                ) as f:
-                    envelope.serialize_into(f)
+            envelope.serialize_into(body)
 
         return content_encoding, body
 
@@ -662,12 +636,22 @@ class BaseHttpTransport(HttpTransportCore):
         _prepared_envelope = self._prepare_envelope(envelope)
         if _prepared_envelope is not None:
             envelope, body, headers = _prepared_envelope
-            self._send_request(
+            if self._send_request(
                 body.getvalue(),
                 headers=headers,
                 endpoint_type=EndpointType.ENVELOPE,
                 envelope=envelope,
-            )
+            ):
+                content_encoding, body = self._serialize_envelope(envelope)
+                headers.pop("Content-Encoding", None)
+                if content_encoding:
+                    headers["Content-Encoding"] = content_encoding
+                self._send_request(
+                    body.getvalue(),
+                    headers=headers,
+                    endpoint_type=EndpointType.ENVELOPE,
+                    envelope=envelope,
+                )
         return None
 
     def _send_request(
@@ -676,7 +660,7 @@ class BaseHttpTransport(HttpTransportCore):
         headers: "Dict[str, str]",
         endpoint_type: "EndpointType",
         envelope: "Optional[Envelope]" = None,
-    ) -> None:
+    ) -> bool:
         self._update_headers(headers)
         try:
             response = self._request(
@@ -689,7 +673,11 @@ class BaseHttpTransport(HttpTransportCore):
             self._handle_request_error(envelope=envelope, loss_reason="network")
             raise
         try:
-            self._handle_response(response=response, envelope=envelope)
+            return self._handle_response(
+                response=response,
+                envelope=envelope,
+                content_encoding=headers.get("Content-Encoding"),
+            )
         finally:
             response.close()
 
@@ -851,12 +839,22 @@ class AsyncHttpTransport(HttpTransportCore):
         _prepared_envelope = self._prepare_envelope(envelope)
         if _prepared_envelope is not None:
             envelope, body, headers = _prepared_envelope
-            await self._send_request(
+            if await self._send_request(
                 body.getvalue(),
                 headers=headers,
                 endpoint_type=EndpointType.ENVELOPE,
                 envelope=envelope,
-            )
+            ):
+                content_encoding, body = self._serialize_envelope(envelope)
+                headers.pop("Content-Encoding", None)
+                if content_encoding:
+                    headers["Content-Encoding"] = content_encoding
+                await self._send_request(
+                    body.getvalue(),
+                    headers=headers,
+                    endpoint_type=EndpointType.ENVELOPE,
+                    envelope=envelope,
+                )
         return None
 
     async def _send_request(
@@ -865,7 +863,7 @@ class AsyncHttpTransport(HttpTransportCore):
         headers: "Dict[str, str]",
         endpoint_type: "EndpointType",
         envelope: "Optional[Envelope]" = None,
-    ) -> None:
+    ) -> bool:
         self._update_headers(headers)
         try:
             response = await self._request(
@@ -878,7 +876,11 @@ class AsyncHttpTransport(HttpTransportCore):
             self._handle_request_error(envelope=envelope, loss_reason="network")
             raise
         try:
-            self._handle_response(response=response, envelope=envelope)
+            return self._handle_response(
+                response=response,
+                envelope=envelope,
+                content_encoding=headers.get("Content-Encoding"),
+            )
         finally:
             await response.aclose()
 
