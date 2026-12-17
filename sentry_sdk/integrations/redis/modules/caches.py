@@ -6,7 +6,7 @@ from sentry_conventions.attributes import ATTRIBUTE
 
 from sentry_sdk.consts import OP
 from sentry_sdk.integrations.redis.utils import _get_safe_key, _key_as_string
-from sentry_sdk.utils import capture_internal_exceptions
+from sentry_sdk.utils import capture_internal_exceptions, format_attribute
 
 GET_COMMANDS = ("get", "mget")
 SET_COMMANDS = ("set", "setex")
@@ -84,7 +84,11 @@ def _get_cache_attributes(
     properties: "dict[str, Any]",
 ) -> "Attributes":
     """Cache span attributes that are known before the command runs."""
-    attributes: "Attributes" = {ATTRIBUTE.CACHE_KEY: properties["key"]}
+    attributes: "Attributes" = {
+        # ignore_spans sees the raw start_span attributes, so turn the key
+        # tuple into the list it would be stored as
+        ATTRIBUTE.CACHE_KEY: format_attribute(properties["key"]),
+    }
 
     if properties["redis_command"] in SET_COMMANDS:
         if properties["value"] is not None:

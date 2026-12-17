@@ -361,11 +361,18 @@ def test_key_as_string(key, expected_key):
     assert _key_as_string(key) == expected_key
 
 
-def test_ignore_spans_cache_attributes(sentry_init, capture_items):
+@pytest.mark.parametrize(
+    "ignore_rule",
+    [
+        {"attributes": {ATTRIBUTE.NETWORK_PEER_PORT: 63791}},
+        {"attributes": {ATTRIBUTE.CACHE_KEY: ["mycachekey"]}},
+    ],
+)
+def test_ignore_spans_cache_attributes(sentry_init, capture_items, ignore_rule):
     sentry_init(
         integrations=[RedisIntegration(cache_prefixes=["mycache"])],
         traces_sample_rate=1.0,
-        ignore_spans=[{"attributes": {ATTRIBUTE.NETWORK_PEER_PORT: 63791}}],
+        ignore_spans=[ignore_rule],
     )
 
     connection = FakeRedis()
