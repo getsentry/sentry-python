@@ -26,6 +26,7 @@ class EndpointType(Enum):
 class CompressionAlgo(Enum):
     GZIP = "gzip"
     BROTLI = "br"
+    ZSTD = "zstd"
 
 
 if TYPE_CHECKING:

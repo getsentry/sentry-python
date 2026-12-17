@@ -18,6 +18,11 @@ except ImportError:
     brotli = None
 
 try:
+    from compression import zstd  # type: ignore[import-not-found,unused-ignore]
+except ImportError:
+    zstd = None
+
+try:
     import httpcore
 except (ImportError, AttributeError):
     httpcore = None  # type: ignore[assignment,unused-ignore]
@@ -210,25 +215,32 @@ class HttpTransportCore(Transport):
             "transport_compression_level",
             experiments.get("transport_zlib_compression_level"),
         )
-        compression_algo = experiments.get(
-            "transport_compression_algo",
-            (
-                "gzip"
-                # if only compression level is set, assume gzip for backwards compatibility
-                # if we don't have brotli available, fallback to gzip
-                if compression_level is not None or brotli is None
-                else "br"
-            ),
-        )
+        if "transport_compression_algo" in experiments:
+            compression_algo = experiments["transport_compression_algo"]
+        elif compression_level is not None:
+            # if only compression level is set, assume gzip for backwards compatibility
+            compression_algo = "gzip"
+        elif zstd is not None:
+            compression_algo = "zstd"
+        elif brotli is not None:
+            compression_algo = "br"
+        else:
+            compression_algo = "gzip"
 
-        if compression_algo == "br" and brotli is None:
+        if (compression_algo == "br" and brotli is None) or (
+            compression_algo == "zstd" and zstd is None
+        ):
             logger.warning(
-                "You asked for brotli compression without the Brotli module, falling back to gzip -9"
+                "You asked for %s compression without the module it needs "
+                "(Brotli for br, Python 3.14+ for zstd), falling back to gzip",
+                compression_algo,
             )
             compression_algo = "gzip"
-            compression_level = None
+            # Level 0 still turns compression off; other levels were meant for the other algo
+            if compression_level != 0:
+                compression_level = None
 
-        if compression_algo not in ("br", "gzip"):
+        if compression_algo not in ("zstd", "br", "gzip"):
             logger.warning(
                 "Unknown compression algo %s, disabling compression", compression_algo
             )
@@ -243,6 +255,8 @@ class HttpTransportCore(Transport):
             self._compression_level = 9
         elif self._compression_algo == "br":
             self._compression_level = 4
+        elif self._compression_algo == "zstd":
+            self._compression_level = 5
 
     def _create_worker(self: "Self", options: "Dict[str, Any]") -> "Worker":
         raise NotImplementedError()
@@ -498,7 +512,11 @@ class HttpTransportCore(Transport):
             envelope.serialize_into(body)
         else:
             content_encoding = self._compression_algo
-            if self._compression_algo == "br" and brotli is not None:
+            if self._compression_algo == "zstd" and zstd is not None:
+                body.write(
+                    zstd.compress(envelope.serialize(), level=self._compression_level)
+                )
+            elif self._compression_algo == "br" and brotli is not None:
                 body.write(
                     brotli.compress(
                         envelope.serialize(), quality=self._compression_level

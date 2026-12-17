@@ -17,6 +17,11 @@ except ImportError:
     brotli = None
 
 try:
+    from compression import zstd
+except ImportError:
+    zstd = None
+
+try:
     import jsonschema
 except ImportError:
     jsonschema = None
@@ -1598,7 +1603,9 @@ class ApproxDict(Dict[Any, Any]):
         return not self.__eq__(other)
 
 
-CapturedData = namedtuple("CapturedData", ["path", "event", "envelope", "compressed"])
+CapturedData = namedtuple(
+    "CapturedData", ["path", "event", "envelope", "compressed", "content_encoding"]
+)
 
 
 @pytest.fixture(scope="module")
@@ -1636,6 +1643,9 @@ def wsgi_capturing_server():
             elif content_encoding == "br":
                 rdr = io.BytesIO(brotli.decompress(request.data))
                 compressed = True
+            elif content_encoding == "zstd":
+                rdr = io.BytesIO(zstd.decompress(request.data))
+                compressed = True
             else:
                 rdr = io.BytesIO(request.data)
                 compressed = False
@@ -1651,6 +1661,7 @@ def wsgi_capturing_server():
                     event=event,
                     envelope=envelope,
                     compressed=compressed,
+                    content_encoding=content_encoding,
                 )
             )
 
