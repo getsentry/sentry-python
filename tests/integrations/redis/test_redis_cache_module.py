@@ -3,6 +3,7 @@ import uuid
 import fakeredis
 import pytest
 from fakeredis import FakeRedis
+from redis.exceptions import DataError
 from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
@@ -417,3 +418,25 @@ def test_cache_set_non_string_value(sentry_init, capture_items, value, expected_
     assert attributes[ATTRIBUTE.CACHE_KEY] == ["mycachekey"]
     assert attributes[ATTRIBUTE.CACHE_ITEM_SIZE] == expected_size
     assert ATTRIBUTE.NETWORK_PEER_ADDRESS in attributes
+
+
+def test_cache_set_invalid_value_not_stringified(sentry_init):
+    sentry_init(
+        integrations=[RedisIntegration(cache_prefixes=["mycache"])],
+        traces_sample_rate=1.0,
+    )
+
+    class Value:
+        stringified = False
+
+        def __str__(self):
+            Value.stringified = True
+            return "value"
+
+    connection = FakeRedis()
+
+    with sentry_sdk.start_span(name="custom parent"):
+        with pytest.raises(DataError):
+            connection.set("mycachekey", Value())
+
+    assert not Value.stringified

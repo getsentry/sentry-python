@@ -91,12 +91,14 @@ def _get_cache_attributes(
     }
 
     if properties["redis_command"] in SET_COMMANDS:
-        if properties["value"] is not None:
-            attributes[ATTRIBUTE.CACHE_ITEM_SIZE] = (
-                len(str(properties["value"]).encode("utf-8"))
-                if not isinstance(properties["value"], bytes)
-                else len(properties["value"])
-            )
+        value = properties["value"]
+        # Only size types redis-py accepts, so we never run a user's __str__
+        if isinstance(value, bytes):
+            attributes[ATTRIBUTE.CACHE_ITEM_SIZE] = len(value)
+        elif isinstance(value, str):
+            attributes[ATTRIBUTE.CACHE_ITEM_SIZE] = len(value.encode("utf-8"))
+        elif type(value) in (int, float):
+            attributes[ATTRIBUTE.CACHE_ITEM_SIZE] = len(str(value))
 
     try:
         connection_params = redis_client.connection_pool.connection_kwargs
