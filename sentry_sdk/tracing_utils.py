@@ -110,8 +110,8 @@ def record_sql_queries(
     record_cursor_repr: bool = False,
     span_origin: str = "manual",
     span_op_override_value: "Optional[str]" = None,
+    attributes: "Optional[Attributes]" = None,
 ) -> "Generator[sentry_sdk.traces.Span, None, None]":
-    # TODO: Bring back capturing of params by default
     client = sentry_sdk.get_client()
     if client.options["data_collection"]["database_query_data"]:
         if not params_list or params_list == [None]:
@@ -145,6 +145,7 @@ def record_sql_queries(
     with sentry_sdk.start_span(
         name="<unknown SQL query>" if query is None else query,
         attributes={
+            **(attributes or {}),
             ATTRIBUTE.SENTRY_ORIGIN: span_origin,
             ATTRIBUTE.SENTRY_OP: span_op_override_value
             if span_op_override_value
