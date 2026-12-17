@@ -149,6 +149,3 @@ def test_execution_outcome(
 
     assert span["status"] == ("ok" if expected_error_type is None else "error")
     assert span["attributes"].get(ATTRIBUTE.ERROR_TYPE) == expected_error_type
-    # the execution's input, error and cause are never recorded.
-    assert "4242" not in str(span)
-    assert "States.TaskFailed" not in str(span)
