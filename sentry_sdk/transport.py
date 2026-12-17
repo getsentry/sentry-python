@@ -51,6 +51,7 @@ from sentry_sdk.envelope import Envelope, Item, PayloadRef
 from sentry_sdk.utils import (
     Dsn,
     capture_internal_exceptions,
+    deprecation_warning,
     logger,
     mark_sentry_task_internal,
 )
@@ -73,6 +74,10 @@ if TYPE_CHECKING:
     from urllib3.poolmanager import PoolManager, ProxyManager
 
     from sentry_sdk._types import EventDataCategory
+
+ZSTD_COMPRESSION_LEVEL = 5
+BROTLI_COMPRESSION_QUALITY = 4
+GZIP_COMPRESSION_LEVEL = 9
 
 KEEP_ALIVE_SOCKET_OPTIONS = []
 for option in [
@@ -211,52 +216,28 @@ class HttpTransportCore(Transport):
         self._pool = self._make_pool()
 
         experiments = options.get("_experiments", {})
-        compression_level = experiments.get(
-            "transport_compression_level",
-            experiments.get("transport_zlib_compression_level"),
-        )
-        if "transport_compression_algo" in experiments:
-            compression_algo = experiments["transport_compression_algo"]
-        elif compression_level is not None:
-            # if only compression level is set, assume gzip for backwards compatibility
-            compression_algo = "gzip"
-        elif zstd is not None:
-            compression_algo = "zstd"
-        elif brotli is not None:
-            compression_algo = "br"
-        else:
-            compression_algo = "gzip"
-
-        if (compression_algo == "br" and brotli is None) or (
-            compression_algo == "zstd" and zstd is None
+        if any(
+            key in experiments
+            for key in (
+                "transport_compression_algo",
+                "transport_compression_level",
+                "transport_zlib_compression_level",
+            )
         ):
-            logger.warning(
-                "You asked for %s compression without the module it needs "
-                "(Brotli for br, Python 3.14+ for zstd), falling back to gzip",
-                compression_algo,
+            deprecation_warning(
+                "The transport_compression_algo, transport_compression_level and "
+                "transport_zlib_compression_level experiments are ignored. Use "
+                "transport_compression=False to turn compression off."
             )
-            compression_algo = "gzip"
-            # Level 0 still turns compression off; other levels were meant for the other algo
-            if compression_level != 0:
-                compression_level = None
 
-        if compression_algo not in ("zstd", "br", "gzip"):
-            logger.warning(
-                "Unknown compression algo %s, disabling compression", compression_algo
-            )
-            self._compression_level = 0
-            self._compression_algo = None
-        else:
-            self._compression_algo = compression_algo
-
-        if compression_level is not None:
-            self._compression_level = compression_level
-        elif self._compression_algo == "gzip":
-            self._compression_level = 9
-        elif self._compression_algo == "br":
-            self._compression_level = 4
-        elif self._compression_algo == "zstd":
-            self._compression_level = 5
+        self._compression_algo: "Optional[str]" = None
+        if options.get("transport_compression", True):
+            if zstd is not None:
+                self._compression_algo = "zstd"
+            elif brotli is not None:
+                self._compression_algo = "br"
+            else:
+                self._compression_algo = "gzip"
 
     def _create_worker(self: "Self", options: "Dict[str, Any]") -> "Worker":
         raise NotImplementedError()
@@ -358,6 +339,16 @@ class HttpTransportCore(Transport):
         envelope: "Optional[Envelope]",
     ) -> None:
         self._update_rate_limits(response)
+
+        if response.status == 415 and self._compression_algo in ("zstd", "br"):
+            # Relay versions before 24.10.0 reject zstd. Switch to gzip, which every
+            # Relay accepts. _send_envelope sees the change and resends.
+            logger.warning(
+                "Sentry does not accept %s compression, switching to gzip",
+                self._compression_algo,
+            )
+            self._compression_algo = "gzip"
+            return
 
         if response.status == 413:
             size_exceeded_message = (
@@ -506,29 +497,26 @@ class HttpTransportCore(Transport):
     def _serialize_envelope(
         self: "Self", envelope: "Envelope"
     ) -> "tuple[Optional[str], io.BytesIO]":
-        content_encoding = None
         body = io.BytesIO()
-        if self._compression_level == 0 or self._compression_algo is None:
-            envelope.serialize_into(body)
+        if self._compression_algo == "zstd" and zstd is not None:
+            body.write(
+                zstd.compress(envelope.serialize(), level=ZSTD_COMPRESSION_LEVEL)
+            )
+        elif self._compression_algo == "br" and brotli is not None:
+            body.write(
+                brotli.compress(
+                    envelope.serialize(), quality=BROTLI_COMPRESSION_QUALITY
+                )
+            )
+        elif self._compression_algo == "gzip":
+            with gzip.GzipFile(
+                fileobj=body, mode="w", compresslevel=GZIP_COMPRESSION_LEVEL
+            ) as f:
+                envelope.serialize_into(f)
         else:
-            content_encoding = self._compression_algo
-            if self._compression_algo == "zstd" and zstd is not None:
-                body.write(
-                    zstd.compress(envelope.serialize(), level=self._compression_level)
-                )
-            elif self._compression_algo == "br" and brotli is not None:
-                body.write(
-                    brotli.compress(
-                        envelope.serialize(), quality=self._compression_level
-                    )
-                )
-            else:  # assume gzip as we sanitize the algo value in init
-                with gzip.GzipFile(
-                    fileobj=body, mode="w", compresslevel=self._compression_level
-                ) as f:
-                    envelope.serialize_into(f)
+            envelope.serialize_into(body)
 
-        return content_encoding, body
+        return self._compression_algo, body
 
     def _get_httpcore_pool_options(
         self: "Self", http2: bool = False
@@ -648,6 +636,16 @@ class BaseHttpTransport(HttpTransportCore):
                 endpoint_type=EndpointType.ENVELOPE,
                 envelope=envelope,
             )
+            if headers.get("Content-Encoding") != self._compression_algo:
+                # Sentry rejected the encoding and _handle_response switched to gzip.
+                _, body = self._serialize_envelope(envelope)
+                headers["Content-Encoding"] = "gzip"
+                self._send_request(
+                    body.getvalue(),
+                    headers=headers,
+                    endpoint_type=EndpointType.ENVELOPE,
+                    envelope=envelope,
+                )
         return None
 
     def _send_request(
@@ -837,6 +835,16 @@ class AsyncHttpTransport(HttpTransportCore):
                 endpoint_type=EndpointType.ENVELOPE,
                 envelope=envelope,
             )
+            if headers.get("Content-Encoding") != self._compression_algo:
+                # Sentry rejected the encoding and _handle_response switched to gzip.
+                _, body = self._serialize_envelope(envelope)
+                headers["Content-Encoding"] = "gzip"
+                await self._send_request(
+                    body.getvalue(),
+                    headers=headers,
+                    endpoint_type=EndpointType.ENVELOPE,
+                    envelope=envelope,
+                )
         return None
 
     async def _send_request(

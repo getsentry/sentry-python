@@ -1618,6 +1618,8 @@ def wsgi_capturing_server():
             self.code = 204
             self.headers = {}
             self.captured = []
+            self.reject_content_encodings = set()
+            self.rejected = []
 
         def respond_with(self, code=200, headers=None):
             self.code = code
@@ -1626,6 +1628,7 @@ def wsgi_capturing_server():
 
         def clear_captured(self):
             del self.captured[:]
+            del self.rejected[:]
 
         def __call__(self, environ, start_response):
             """
@@ -1637,6 +1640,10 @@ def wsgi_capturing_server():
             request = Request(environ)
             event = envelope = None
             content_encoding = request.headers.get("content-encoding")
+            if content_encoding in self.reject_content_encodings:
+                self.rejected.append(content_encoding)
+                return Response(status=415)(environ, start_response)
+
             if content_encoding == "gzip":
                 rdr = gzip.GzipFile(fileobj=io.BytesIO(request.data))
                 compressed = True

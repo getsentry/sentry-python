@@ -23,12 +23,6 @@ class EndpointType(Enum):
     OTLP_TRACES = "integration/otlp/v1/traces"
 
 
-class CompressionAlgo(Enum):
-    GZIP = "gzip"
-    BROTLI = "br"
-    ZSTD = "zstd"
-
-
 if TYPE_CHECKING:
     from typing import (
         Any,
@@ -69,9 +63,6 @@ if TYPE_CHECKING:
             "agent_setup_complete": Optional[bool],
             "max_flags": Optional[int],
             "continuous_profiling_auto_start": Optional[bool],
-            "transport_zlib_compression_level": Optional[int],
-            "transport_compression_level": Optional[int],
-            "transport_compression_algo": Optional[CompressionAlgo],
             "transport_num_pools": Optional[int],
             "transport_http2": Optional[bool],
             "transport_async": Optional[bool],
@@ -1606,6 +1597,7 @@ class ClientConstructor:
         dist: "Optional[str]" = None,
         transport: "Optional[Union[sentry_sdk.transport.Transport, Type[sentry_sdk.transport.Transport], None]]" = None,
         transport_queue_size: int = DEFAULT_QUEUE_SIZE,
+        transport_compression: bool = True,
         sample_rate: float = 1.0,
         data_collection: "Optional[DataCollectionUserOptions]" = {},
         http_proxy: "Optional[str]" = None,
@@ -1874,6 +1866,12 @@ class ClientConstructor:
 
         :param transport_queue_size: The maximum number of events that will be queued before the transport is forced to
             flush.
+
+        :param transport_compression: Whether to compress the data the SDK sends to Sentry.
+
+            The SDK uses zstd on Python 3.14+, Brotli if the `brotli` package is installed, and gzip otherwise. If
+            Sentry rejects zstd or Brotli, for example on a self-hosted Relay older than 24.10.0, the SDK switches to
+            gzip.
 
         :param http_proxy: When set, a proxy can be configured that should be used for outbound requests.
 
