@@ -481,7 +481,7 @@ class HttpTransportCore(Transport):
         if client_report_item is not None:
             envelope.items.append(client_report_item)
 
-        content_encoding, body = self._serialize_envelope(envelope)
+        body = self._serialize_envelope(envelope)
 
         assert self.parsed_dsn is not None
         logger.debug(
@@ -494,27 +494,24 @@ class HttpTransportCore(Transport):
         headers: "Dict[str, str]" = {
             "Content-Type": "application/x-sentry-envelope",
         }
-        if content_encoding:
-            headers["Content-Encoding"] = content_encoding
+        if self._compression_algo:
+            headers["Content-Encoding"] = self._compression_algo
 
         return envelope, body, headers
 
-    def _serialize_envelope(
-        self: "Self", envelope: "Envelope"
-    ) -> "tuple[Optional[str], io.BytesIO]":
-        content_encoding = self._compression_algo
+    def _serialize_envelope(self: "Self", envelope: "Envelope") -> "io.BytesIO":
         body = io.BytesIO()
-        if content_encoding == "zstd" and zstd is not None:
+        if self._compression_algo == "zstd" and zstd is not None:
             body.write(
                 zstd.compress(envelope.serialize(), level=ZSTD_COMPRESSION_LEVEL)
             )
-        elif content_encoding == "br" and brotli is not None:
+        elif self._compression_algo == "br" and brotli is not None:
             body.write(
                 brotli.compress(
                     envelope.serialize(), quality=BROTLI_COMPRESSION_QUALITY
                 )
             )
-        elif content_encoding == "gzip":
+        elif self._compression_algo == "gzip":
             with gzip.GzipFile(
                 fileobj=body, mode="w", compresslevel=GZIP_COMPRESSION_LEVEL
             ) as f:
@@ -522,7 +519,7 @@ class HttpTransportCore(Transport):
         else:
             envelope.serialize_into(body)
 
-        return content_encoding, body
+        return body
 
     def _get_httpcore_pool_options(
         self: "Self", http2: bool = False
@@ -642,10 +639,9 @@ class BaseHttpTransport(HttpTransportCore):
                 endpoint_type=EndpointType.ENVELOPE,
                 envelope=envelope,
             ):
-                content_encoding, body = self._serialize_envelope(envelope)
-                headers.pop("Content-Encoding", None)
-                if content_encoding:
-                    headers["Content-Encoding"] = content_encoding
+                # _handle_response switched to gzip.
+                body = self._serialize_envelope(envelope)
+                headers["Content-Encoding"] = "gzip"
                 self._send_request(
                     body.getvalue(),
                     headers=headers,
@@ -845,10 +841,9 @@ class AsyncHttpTransport(HttpTransportCore):
                 endpoint_type=EndpointType.ENVELOPE,
                 envelope=envelope,
             ):
-                content_encoding, body = self._serialize_envelope(envelope)
-                headers.pop("Content-Encoding", None)
-                if content_encoding:
-                    headers["Content-Encoding"] = content_encoding
+                # _handle_response switched to gzip.
+                body = self._serialize_envelope(envelope)
+                headers["Content-Encoding"] = "gzip"
                 await self._send_request(
                     body.getvalue(),
                     headers=headers,
