@@ -163,6 +163,9 @@ def test_transport_works(
     assert any("Sending envelope" in record.msg for record in caplog.records) == debug
 
 
+@pytest.mark.skipif(
+    sys.version_info < (3, 14), reason="compression.zstd requires Python 3.14+"
+)
 @pytest.mark.parametrize(
     "transport_compression,expected_content_encoding",
     [(True, "zstd"), (False, None)],
@@ -174,8 +177,6 @@ def test_transport_compression_defaults_to_zstd(
     transport_compression,
     expected_content_encoding,
 ):
-    pytest.importorskip("compression.zstd")
-
     client = make_client(transport_compression=transport_compression)
     sentry_sdk.get_global_scope().set_client(client)
     request.addfinalizer(lambda: sentry_sdk.get_global_scope().set_client(None))
