@@ -51,17 +51,14 @@ def test_transport_works_gevent(
     caplog.set_level(logging.DEBUG)
 
     experiments = {}
-    if compression_level is not None:
-        experiments["transport_compression_level"] = compression_level
-
-    if compression_algo is not None:
-        experiments["transport_compression_algo"] = compression_algo
 
     if http2:
         experiments["transport_http2"] = True
 
     client = make_client(
         debug=debug,
+        transport_compression=compression_algo,
+        transport_compression_level=compression_level,
         _experiments=experiments,
     )
 

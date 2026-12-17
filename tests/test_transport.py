@@ -172,17 +172,14 @@ def test_transport_works(
     caplog.set_level(logging.DEBUG)
 
     experiments = {}
-    if compression_level is not None:
-        experiments["transport_compression_level"] = compression_level
-
-    if compression_algo is not None:
-        experiments["transport_compression_algo"] = compression_algo
 
     if http2:
         experiments["transport_http2"] = True
 
     client = make_client(
         debug=debug,
+        transport_compression=compression_algo,
+        transport_compression_level=compression_level,
         _experiments=experiments,
     )
 
@@ -220,23 +217,21 @@ def test_transport_works(
 
 
 @pytest.mark.parametrize(
-    "experiments,expected_content_encoding",
+    "options,expected_content_encoding",
     [
         ({}, "zstd"),
-        ({"transport_compression_algo": "gzip"}, "gzip"),
+        ({"transport_compression": "gzip"}, "gzip"),
         ({"transport_compression_level": 6}, "gzip"),
-        (
-            {"transport_compression_algo": "zstd", "transport_compression_level": 0},
-            None,
-        ),
+        ({"transport_compression": False}, None),
+        ({"transport_compression": "zstd", "transport_compression_level": 0}, None),
     ],
 )
 def test_transport_compression_defaults_to_zstd(
-    capturing_server, request, make_client, experiments, expected_content_encoding
+    capturing_server, request, make_client, options, expected_content_encoding
 ):
     pytest.importorskip("compression.zstd")
 
-    client = make_client(_experiments=experiments)
+    client = make_client(**options)
     sentry_sdk.get_global_scope().set_client(client)
     request.addfinalizer(lambda: sentry_sdk.get_global_scope().set_client(None))
 
@@ -245,6 +240,42 @@ def test_transport_compression_defaults_to_zstd(
 
     assert capturing_server.captured[0].content_encoding == expected_content_encoding
     assert capturing_server.captured[0].envelope.get_event()["message"] == "löl"
+
+
+@pytest.mark.parametrize(
+    "options,expected_content_encoding",
+    [
+        ({"_experiments": {"transport_compression_algo": "gzip"}}, "gzip"),
+        ({"_experiments": {"transport_compression_level": 0}}, None),
+        ({"_experiments": {"transport_zlib_compression_level": 6}}, "gzip"),
+        (
+            {
+                "transport_compression": False,
+                "_experiments": {"transport_compression_algo": "gzip"},
+            },
+            None,
+        ),
+        (
+            {
+                "transport_compression_level": 0,
+                "_experiments": {"transport_compression_level": 9},
+            },
+            None,
+        ),
+    ],
+)
+def test_transport_compression_experiments_are_deprecated(
+    capturing_server, request, make_client, options, expected_content_encoding
+):
+    with pytest.warns(DeprecationWarning, match="transport_compression"):
+        client = make_client(**options)
+    sentry_sdk.get_global_scope().set_client(client)
+    request.addfinalizer(lambda: sentry_sdk.get_global_scope().set_client(None))
+
+    capture_message("löl")
+    client.flush()
+
+    assert capturing_server.captured[0].content_encoding == expected_content_encoding
 
 
 @pytest.mark.parametrize(
@@ -1088,17 +1119,14 @@ async def test_transport_works_async(
     caplog.set_level(logging.DEBUG)
 
     experiments = {}
-    if compression_level is not None:
-        experiments["transport_compression_level"] = compression_level
-
-    if compression_algo is not None:
-        experiments["transport_compression_algo"] = compression_algo
 
     # Enable async transport
     experiments["transport_async"] = True
 
     client = make_client(
         debug=debug,
+        transport_compression=compression_algo,
+        transport_compression_level=compression_level,
         _experiments=experiments,
         integrations=[AsyncioIntegration()],
     )

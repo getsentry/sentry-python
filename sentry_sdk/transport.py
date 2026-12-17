@@ -51,6 +51,7 @@ from sentry_sdk.envelope import Envelope, Item, PayloadRef
 from sentry_sdk.utils import (
     Dsn,
     capture_internal_exceptions,
+    deprecation_warning,
     logger,
     mark_sentry_task_internal,
 )
@@ -73,6 +74,8 @@ if TYPE_CHECKING:
     from urllib3.poolmanager import PoolManager, ProxyManager
 
     from sentry_sdk._types import EventDataCategory
+
+DEFAULT_COMPRESSION_LEVELS = {"zstd": 5, "br": 4, "gzip": 9}
 
 KEEP_ALIVE_SOCKET_OPTIONS = []
 for option in [
@@ -211,21 +214,40 @@ class HttpTransportCore(Transport):
         self._pool = self._make_pool()
 
         experiments = options.get("_experiments", {})
-        compression_level = experiments.get(
-            "transport_compression_level",
-            experiments.get("transport_zlib_compression_level"),
-        )
-        if "transport_compression_algo" in experiments:
-            compression_algo = experiments["transport_compression_algo"]
-        elif compression_level is not None:
-            # if only compression level is set, assume gzip for backwards compatibility
-            compression_algo = "gzip"
-        elif zstd is not None:
-            compression_algo = "zstd"
-        elif brotli is not None:
-            compression_algo = "br"
-        else:
-            compression_algo = "gzip"
+        if any(
+            key in experiments
+            for key in (
+                "transport_compression_algo",
+                "transport_compression_level",
+                "transport_zlib_compression_level",
+            )
+        ):
+            deprecation_warning(
+                "The transport_compression_algo, transport_compression_level and "
+                "transport_zlib_compression_level experiments are deprecated. Use the "
+                "transport_compression and transport_compression_level options instead."
+            )
+
+        compression_algo = options.get("transport_compression")
+        if compression_algo is None:
+            compression_algo = experiments.get("transport_compression_algo")
+        compression_level = options.get("transport_compression_level")
+        if compression_level is None:
+            compression_level = experiments.get(
+                "transport_compression_level",
+                experiments.get("transport_zlib_compression_level"),
+            )
+
+        if compression_algo is None:
+            if compression_level is not None:
+                # if only compression level is set, assume gzip for backwards compatibility
+                compression_algo = "gzip"
+            elif zstd is not None:
+                compression_algo = "zstd"
+            elif brotli is not None:
+                compression_algo = "br"
+            else:
+                compression_algo = "gzip"
 
         if (compression_algo == "br" and brotli is None) or (
             compression_algo == "zstd" and zstd is None
@@ -240,23 +262,21 @@ class HttpTransportCore(Transport):
             if compression_level != 0:
                 compression_level = None
 
-        if compression_algo not in ("zstd", "br", "gzip"):
+        self._compression_algo: "Optional[str]" = None
+        self._compression_level = 0
+        if compression_algo is False or compression_level == 0:
+            pass  # compression is off
+        elif compression_algo not in DEFAULT_COMPRESSION_LEVELS:
             logger.warning(
                 "Unknown compression algo %s, disabling compression", compression_algo
             )
-            self._compression_level = 0
-            self._compression_algo = None
         else:
             self._compression_algo = compression_algo
-
-        if compression_level is not None:
-            self._compression_level = compression_level
-        elif self._compression_algo == "gzip":
-            self._compression_level = 9
-        elif self._compression_algo == "br":
-            self._compression_level = 4
-        elif self._compression_algo == "zstd":
-            self._compression_level = 5
+            self._compression_level = (
+                compression_level
+                if compression_level is not None
+                else DEFAULT_COMPRESSION_LEVELS[compression_algo]
+            )
 
     def _create_worker(self: "Self", options: "Dict[str, Any]") -> "Worker":
         raise NotImplementedError()
