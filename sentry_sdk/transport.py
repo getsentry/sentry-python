@@ -337,21 +337,18 @@ class HttpTransportCore(Transport):
         self: "Self",
         response: "Union[urllib3.BaseHTTPResponse, httpcore.Response]",
         envelope: "Optional[Envelope]",
-        content_encoding: "Optional[str]" = None,
-    ) -> bool:
-        """Handle the response. Returns True if the envelope should be resent."""
+    ) -> None:
         self._update_rate_limits(response)
 
-        if response.status == 415 and content_encoding in ("zstd", "br"):
+        if response.status == 415 and self._compression_algo in ("zstd", "br"):
             # Relay versions before 24.10.0 reject zstd. Switch to gzip, which every
-            # Relay accepts, and resend.
-            if self._compression_algo == content_encoding:
-                logger.warning(
-                    "Sentry does not accept %s compression, switching to gzip",
-                    content_encoding,
-                )
-                self._compression_algo = "gzip"
-            return True
+            # Relay accepts. _send_envelope sees the change and resends.
+            logger.warning(
+                "Sentry does not accept %s compression, switching to gzip",
+                self._compression_algo,
+            )
+            self._compression_algo = "gzip"
+            return
 
         if response.status == 413:
             size_exceeded_message = (
@@ -385,8 +382,6 @@ class HttpTransportCore(Transport):
             self._handle_request_error(
                 envelope=envelope, loss_reason="status_{}".format(response.status)
             )
-
-        return False
 
     def _update_headers(
         self: "Self",
@@ -481,7 +476,7 @@ class HttpTransportCore(Transport):
         if client_report_item is not None:
             envelope.items.append(client_report_item)
 
-        body = self._serialize_envelope(envelope)
+        content_encoding, body = self._serialize_envelope(envelope)
 
         assert self.parsed_dsn is not None
         logger.debug(
@@ -494,12 +489,14 @@ class HttpTransportCore(Transport):
         headers: "Dict[str, str]" = {
             "Content-Type": "application/x-sentry-envelope",
         }
-        if self._compression_algo:
-            headers["Content-Encoding"] = self._compression_algo
+        if content_encoding:
+            headers["Content-Encoding"] = content_encoding
 
         return envelope, body, headers
 
-    def _serialize_envelope(self: "Self", envelope: "Envelope") -> "io.BytesIO":
+    def _serialize_envelope(
+        self: "Self", envelope: "Envelope"
+    ) -> "tuple[Optional[str], io.BytesIO]":
         body = io.BytesIO()
         if self._compression_algo == "zstd" and zstd is not None:
             body.write(
@@ -519,7 +516,7 @@ class HttpTransportCore(Transport):
         else:
             envelope.serialize_into(body)
 
-        return body
+        return self._compression_algo, body
 
     def _get_httpcore_pool_options(
         self: "Self", http2: bool = False
@@ -633,14 +630,15 @@ class BaseHttpTransport(HttpTransportCore):
         _prepared_envelope = self._prepare_envelope(envelope)
         if _prepared_envelope is not None:
             envelope, body, headers = _prepared_envelope
-            if self._send_request(
+            self._send_request(
                 body.getvalue(),
                 headers=headers,
                 endpoint_type=EndpointType.ENVELOPE,
                 envelope=envelope,
-            ):
-                # _handle_response switched to gzip.
-                body = self._serialize_envelope(envelope)
+            )
+            if headers.get("Content-Encoding") != self._compression_algo:
+                # Sentry rejected the encoding and _handle_response switched to gzip.
+                _, body = self._serialize_envelope(envelope)
                 headers["Content-Encoding"] = "gzip"
                 self._send_request(
                     body.getvalue(),
@@ -656,7 +654,7 @@ class BaseHttpTransport(HttpTransportCore):
         headers: "Dict[str, str]",
         endpoint_type: "EndpointType",
         envelope: "Optional[Envelope]" = None,
-    ) -> bool:
+    ) -> None:
         self._update_headers(headers)
         try:
             response = self._request(
@@ -669,11 +667,7 @@ class BaseHttpTransport(HttpTransportCore):
             self._handle_request_error(envelope=envelope, loss_reason="network")
             raise
         try:
-            return self._handle_response(
-                response=response,
-                envelope=envelope,
-                content_encoding=headers.get("Content-Encoding"),
-            )
+            self._handle_response(response=response, envelope=envelope)
         finally:
             response.close()
 
@@ -835,14 +829,15 @@ class AsyncHttpTransport(HttpTransportCore):
         _prepared_envelope = self._prepare_envelope(envelope)
         if _prepared_envelope is not None:
             envelope, body, headers = _prepared_envelope
-            if await self._send_request(
+            await self._send_request(
                 body.getvalue(),
                 headers=headers,
                 endpoint_type=EndpointType.ENVELOPE,
                 envelope=envelope,
-            ):
-                # _handle_response switched to gzip.
-                body = self._serialize_envelope(envelope)
+            )
+            if headers.get("Content-Encoding") != self._compression_algo:
+                # Sentry rejected the encoding and _handle_response switched to gzip.
+                _, body = self._serialize_envelope(envelope)
                 headers["Content-Encoding"] = "gzip"
                 await self._send_request(
                     body.getvalue(),
@@ -858,7 +853,7 @@ class AsyncHttpTransport(HttpTransportCore):
         headers: "Dict[str, str]",
         endpoint_type: "EndpointType",
         envelope: "Optional[Envelope]" = None,
-    ) -> bool:
+    ) -> None:
         self._update_headers(headers)
         try:
             response = await self._request(
@@ -871,11 +866,7 @@ class AsyncHttpTransport(HttpTransportCore):
             self._handle_request_error(envelope=envelope, loss_reason="network")
             raise
         try:
-            return self._handle_response(
-                response=response,
-                envelope=envelope,
-                content_encoding=headers.get("Content-Encoding"),
-            )
+            self._handle_response(response=response, envelope=envelope)
         finally:
             await response.aclose()
 
