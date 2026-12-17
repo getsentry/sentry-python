@@ -14,8 +14,8 @@ from sentry_sdk.integrations.redis.modules.caches import (
 from sentry_sdk.integrations.redis.modules.queries import _compile_db_span_properties
 from sentry_sdk.integrations.redis.utils import (
     _extract_key,
+    _get_client_attributes,
     _get_safe_command,
-    _set_client_data,
 )
 from sentry_sdk.utils import capture_internal_exceptions
 
@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from redis.asyncio.client import Pipeline, Redis
     from redis.asyncio.cluster import ClusterPipeline, RedisCluster
 
+    from sentry_sdk._types import Attributes
     from sentry_sdk.traces import Span
 
 
@@ -136,11 +137,12 @@ def patch_redis_async_client(
                 },
             )
 
-        additional_db_span_attributes = {}
+        additional_db_span_attributes: "Attributes" = {}
         with capture_internal_exceptions():
             additional_db_span_attributes[ATTRIBUTE.DB_QUERY_TEXT] = _get_safe_command(
                 name, args
             )
+        additional_db_span_attributes.update(_get_client_attributes(name, args))
 
         db_span = sentry_sdk.start_span(
             name=db_properties["description"],
@@ -152,7 +154,6 @@ def patch_redis_async_client(
         )
 
         set_db_data_fn(db_span, self)
-        _set_client_data(db_span, is_cluster, name, *args)
 
         try:
             value = await old_execute_command(self, name, *args, **kwargs)
