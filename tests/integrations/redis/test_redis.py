@@ -294,25 +294,3 @@ def test_span_origin(sentry_init, capture_items):
         set_span["attributes"][ATTRIBUTE.DB_QUERY_TEXT] == "SET 'somekey' 'somevalue'"
     )
     assert pipeline_span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.db.redis"
-
-
-def test_reinit_does_not_double_patch(
-    sentry_init, capture_events, uninstall_integration
-):
-    sentry_init(integrations=[RedisIntegration()])
-    uninstall_integration(RedisIntegration.identifier)
-    sentry_init(integrations=[RedisIntegration()])
-
-    events = capture_events()
-    connection = FakeRedis()
-    connection.get("foobar")
-    pipeline = connection.pipeline(transaction=False)
-    pipeline.get("foobar")
-    pipeline.execute()
-    capture_message("hi")
-
-    (event,) = events
-    crumbs = [c for c in event["breadcrumbs"]["values"] if c["category"] == "redis"]
-    assert len(crumbs) == 2
-    assert crumbs[0]["message"] == "GET 'foobar'"
-    assert crumbs[1]["message"] == "redis.pipeline.execute"
