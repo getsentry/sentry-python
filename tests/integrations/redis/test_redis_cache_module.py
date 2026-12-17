@@ -393,7 +393,15 @@ def test_ignore_spans_cache_attributes(sentry_init, capture_items, ignore_rule):
     assert OP.DB_QUERY in ops
 
 
-@pytest.mark.parametrize("value, expected_size", [(42, 2), (1.5, 3)])
+@pytest.mark.parametrize(
+    "value, expected_size",
+    [
+        (42, 2),
+        (1.5, 3),
+        (bytearray(b"abc"), 3),
+        (memoryview(b"abcd"), 4),
+    ],
+)
 def test_cache_set_non_string_value(sentry_init, capture_items, value, expected_size):
     sentry_init(
         integrations=[RedisIntegration(cache_prefixes=["mycache"])],
@@ -405,7 +413,10 @@ def test_cache_set_non_string_value(sentry_init, capture_items, value, expected_
     items = capture_items("span")
 
     with sentry_sdk.start_span(name="custom parent"):
-        connection.set("mycachekey", value)
+        try:
+            connection.set("mycachekey", value)
+        except DataError:
+            pytest.skip("value type not supported by this redis-py version")
 
     sentry_sdk.flush()
 

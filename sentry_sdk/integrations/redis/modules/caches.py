@@ -93,7 +93,7 @@ def _get_cache_attributes(
     if properties["redis_command"] in SET_COMMANDS:
         value = properties["value"]
         # Only size types redis-py accepts, so we never run a user's __str__
-        if isinstance(value, bytes):
+        if isinstance(value, (bytes, bytearray, memoryview)):
             attributes[ATTRIBUTE.CACHE_ITEM_SIZE] = len(value)
         elif isinstance(value, str):
             attributes[ATTRIBUTE.CACHE_ITEM_SIZE] = len(value.encode("utf-8"))
