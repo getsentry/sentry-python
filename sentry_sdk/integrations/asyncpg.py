@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import contextlib
 import re
-from typing import Any, Awaitable, Callable, Iterator, TypeVar
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Iterator, Optional, TypeVar
+
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
-from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.consts import OP
 from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
 from sentry_sdk.traces import Span
 from sentry_sdk.tracing_utils import (
@@ -27,6 +29,9 @@ try:
 
 except ImportError:
     raise DidNotEnable("asyncpg not installed or incompatible")
+
+if TYPE_CHECKING:
+    from sentry_sdk._types import Attributes
 
 
 class AsyncPGIntegration(Integration):
@@ -107,6 +112,7 @@ def _record(
     params_list: "tuple[Any, ...] | None",
     *,
     executemany: bool = False,
+    attributes: "Optional[Attributes]" = None,
 ) -> "Iterator[Span]":
     client = sentry_sdk.get_client()
     integration = client.get_integration(AsyncPGIntegration)
@@ -127,6 +133,7 @@ def _record(
         executemany=executemany,
         record_cursor_repr=cursor is not None,
         span_origin=AsyncPGIntegration.origin,
+        attributes=attributes,
     ) as span:
         yield span
 
@@ -139,9 +146,18 @@ def _wrap_connection_method(
             return await f(*args, **kwargs)
         query = args[1]
         params_list = args[2] if len(args) > 2 else None
-        with _record(None, query, params_list, executemany=executemany) as span:
-            _set_db_data(span, args[0])
 
+        db_attributes: "Attributes" = {}
+        with capture_internal_exceptions():
+            db_attributes = _get_db_attributes(args[0])
+
+        with _record(
+            None,
+            query,
+            params_list,
+            executemany=executemany,
+            attributes=db_attributes,
+        ) as span:
             res = await f(*args, **kwargs)
 
             with capture_internal_exceptions():
@@ -168,6 +184,11 @@ def _wrap_cursor_method(
             span_op_override_value = None
 
         query = _normalize_query(cursor._query)
+
+        db_attributes: "Attributes" = {}
+        with capture_internal_exceptions():
+            db_attributes = _get_db_attributes(cursor._connection)
+
         with record_sql_queries(
             cursor=cursor,
             query=query,
@@ -177,8 +198,8 @@ def _wrap_cursor_method(
             record_cursor_repr=True,
             span_origin=AsyncPGIntegration.origin,
             span_op_override_value=span_op_override_value,
+            attributes=db_attributes,
         ) as span:
-            _set_db_data(span, cursor._connection)
             res = await f(*args, **kwargs)
 
             with capture_internal_exceptions():
@@ -202,17 +223,17 @@ def _wrap_connect_addr(
         addr = kwargs.get("addr")
 
         span_attributes = {
-            "sentry.op": OP.DB,
-            "sentry.origin": AsyncPGIntegration.origin,
-            SPANDATA.DB_SYSTEM_NAME: "postgresql",
-            SPANDATA.DB_USER: user,
-            SPANDATA.DB_NAMESPACE: database,
-            SPANDATA.DB_DRIVER_NAME: "asyncpg",
+            ATTRIBUTE.SENTRY_OP: OP.DB,
+            ATTRIBUTE.SENTRY_ORIGIN: AsyncPGIntegration.origin,
+            ATTRIBUTE.DB_SYSTEM_NAME: "postgresql",
+            ATTRIBUTE.DB_USER: user,
+            ATTRIBUTE.DB_NAMESPACE: database,
+            ATTRIBUTE.DB_DRIVER_NAME: "asyncpg",
         }
         if addr:
             try:
-                span_attributes[SPANDATA.SERVER_ADDRESS] = addr[0]
-                span_attributes[SPANDATA.SERVER_PORT] = addr[1]
+                span_attributes[ATTRIBUTE.SERVER_ADDRESS] = addr[0]
+                span_attributes[ATTRIBUTE.SERVER_PORT] = addr[1]
             except IndexError:
                 pass
 
@@ -230,22 +251,26 @@ def _wrap_connect_addr(
     return _inner
 
 
-def _set_db_data(span: "Span", conn: "Any") -> None:
+def _get_db_attributes(conn: "Any") -> "Attributes":
     addr = conn._addr
     database = conn._params.database
     user = conn._params.user
 
-    span.set_attribute(SPANDATA.DB_SYSTEM_NAME, "postgresql")
-    span.set_attribute(SPANDATA.DB_DRIVER_NAME, "asyncpg")
+    attributes: "Attributes" = {
+        ATTRIBUTE.DB_SYSTEM_NAME: "postgresql",
+        ATTRIBUTE.DB_DRIVER_NAME: "asyncpg",
+    }
     if addr:
         try:
-            span.set_attribute(SPANDATA.SERVER_ADDRESS, addr[0])
-            span.set_attribute(SPANDATA.SERVER_PORT, addr[1])
+            attributes[ATTRIBUTE.SERVER_ADDRESS] = addr[0]
+            attributes[ATTRIBUTE.SERVER_PORT] = addr[1]
         except IndexError:
             pass
 
     if database:
-        span.set_attribute(SPANDATA.DB_NAMESPACE, database)
+        attributes[ATTRIBUTE.DB_NAMESPACE] = database
 
     if user:
-        span.set_attribute(SPANDATA.DB_USER, user)
+        attributes[ATTRIBUTE.DB_USER] = user
+
+    return attributes

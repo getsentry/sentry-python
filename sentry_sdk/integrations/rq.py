@@ -3,8 +3,10 @@ import re
 import time
 import weakref
 
+from sentry_conventions.attributes import ATTRIBUTE
+
 import sentry_sdk
-from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.consts import OP
 from sentry_sdk.crons import MonitorStatus, capture_checkin
 from sentry_sdk.crons.utils import _get_interval_schedule
 from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
@@ -45,7 +47,7 @@ if TYPE_CHECKING:
 
     from rq.job import Job
 
-    from sentry_sdk._types import Event, EventProcessor, MonitorConfig
+    from sentry_sdk._types import Attributes, Event, EventProcessor, MonitorConfig
     from sentry_sdk.utils import ExcInfo
 
 # rq generates `str(uuid4())` job ids.
@@ -110,20 +112,21 @@ class RqIntegration(Integration):
                     with capture_internal_exceptions():
                         func_name = job.func_name
 
+                    attributes: "Attributes" = {
+                        ATTRIBUTE.SENTRY_OP: OP.QUEUE_PROCESS,
+                        ATTRIBUTE.SENTRY_ORIGIN: RqIntegration.origin,
+                        ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE: SegmentNameSource.TASK,
+                        ATTRIBUTE.MESSAGING_MESSAGE_ID: job.id,
+                        ATTRIBUTE.MESSAGING_DESTINATION_NAME: queue.name,
+                    }
+                    if func_name is not None:
+                        attributes[ATTRIBUTE.CODE_FUNCTION_NAME] = func_name
+
                     with sentry_sdk.start_span(
                         name="unknown RQ task" if func_name is None else func_name,
-                        attributes={
-                            "sentry.op": OP.QUEUE_PROCESS,
-                            "sentry.origin": RqIntegration.origin,
-                            "sentry.segment.name.source": SegmentNameSource.TASK,
-                            SPANDATA.MESSAGING_MESSAGE_ID: job.id,
-                            SPANDATA.MESSAGING_DESTINATION_NAME: queue.name,
-                        },
+                        attributes=attributes,
                         parent_span=None,
-                    ) as span:
-                        if func_name is not None:
-                            span.set_attribute(SPANDATA.CODE_FUNCTION_NAME, func_name)
-
+                    ):
                         rv = old_perform_job(self, job, queue, *args, **kwargs)
 
                 status = MonitorStatus.OK if rv else MonitorStatus.ERROR

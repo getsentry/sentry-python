@@ -1,7 +1,8 @@
 from typing import TYPE_CHECKING
 
+from sentry_conventions.attributes import ATTRIBUTE
+
 import sentry_sdk
-from sentry_sdk.consts import SPANDATA
 from sentry_sdk.traces import Span
 from sentry_sdk.utils import (
     event_from_exception,
@@ -23,7 +24,7 @@ def _set_agent_data(span: "Span", agent: "Optional[Agent]") -> None:
         agent: Agent object
     """
     if agent and hasattr(agent, "name") and agent.name:
-        span.set_attribute(SPANDATA.GEN_AI_AGENT_NAME, agent.name)
+        span.set_attribute(ATTRIBUTE.GEN_AI_AGENT_NAME, agent.name)
 
 
 def _get_model_name(
@@ -88,7 +89,7 @@ def _set_available_tools(span: "Span", agent: "Optional[Agent[Any, Any]]") -> No
 
         if tools:
             span.set_attribute(
-                SPANDATA.GEN_AI_REQUEST_AVAILABLE_TOOLS, safe_serialize(tools)
+                ATTRIBUTE.GEN_AI_REQUEST_AVAILABLE_TOOLS, safe_serialize(tools)
             )
 
     except Exception:

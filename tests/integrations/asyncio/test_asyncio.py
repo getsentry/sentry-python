@@ -7,6 +7,7 @@ if sys.version_info >= (3, 8):
     from unittest.mock import AsyncMock
 
 import pytest
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 from sentry_sdk.consts import OP
@@ -35,6 +36,12 @@ minimum_python_39 = pytest.mark.skipif(
 minimum_python_311 = pytest.mark.skipif(
     sys.version_info < (3, 11),
     reason="Asyncio task context parameter was introduced in Python 3.11",
+)
+
+
+minimum_python_312 = pytest.mark.skipif(
+    sys.version_info < (3, 12),
+    reason="Eager task factories were introduced in Python 3.12",
 )
 
 
@@ -75,7 +82,7 @@ async def test_create_task(
     items = capture_items("span")
 
     with sentry_sdk.start_span(
-        name="not so important", attributes={"sentry.op": "root"}
+        name="not so important", attributes={ATTRIBUTE.SENTRY_OP: "root"}
     ):
         foo_task = asyncio.create_task(foo())
         bar_task = asyncio.create_task(bar())
@@ -95,16 +102,16 @@ async def test_create_task(
 
     assert segment["is_segment"] is True
     assert segment["name"] == "not so important"
-    assert segment["attributes"]["sentry.op"] == "root"
+    assert segment["attributes"][ATTRIBUTE.SENTRY_OP] == "root"
 
     spans = [item.payload for item in items]
     assert len(spans) == 2
 
-    assert spans[0]["attributes"]["sentry.op"] == OP.FUNCTION
+    assert spans[0]["attributes"][ATTRIBUTE.SENTRY_OP] == OP.FUNCTION
     assert spans[0]["name"] == "foo"
     assert spans[0]["parent_span_id"] == segment["span_id"]
 
-    assert spans[1]["attributes"]["sentry.op"] == OP.FUNCTION
+    assert spans[1]["attributes"][ATTRIBUTE.SENTRY_OP] == OP.FUNCTION
     assert spans[1]["name"] == "bar"
     assert spans[1]["parent_span_id"] == segment["span_id"]
 
@@ -123,7 +130,7 @@ async def test_gather(
     items = capture_items("span")
 
     with sentry_sdk.start_span(
-        name="not so important", attributes={"sentry.op": "root"}
+        name="not so important", attributes={ATTRIBUTE.SENTRY_OP: "root"}
     ):
         await asyncio.gather(foo(), bar(), return_exceptions=True)
 
@@ -132,16 +139,16 @@ async def test_gather(
     segment = items.pop().payload
     assert segment["is_segment"] is True
     assert segment["name"] == "not so important"
-    assert segment["attributes"]["sentry.op"] == "root"
+    assert segment["attributes"][ATTRIBUTE.SENTRY_OP] == "root"
 
     spans = [item.payload for item in items]
     assert len(spans) == 2
 
-    assert spans[0]["attributes"]["sentry.op"] == OP.FUNCTION
+    assert spans[0]["attributes"][ATTRIBUTE.SENTRY_OP] == OP.FUNCTION
     assert spans[0]["name"] == "foo"
     assert spans[0]["parent_span_id"] == segment["span_id"]
 
-    assert spans[1]["attributes"]["sentry.op"] == OP.FUNCTION
+    assert spans[1]["attributes"][ATTRIBUTE.SENTRY_OP] == OP.FUNCTION
     assert spans[1]["name"] == "bar"
     assert spans[1]["parent_span_id"] == segment["span_id"]
 
@@ -387,11 +394,11 @@ async def test_span_origin(
 
     segment = items.pop().payload
     assert segment["is_segment"] is True
-    assert segment["attributes"]["sentry.origin"] == "manual"
+    assert segment["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "manual"
 
     spans = [item.payload for item in items]
     assert len(spans) == 1
-    assert spans[0]["attributes"]["sentry.origin"] == "auto.function.asyncio"
+    assert spans[0]["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.function.asyncio"
 
 
 @minimum_python_38
@@ -501,7 +508,7 @@ async def test_delayed_enable_integration(
 
     spans = [item.payload for item in items]
     assert len(spans) == 1
-    assert spans[0]["attributes"]["sentry.origin"] == "auto.function.asyncio"
+    assert spans[0]["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.function.asyncio"
 
 
 @minimum_python_38
@@ -598,7 +605,7 @@ async def test_delayed_enable_integration_after_disabling(
 
     spans = [item.payload for item in items]
     assert len(spans) == 1
-    assert spans[0]["attributes"]["sentry.origin"] == "auto.function.asyncio"
+    assert spans[0]["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.function.asyncio"
 
 
 @minimum_python_39
@@ -710,3 +717,169 @@ def test_loop_close_flushes_async_transport(sentry_init):
             loop.close()
         if original_loop:
             asyncio.set_event_loop(original_loop)
+
+
+def run_with_eager_task_factory(sentry_init, main, task_factory=None):
+    """
+    Runs main() in a new event loop that had an eager task factory when the
+    AsyncioIntegration was set up.
+    """
+
+    async def runner():
+        loop = asyncio.get_running_loop()
+        loop.set_task_factory(task_factory or asyncio.eager_task_factory)
+        sentry_init(traces_sample_rate=1.0, integrations=[AsyncioIntegration()])
+        # setup_once() runs once per process, so patch this loop explicitly
+        patch_asyncio()
+        return await main()
+
+    return asyncio.run(runner())
+
+
+@minimum_python_312
+def test_eager_task_factory_stays_eager(sentry_init, capture_items):
+    steps = []
+
+    async def child():
+        steps.append("child started")
+        await asyncio.sleep(0)
+
+    async def main():
+        items = capture_items("span")
+        with sentry_sdk.start_span(name="test_span"):
+            task = asyncio.create_task(child())
+            steps.append("create_task returned")
+            await task
+        sentry_sdk.flush()
+        return items
+
+    items = run_with_eager_task_factory(sentry_init, main)
+
+    assert steps == ["child started", "create_task returned"]
+
+    segment = items.pop().payload
+    assert segment["is_segment"] is True
+    assert segment["name"] == "test_span"
+
+    (span,) = [item.payload for item in items]
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.FUNCTION
+    assert span["name"] == child.__qualname__
+    assert span["parent_span_id"] == segment["span_id"]
+
+
+@minimum_python_312
+def test_eager_task_factory_is_recognizable(sentry_init):
+    async def main():
+        return asyncio.get_running_loop().get_task_factory()
+
+    task_factory = run_with_eager_task_factory(sentry_init, main)
+
+    assert task_factory.__code__ is asyncio.eager_task_factory.__code__
+
+
+@minimum_python_312
+def test_eager_task_factory_keeps_custom_task_constructor(sentry_init):
+    class CustomTask(asyncio.Task):
+        pass
+
+    async def main():
+        task = asyncio.create_task(foo())
+        await task
+        return task
+
+    task = run_with_eager_task_factory(
+        sentry_init, main, asyncio.create_eager_task_factory(CustomTask)
+    )
+
+    assert isinstance(task, CustomTask)
+
+
+@minimum_python_312
+def test_eager_task_factory_patched_once(sentry_init):
+    async def main():
+        loop = asyncio.get_running_loop()
+        task_factory = loop.get_task_factory()
+        patch_asyncio()
+        return task_factory, loop.get_task_factory()
+
+    first, second = run_with_eager_task_factory(sentry_init, main)
+
+    assert first is second
+
+
+@minimum_python_312
+def test_eager_task_factory_with_anyio_task_group(sentry_init, capture_items):
+    anyio = pytest.importorskip("anyio")
+    steps = []
+
+    async def child(event):
+        steps.append(asyncio.current_task().get_name())
+        await event.wait()
+
+    async def main():
+        items = capture_items("span")
+        with sentry_sdk.start_span(name="test_span"):
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(child, anyio.Event(), name="child task")
+                steps.append("start_soon returned")
+                await anyio.sleep(0.01)
+                tg.cancel_scope.cancel()
+        sentry_sdk.flush()
+        return items
+
+    items = run_with_eager_task_factory(sentry_init, main)
+
+    # anyio defers task group children itself, which it can only do if it
+    # recognizes the loop's task factory as eager
+    assert steps == ["start_soon returned", "child task"]
+
+    segment = items.pop().payload
+    assert segment["is_segment"] is True
+    assert segment["name"] == "test_span"
+
+    (span,) = [item.payload for item in items]
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.FUNCTION
+    assert span["parent_span_id"] == segment["span_id"]
+
+
+@minimum_python_312
+def test_eager_task_factory_with_unexpected_closure(sentry_init, monkeypatch):
+    def task_factory(loop, coro, **kwargs):
+        return asyncio.Task(coro, loop=loop, **kwargs)
+
+    # Looks like an eager task factory, but holds no task constructor
+    monkeypatch.setattr(asyncio, "eager_task_factory", task_factory)
+
+    async def main():
+        task = asyncio.create_task(foo())
+        await task
+        return asyncio.get_running_loop().get_task_factory()
+
+    sentry_task_factory = run_with_eager_task_factory(sentry_init, main, task_factory)
+
+    assert sentry_task_factory._is_sentry_task_factory
+    assert sentry_task_factory is not task_factory
+
+
+@minimum_python_38
+@pytest.mark.parametrize("eager", [False, pytest.param(True, marks=minimum_python_312)])
+def test_task_name(sentry_init, eager):
+    async def main():
+        if eager:
+            asyncio.get_running_loop().set_task_factory(asyncio.eager_task_factory)
+        sentry_init(integrations=[AsyncioIntegration()])
+        # setup_once() runs once per process, so patch this loop explicitly
+        patch_asyncio()
+
+        named_task = asyncio.create_task(foo(), name="named task")
+        unnamed_task = asyncio.create_task(foo())
+        await asyncio.gather(named_task, unnamed_task)
+        return named_task.get_name(), unnamed_task.get_name()
+
+    named_task_name, unnamed_task_name = asyncio.run(main())
+
+    assert named_task_name == "named task"
+    # Python 3.13's create_task() renames tasks created by any task factory to
+    # "None" if no name is passed
+    if sys.version_info[:2] != (3, 13):
+        assert unnamed_task_name == "foo (Sentry-wrapped)"

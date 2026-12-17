@@ -4,7 +4,19 @@
 #
 # See scripts/populate_tox/README.md for more info on the format and examples.
 
-TEST_SUITE_CONFIG = {
+from typing import NotRequired, TypedDict
+
+
+class TestSuiteConfig(TypedDict):
+    package: str
+    deps: NotRequired[dict[str, list[str]]]
+    python: NotRequired[str | dict[str, str]]
+    include: NotRequired[str]
+    integration_name: NotRequired[str]
+    num_versions: NotRequired[int]
+
+
+TEST_SUITE_CONFIG: dict[str, TestSuiteConfig] = {
     "aiohttp": {
         "package": "aiohttp",
         "deps": {
@@ -23,6 +35,7 @@ TEST_SUITE_CONFIG = {
         "deps": {
             "*": ["pytest-asyncio", "httpx"],
             "<0.50": ["httpx<0.28.0"],
+            ">=1.0": ["httpx2"],
             # tokenizers dropped Python 3.8 support, but didn't update package metadata.
             # https://github.com/huggingface/tokenizers/commit/f4c9fd7f402fc794df8f1b547a95ee5305f9fe62
             "py3.8": ["tokenizers<0.20.4"],
@@ -35,6 +48,12 @@ TEST_SUITE_CONFIG = {
             "*": ["fastapi", "flask", "httpx<0.28.0"],
         },
         "python": ">=3.8",
+        "num_versions": 2,
+    },
+    "apscheduler": {
+        "package": "apscheduler",
+        # 4.x is a rewrite with a different API and isn't supported.
+        "include": "<4",
         "num_versions": 2,
     },
     "arq": {
@@ -123,6 +142,14 @@ TEST_SUITE_CONFIG = {
     "dramatiq": {
         "package": "dramatiq",
         "num_versions": 2,
+    },
+    "elasticsearch": {
+        "package": "elasticsearch",
+        "deps": {
+            "*": ["pytest-asyncio", "aiohttp"],
+        },
+        "include": ">=8.13",
+        "python": ">=3.8",
     },
     "falcon": {
         "package": "falcon",
@@ -447,7 +474,7 @@ TEST_SUITE_CONFIG = {
         "package": "redis",
         "include": "!=8.2.0b1",
         "deps": {
-            "*": ["fakeredis!=1.7.4", "pytest<8.0.0", "pytest-asyncio"],
+            "*": ["fakeredis!=1.7.4", "pytest-asyncio"],
             ">=4.0,<5.0": ["fakeredis<2.31.0"],
             "py3.7,py3.8": ["fakeredis<2.26.0"],
         },

@@ -4,11 +4,12 @@ import time
 from unittest import mock
 
 import pytest
+from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
 import sentry_sdk.logger
 from sentry_sdk import get_client
-from sentry_sdk.consts import SPANDATA, VERSION
+from sentry_sdk.consts import VERSION
 
 
 def test_logs_enabled_by_default(sentry_init, capture_envelopes):
@@ -41,23 +42,23 @@ def test_logs_basics(sentry_init, capture_items):
 
     get_client().flush()
     logs = [item.payload for item in items]
-    assert logs[0]["attributes"]["sentry.severity_text"] == "trace"
-    assert logs[0]["attributes"]["sentry.severity_number"] == 1
+    assert logs[0]["attributes"][ATTRIBUTE.SENTRY_SEVERITY_TEXT] == "trace"
+    assert logs[0]["attributes"][ATTRIBUTE.SENTRY_SEVERITY_NUMBER] == 1
 
-    assert logs[1]["attributes"]["sentry.severity_text"] == "debug"
-    assert logs[1]["attributes"]["sentry.severity_number"] == 5
+    assert logs[1]["attributes"][ATTRIBUTE.SENTRY_SEVERITY_TEXT] == "debug"
+    assert logs[1]["attributes"][ATTRIBUTE.SENTRY_SEVERITY_NUMBER] == 5
 
-    assert logs[2]["attributes"]["sentry.severity_text"] == "info"
-    assert logs[2]["attributes"]["sentry.severity_number"] == 9
+    assert logs[2]["attributes"][ATTRIBUTE.SENTRY_SEVERITY_TEXT] == "info"
+    assert logs[2]["attributes"][ATTRIBUTE.SENTRY_SEVERITY_NUMBER] == 9
 
-    assert logs[3]["attributes"]["sentry.severity_text"] == "warn"
-    assert logs[3]["attributes"]["sentry.severity_number"] == 13
+    assert logs[3]["attributes"][ATTRIBUTE.SENTRY_SEVERITY_TEXT] == "warn"
+    assert logs[3]["attributes"][ATTRIBUTE.SENTRY_SEVERITY_NUMBER] == 13
 
-    assert logs[4]["attributes"]["sentry.severity_text"] == "error"
-    assert logs[4]["attributes"]["sentry.severity_number"] == 17
+    assert logs[4]["attributes"][ATTRIBUTE.SENTRY_SEVERITY_TEXT] == "error"
+    assert logs[4]["attributes"][ATTRIBUTE.SENTRY_SEVERITY_NUMBER] == 17
 
-    assert logs[5]["attributes"]["sentry.severity_text"] == "fatal"
-    assert logs[5]["attributes"]["sentry.severity_number"] == 21
+    assert logs[5]["attributes"][ATTRIBUTE.SENTRY_SEVERITY_TEXT] == "fatal"
+    assert logs[5]["attributes"][ATTRIBUTE.SENTRY_SEVERITY_NUMBER] == 21
 
 
 def test_logs_before_send_log(sentry_init, capture_items):
@@ -99,10 +100,10 @@ def test_logs_before_send_log(sentry_init, capture_items):
     logs = [item.payload for item in items]
     assert len(logs) == 4
 
-    assert logs[0]["attributes"]["sentry.severity_text"] == "trace"
-    assert logs[1]["attributes"]["sentry.severity_text"] == "debug"
-    assert logs[2]["attributes"]["sentry.severity_text"] == "info"
-    assert logs[3]["attributes"]["sentry.severity_text"] == "warn"
+    assert logs[0]["attributes"][ATTRIBUTE.SENTRY_SEVERITY_TEXT] == "trace"
+    assert logs[1]["attributes"][ATTRIBUTE.SENTRY_SEVERITY_TEXT] == "debug"
+    assert logs[2]["attributes"][ATTRIBUTE.SENTRY_SEVERITY_TEXT] == "info"
+    assert logs[3]["attributes"][ATTRIBUTE.SENTRY_SEVERITY_TEXT] == "warn"
     assert before_log_called is True
 
 
@@ -204,13 +205,13 @@ def test_logs_attributes(sentry_init, capture_items):
 
     for k, v in attrs.items():
         assert logs[0]["attributes"][k] == v
-    assert logs[0]["attributes"]["sentry.environment"] == "production"
+    assert logs[0]["attributes"][ATTRIBUTE.SENTRY_ENVIRONMENT] == "production"
     if sentry_sdk.get_client().options.get("release") is not None:
-        assert "sentry.release" in logs[0]["attributes"]
+        assert ATTRIBUTE.SENTRY_RELEASE in logs[0]["attributes"]
     assert logs[0]["attributes"]["sentry.message.parameter.my_var"] == "some value"
-    assert logs[0]["attributes"][SPANDATA.SERVER_ADDRESS] == "test-server"
-    assert logs[0]["attributes"]["sentry.sdk.name"].startswith("sentry.python")
-    assert logs[0]["attributes"]["sentry.sdk.version"] == VERSION
+    assert logs[0]["attributes"][ATTRIBUTE.SERVER_ADDRESS] == "test-server"
+    assert logs[0]["attributes"][ATTRIBUTE.SENTRY_SDK_NAME].startswith("sentry.python")
+    assert logs[0]["attributes"][ATTRIBUTE.SENTRY_SDK_VERSION] == VERSION
 
 
 def test_logs_message_params(sentry_init, capture_items):
@@ -237,21 +238,21 @@ def test_logs_message_params(sentry_init, capture_items):
     assert logs[0]["body"] == "The recorded value was '1'"
     assert logs[0]["attributes"]["sentry.message.parameter.int_var"] == 1
     assert (
-        logs[0]["attributes"]["sentry.message.template"]
+        logs[0]["attributes"][ATTRIBUTE.SENTRY_MESSAGE_TEMPLATE]
         == "The recorded value was '{int_var}'"
     )
 
     assert logs[1]["body"] == "The recorded value was '2.0'"
     assert logs[1]["attributes"]["sentry.message.parameter.float_var"] == 2.0
     assert (
-        logs[1]["attributes"]["sentry.message.template"]
+        logs[1]["attributes"][ATTRIBUTE.SENTRY_MESSAGE_TEMPLATE]
         == "The recorded value was '{float_var}'"
     )
 
     assert logs[2]["body"] == "The recorded value was 'False'"
     assert logs[2]["attributes"]["sentry.message.parameter.bool_var"] is False
     assert (
-        logs[2]["attributes"]["sentry.message.template"]
+        logs[2]["attributes"][ATTRIBUTE.SENTRY_MESSAGE_TEMPLATE]
         == "The recorded value was '{bool_var}'"
     )
 
@@ -261,7 +262,7 @@ def test_logs_message_params(sentry_init, capture_items):
         == "some string value"
     )
     assert (
-        logs[3]["attributes"]["sentry.message.template"]
+        logs[3]["attributes"][ATTRIBUTE.SENTRY_MESSAGE_TEMPLATE]
         == "The recorded value was '{string_var}'"
     )
 
@@ -271,12 +272,12 @@ def test_logs_message_params(sentry_init, capture_items):
         == "Exception('some error')"
     )
     assert (
-        logs[4]["attributes"]["sentry.message.template"]
+        logs[4]["attributes"][ATTRIBUTE.SENTRY_MESSAGE_TEMPLATE]
         == "The recorded error was '{error}'"
     )
 
     assert logs[5]["body"] == "The recorded value was hardcoded."
-    assert "sentry.message.template" not in logs[5]["attributes"]
+    assert ATTRIBUTE.SENTRY_MESSAGE_TEMPLATE not in logs[5]["attributes"]
 
 
 def test_logs_tied_to_segments(sentry_init, capture_items):
@@ -363,9 +364,9 @@ def test_log_user_attributes(sentry_init, capture_items):
 
     # Check that all expected user attributes are present.
     assert log["attributes"].items() >= {
-        ("user.id", "1"),
-        ("user.email", "test@example.com"),
-        ("user.name", "test"),
+        (ATTRIBUTE.USER_ID, "1"),
+        (ATTRIBUTE.USER_EMAIL, "test@example.com"),
+        (ATTRIBUTE.USER_NAME, "test"),
     }
 
 
@@ -383,9 +384,9 @@ def test_log_no_user_attributes_if_no_pii(sentry_init, capture_items):
     logs = [item.payload for item in items]
     (log,) = logs
 
-    assert "user.id" not in log["attributes"]
-    assert "user.email" not in log["attributes"]
-    assert "user.name" not in log["attributes"]
+    assert ATTRIBUTE.USER_ID not in log["attributes"]
+    assert ATTRIBUTE.USER_EMAIL not in log["attributes"]
+    assert ATTRIBUTE.USER_NAME not in log["attributes"]
 
 
 def test_auto_flush_logs_after_5s(sentry_init, capture_envelopes):
@@ -448,9 +449,9 @@ def test_logs_with_literal_braces(
 
     # Verify template is only stored when there are parameters
     if params:
-        assert logs[0]["attributes"]["sentry.message.template"] == message
+        assert logs[0]["attributes"][ATTRIBUTE.SENTRY_MESSAGE_TEMPLATE] == message
     else:
-        assert "sentry.message.template" not in logs[0]["attributes"]
+        assert ATTRIBUTE.SENTRY_MESSAGE_TEMPLATE not in logs[0]["attributes"]
 
 
 def test_transport_format(sentry_init, capture_envelopes):
@@ -481,39 +482,39 @@ def test_transport_format(sentry_init, capture_envelopes):
                 "timestamp": mock.ANY,
                 "trace_id": mock.ANY,
                 "attributes": {
-                    "sentry.environment": {
+                    ATTRIBUTE.SENTRY_ENVIRONMENT: {
                         "type": "string",
                         "value": "production",
                     },
-                    "sentry.release": {
+                    ATTRIBUTE.SENTRY_RELEASE: {
                         "type": "string",
                         "value": "1.0.0",
                     },
-                    "sentry.sdk.name": {
+                    ATTRIBUTE.SENTRY_SDK_NAME: {
                         "type": "string",
                         "value": mock.ANY,
                     },
-                    "sentry.sdk.version": {
+                    ATTRIBUTE.SENTRY_SDK_VERSION: {
                         "type": "string",
                         "value": VERSION,
                     },
-                    "sentry.severity_number": {
+                    ATTRIBUTE.SENTRY_SEVERITY_NUMBER: {
                         "type": "integer",
                         "value": 13,
                     },
-                    "process.runtime.name": {
+                    ATTRIBUTE.PROCESS_RUNTIME_NAME: {
                         "type": "string",
                         "value": mock.ANY,
                     },
-                    "process.runtime.version": {
+                    ATTRIBUTE.PROCESS_RUNTIME_VERSION: {
                         "type": "string",
                         "value": mock.ANY,
                     },
-                    "sentry.severity_text": {
+                    ATTRIBUTE.SENTRY_SEVERITY_TEXT: {
                         "type": "string",
                         "value": "warn",
                     },
-                    "server.address": {
+                    ATTRIBUTE.SERVER_ADDRESS: {
                         "type": "string",
                         "value": "test-server",
                     },
@@ -566,39 +567,39 @@ def test_batcher_drops_logs(sentry_init, monkeypatch):
                     "timestamp": mock.ANY,
                     "trace_id": mock.ANY,
                     "attributes": {
-                        "sentry.environment": {
+                        ATTRIBUTE.SENTRY_ENVIRONMENT: {
                             "type": "string",
                             "value": "production",
                         },
-                        "sentry.release": {
+                        ATTRIBUTE.SENTRY_RELEASE: {
                             "type": "string",
                             "value": "1.0.0",
                         },
-                        "sentry.sdk.name": {
+                        ATTRIBUTE.SENTRY_SDK_NAME: {
                             "type": "string",
                             "value": mock.ANY,
                         },
-                        "sentry.sdk.version": {
+                        ATTRIBUTE.SENTRY_SDK_VERSION: {
                             "type": "string",
                             "value": VERSION,
                         },
-                        "sentry.severity_number": {
+                        ATTRIBUTE.SENTRY_SEVERITY_NUMBER: {
                             "type": "integer",
                             "value": 9,
                         },
-                        "process.runtime.name": {
+                        ATTRIBUTE.PROCESS_RUNTIME_NAME: {
                             "type": "string",
                             "value": mock.ANY,
                         },
-                        "process.runtime.version": {
+                        ATTRIBUTE.PROCESS_RUNTIME_VERSION: {
                             "type": "string",
                             "value": mock.ANY,
                         },
-                        "sentry.severity_text": {
+                        ATTRIBUTE.SENTRY_SEVERITY_TEXT: {
                             "type": "string",
                             "value": "info",
                         },
-                        "server.address": {
+                        ATTRIBUTE.SERVER_ADDRESS: {
                             "type": "string",
                             "value": "test-server",
                         },
@@ -782,7 +783,7 @@ def test_reentrant_add_does_not_deadlock(sentry_init, capture_envelopes):
     """Adding to the batcher from within a flush must not deadlock.
 
     This covers the scenario where GC emits a ResourceWarning during
-    _add_to_envelope (or _flush_event.wait/set), and the warning is
+    _to_envelope_item (or _flush_event.wait/set), and the warning is
     routed through the logging integration back into batcher.add().
     See https://github.com/getsentry/sentry-python/issues/5681
     """
@@ -793,16 +794,16 @@ def test_reentrant_add_does_not_deadlock(sentry_init, capture_envelopes):
     batcher = client.log_batcher
 
     reentrant_add_called = False
-    original_add_to_envelope = batcher._add_to_envelope
+    original_to_envelope_item = batcher._to_envelope_item
 
-    def add_to_envelope_with_reentrant_add(envelope):
+    def to_envelope_item_with_reentrant_add(items):
         nonlocal reentrant_add_called
         # Simulate a GC warning routing back into add() during flush
         batcher.add({"fake": "log"})
         reentrant_add_called = True
-        original_add_to_envelope(envelope)
+        return original_to_envelope_item(items)
 
-    batcher._add_to_envelope = add_to_envelope_with_reentrant_add
+    batcher._to_envelope_item = to_envelope_item_with_reentrant_add
 
     sentry_sdk.logger.warning("test log")
     client.flush()
@@ -818,35 +819,28 @@ def test_reentrant_add_does_not_deadlock(sentry_init, capture_envelopes):
     or not hasattr(os, "register_at_fork"),
     reason="requires POSIX fork and os.register_at_fork (Python 3.7+)",
 )
-def test_log_batcher_lock_reset_in_child_after_fork(sentry_init):
-    """Regression test for the LogBatcher fork-deadlock fix.
-
-    If os.fork() runs while another thread holds LogBatcher._lock, the
-    child inherits the lock locked. The holding thread does not exist in
-    the child, so the lock can never be released and _ensure_thread
-    deadlocks forever. The after-fork hook must replace the lock with a
-    fresh one in the child and reset
-    _flusher / _flusher_pid / _buffer / _active / _flush_event.
+def test_log_batcher_state_reset_in_child_after_fork(sentry_init):
+    """The after-fork hook must reset the batcher's per-process state in the
+    child: _flusher / _flusher_pid / _flusher_claim / _queue / _active /
+    _flush_event / _running. Otherwise the child would believe a flusher
+    thread is running (it isn't: threads don't survive fork) and logs would
+    pile up without ever being sent.
     """
     sentry_init()
     batcher = sentry_sdk.get_client().log_batcher
     assert batcher is not None
 
-    original_lock = batcher._lock
-    original_lock.acquire()
-
-    batcher._buffer.append(object())
+    batcher._flusher_claim.setdefault(os.getpid(), object())
+    batcher._queue.append(object())
     batcher._active.flag = True
     batcher._flush_event.set()
     batcher._running = False
 
     pid = os.fork()
     if pid == 0:
-        replaced = batcher._lock is not original_lock
-        unheld = batcher._lock.acquire(blocking=False)
-
         flusher_reset = batcher._flusher is None and batcher._flusher_pid is None
-        buffer_reset = len(batcher._buffer) == 0
+        claim_reset = not batcher._flusher_claim
+        queue_reset = len(batcher._queue) == 0
         active_reset = not getattr(batcher._active, "flag", False)
 
         event_reset = not batcher._flush_event.is_set()
@@ -854,17 +848,15 @@ def test_log_batcher_lock_reset_in_child_after_fork(sentry_init):
 
         os._exit(
             0
-            if replaced
-            and unheld
-            and flusher_reset
-            and buffer_reset
+            if flusher_reset
+            and claim_reset
+            and queue_reset
             and active_reset
             and event_reset
             and running_reset
             else 1
         )
 
-    original_lock.release()
     _, status = os.waitpid(pid, 0)
     assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
 

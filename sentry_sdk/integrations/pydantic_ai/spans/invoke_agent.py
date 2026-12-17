@@ -1,11 +1,13 @@
 from typing import TYPE_CHECKING
 
+from sentry_conventions.attributes import ATTRIBUTE
+
 import sentry_sdk
 from sentry_sdk.ai.utils import (
     normalize_message_roles,
     set_data_normalized,
 )
-from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.consts import OP
 from sentry_sdk.traces import Span
 
 from ..consts import SPAN_ORIGIN
@@ -45,9 +47,9 @@ def invoke_agent_span(
     span = sentry_sdk.start_span(
         name=f"invoke_agent {name}",
         attributes={
-            "sentry.op": OP.GEN_AI_INVOKE_AGENT,
-            "sentry.origin": SPAN_ORIGIN,
-            SPANDATA.GEN_AI_OPERATION_NAME: "invoke_agent",
+            ATTRIBUTE.SENTRY_OP: OP.GEN_AI_INVOKE_AGENT,
+            ATTRIBUTE.SENTRY_ORIGIN: SPAN_ORIGIN,
+            ATTRIBUTE.GEN_AI_OPERATION_NAME: "invoke_agent",
         },
     )
 
@@ -120,7 +122,7 @@ def invoke_agent_span(
         normalized_messages = normalize_message_roles(messages)
         set_data_normalized(
             span,
-            SPANDATA.GEN_AI_REQUEST_MESSAGES,
+            ATTRIBUTE.GEN_AI_REQUEST_MESSAGES,
             normalized_messages,
             unpack=False,
         )
@@ -145,4 +147,4 @@ def update_invoke_agent_span(
     ):
         return
 
-    set_data_normalized(span, SPANDATA.GEN_AI_RESPONSE_TEXT, str(output), unpack=False)
+    set_data_normalized(span, ATTRIBUTE.GEN_AI_RESPONSE_TEXT, str(output), unpack=False)
