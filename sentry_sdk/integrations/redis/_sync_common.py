@@ -34,6 +34,8 @@ def patch_redis_pipeline(
     set_db_data_fn: "Callable[[Span, Any], None]",
 ) -> None:
     old_execute = pipeline_cls.execute
+    if getattr(old_execute, "_sentry_patched", False):
+        return
 
     from sentry_sdk.integrations.redis import RedisIntegration  # noqa: PLC0415
 
@@ -69,6 +71,7 @@ def patch_redis_pipeline(
 
             return old_execute(self, *args, **kwargs)
 
+    sentry_patched_execute._sentry_patched = True  # type: ignore[attr-defined]
     pipeline_cls.execute = sentry_patched_execute
 
 
@@ -82,6 +85,8 @@ def patch_redis_client(
     subclasses.
     """
     old_execute_command = cls.execute_command
+    if getattr(old_execute_command, "_sentry_patched", False):
+        return
 
     from sentry_sdk.integrations.redis import RedisIntegration  # noqa: PLC0415
 
@@ -166,4 +171,5 @@ def patch_redis_client(
 
         return value
 
+    sentry_patched_execute_command._sentry_patched = True  # type: ignore[attr-defined]
     cls.execute_command = sentry_patched_execute_command
