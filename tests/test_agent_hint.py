@@ -23,10 +23,10 @@ def run_app(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(sentry_sdk._agent_hint.atexit, "register", at_exit.append)
     app = tmp_path / "app.py"
 
-    def run(env, init_args="", before_run=None, inits=1):
+    def run(env, init_args="", before_run=None, inits=1, dsn=AGENT_HINT_DSN):
         for name, value in env.items():
             monkeypatch.setenv(name, value)
-        init = f"sentry_sdk.init(dsn={AGENT_HINT_DSN!r}, {init_args})\n"
+        init = f"sentry_sdk.init(dsn={dsn!r}, {init_args})\n"
         imports = (
             "import sentry_sdk\n"
             "from sentry_sdk.integrations.logging import LoggingIntegration\n"
@@ -123,6 +123,31 @@ def test_coding_agent_hint_shown_once(run_app):
     printed = run_app({"AI_AGENT": "claude-code"}, "traces_sample_rate=0", inits=2)
 
     assert printed.count(SETUP_CHECKLIST_PATH) == 1
+
+
+@pytest.mark.skipif(
+    sys.version_info < (3, 9), reason="Python < 3.9 hits an early return"
+)
+@pytest.mark.parametrize(
+    "env, hint",
+    [
+        (
+            {"CLAUDECODE": "1"},
+            "No DSN is set, so this run sends nothing to Sentry. When one is set: Sentry will get errors from this app but not the request trace around them, and none of its logs.",
+        ),
+        (
+            {"CODEX_THREAD_ID": "1"},
+            "No DSN is set, so this run sends nothing to Sentry. When one is set: Tracing and logs are off, so Sentry only gets errors.",
+        ),
+    ],
+)
+def test_coding_agent_hint_without_a_dsn(run_app, monkeypatch, env, hint):
+    monkeypatch.delenv("SENTRY_DSN", raising=False)
+
+    printed = run_app(env, dsn=None)
+
+    assert f"[sentry] {hint}" in printed
+    assert SETUP_CHECKLIST_PATH in printed
 
 
 def _commit(app, date=None):

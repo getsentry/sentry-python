@@ -3,6 +3,8 @@ import functools
 import time
 from typing import TYPE_CHECKING, Any
 
+from sentry_conventions.attributes import ATTRIBUTE
+
 import sentry_sdk
 from sentry_sdk.utils import capture_internal_exceptions, format_attribute
 
@@ -32,6 +34,21 @@ class _dict_default_key(dict):  # type: ignore[type-arg]
 def _capture_log(
     severity_text: str, severity_number: int, template: str, **kwargs: "Any"
 ) -> None:
+    """
+    Capture a log with the given severity.
+
+    :param template: The log message. Can contain named placeholders, such as
+        ``"User {user_id} logged in"``, that are filled from ``kwargs``.
+    :param kwargs: Values for the placeholders. These are also attached to the
+        log as ``sentry.message.parameter.<name>`` attributes. Pass a dict as
+        ``attributes`` to attach custom attributes to the log.
+
+    Example:
+
+    .. code-block:: python
+
+        sentry_sdk.logger.info("User {user_id} logged in", user_id=42)
+    """
     body = template
 
     attributes: "Attributes" = {}
@@ -46,7 +63,7 @@ def _capture_log(
 
     if kwargs:
         # only attach template if there are parameters
-        attributes["sentry.message.template"] = format_attribute(template)
+        attributes[ATTRIBUTE.SENTRY_MESSAGE_TEMPLATE] = format_attribute(template)
 
         with capture_internal_exceptions():
             body = template.format_map(_dict_default_key(kwargs))

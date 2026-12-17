@@ -2,6 +2,7 @@ import json
 import unittest.mock
 
 import pytest
+from sentry_conventions.attributes import ATTRIBUTE
 from trytond.exceptions import LoginException
 from trytond.exceptions import TrytonException as TrytondBaseException
 from trytond.exceptions import UserError as TrytondUserError
@@ -141,4 +142,4 @@ def test_span_origin(sentry_init, app, capture_items, get_client):
     (item,) = items
     span = item.payload
 
-    assert span["attributes"]["sentry.origin"] == "auto.http.trytond_wsgi"
+    assert span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.http.trytond_wsgi"

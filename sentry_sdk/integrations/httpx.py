@@ -1,6 +1,8 @@
 from contextlib import nullcontext
 from typing import TYPE_CHECKING
 
+from sentry_conventions.attributes import ATTRIBUTE
+
 import sentry_sdk
 from sentry_sdk.consts import OP, SPANDATA
 from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
@@ -71,24 +73,21 @@ def _install_httpx_client() -> None:
                     parsed_url.url if parsed_url else SENSITIVE_DATA_SUBSTITUTE,
                 ),
                 attributes={
-                    "sentry.op": OP.HTTP_CLIENT,
-                    "sentry.origin": HttpxIntegration.origin,
-                    "http.request.method": request.method,
+                    **url_attributes,
+                    ATTRIBUTE.SENTRY_OP: OP.HTTP_CLIENT,
+                    ATTRIBUTE.SENTRY_ORIGIN: HttpxIntegration.origin,
+                    ATTRIBUTE.HTTP_REQUEST_METHOD: request.method,
                 },
             )
 
         with span_ctx as span:
             propagate_trace_headers(client, request)
 
-            try:
-                rv = real_send(self, request, **kwargs)
+            rv = real_send(self, request, **kwargs)
 
-                if span is not None:
-                    span.status = "error" if rv.status_code >= 400 else "ok"
-                    span.set_attribute("http.response.status_code", rv.status_code)
-            finally:
-                if span is not None:
-                    span.set_attributes(url_attributes)
+            if span is not None:
+                span.status = "error" if rv.status_code >= 400 else "ok"
+                span.set_attribute(ATTRIBUTE.HTTP_RESPONSE_STATUS_CODE, rv.status_code)
 
             if span is not None:
                 # Needs to happen within the context manager as we want to attach the
@@ -132,6 +131,8 @@ def _install_httpx_async_client() -> None:
         with capture_internal_exceptions():
             parsed_url = parse_url(str(request.url), sanitize=False)
 
+        url_attributes = get_url_attributes(client, parsed_url)
+
         if sentry_sdk.get_current_span() is None:
             span_ctx = nullcontext()
         else:
@@ -142,26 +143,21 @@ def _install_httpx_async_client() -> None:
                     parsed_url.url if parsed_url else SENSITIVE_DATA_SUBSTITUTE,
                 ),
                 attributes={
-                    "sentry.op": OP.HTTP_CLIENT,
-                    "sentry.origin": HttpxIntegration.origin,
-                    "http.request.method": request.method,
+                    **url_attributes,
+                    ATTRIBUTE.SENTRY_OP: OP.HTTP_CLIENT,
+                    ATTRIBUTE.SENTRY_ORIGIN: HttpxIntegration.origin,
+                    ATTRIBUTE.HTTP_REQUEST_METHOD: request.method,
                 },
             )
-
-        url_attributes = get_url_attributes(client, parsed_url)
 
         with span_ctx as span:
             propagate_trace_headers(client, request)
 
-            try:
-                rv = await real_send(self, request, **kwargs)
+            rv = await real_send(self, request, **kwargs)
 
-                if span is not None:
-                    span.status = "error" if rv.status_code >= 400 else "ok"
-                    span.set_attribute("http.response.status_code", rv.status_code)
-            finally:
-                if span is not None:
-                    span.set_attributes(url_attributes)
+            if span is not None:
+                span.status = "error" if rv.status_code >= 400 else "ok"
+                span.set_attribute(ATTRIBUTE.HTTP_RESPONSE_STATUS_CODE, rv.status_code)
 
             if span is not None:
                 # Needs to happen within the context manager as we want to attach the

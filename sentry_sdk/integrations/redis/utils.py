@@ -1,18 +1,20 @@
 from typing import TYPE_CHECKING
 
+from sentry_conventions.attributes import ATTRIBUTE
+
 import sentry_sdk
-from sentry_sdk.consts import SPANDATA
 from sentry_sdk.integrations.redis.consts import (
     _COMMANDS_INCLUDING_SENSITIVE_DATA,
     _MAX_NUM_ARGS,
     _MULTI_KEY_COMMANDS,
     _SINGLE_KEY_COMMANDS,
 )
-from sentry_sdk.traces import Span
 from sentry_sdk.utils import SENSITIVE_DATA_SUBSTITUTE
 
 if TYPE_CHECKING:
     from typing import Any, Optional, Sequence
+
+    from sentry_sdk._types import Attributes
 
 
 def _get_safe_command(name: str, args: "Sequence[Any]") -> str:
@@ -103,13 +105,17 @@ def _parse_rediscluster_command(command: "Any") -> "Sequence[Any]":
     return command.args
 
 
-def _set_client_data(span: "Span", is_cluster: bool, name: str, *args: "Any") -> None:
+def _get_client_attributes(name: str, args: "Any") -> "Attributes":
+    attributes: "Attributes" = {}
+
     if name:
-        span.set_attribute(SPANDATA.DB_OPERATION_NAME, name)
+        attributes[ATTRIBUTE.DB_OPERATION_NAME] = name
 
     key = _extract_key(name, args)
     if key is not None:
-        span.set_attribute("db.redis.key", key)
+        attributes[ATTRIBUTE.DB_REDIS_KEY] = key
+
+    return attributes
 
 
 def _extract_key(name: str, args: "Any") -> "Optional[str]":

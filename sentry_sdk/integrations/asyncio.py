@@ -2,6 +2,8 @@ import functools
 import sys
 from contextlib import nullcontext
 
+from sentry_conventions.attributes import ATTRIBUTE
+
 import sentry_sdk
 from sentry_sdk.consts import OP
 from sentry_sdk.integrations import DidNotEnable, Integration
@@ -23,7 +25,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from collections.abc import Coroutine
-    from typing import Any, Callable, TypeVar
+    from typing import Any, Callable, Optional, TypeVar
 
     from sentry_sdk._types import ExcInfo
 
@@ -91,6 +93,35 @@ def patch_loop_close() -> None:
     loop._sentry_flush_patched = True  # type: ignore
 
 
+def _get_eager_task_constructor(task_factory: "Any") -> "Optional[Callable[..., Any]]":
+    """
+    Returns the task constructor of an eager task factory (Python 3.12+), and
+    None for any other task factory.
+    """
+    # There is no public way to tell whether a task factory is eager, so
+    # libraries that need to know (anyio, for one) compare code objects: every
+    # factory returned by asyncio.create_eager_task_factory(),
+    # asyncio.eager_task_factory included, shares the same one.
+    eager_task_factory = getattr(asyncio, "eager_task_factory", None)
+    if (
+        eager_task_factory is None
+        or getattr(task_factory, "__code__", None) is not eager_task_factory.__code__
+    ):
+        return None
+
+    # WARNING:
+    # This relies on create_eager_task_factory() closing over
+    # custom_task_constructor only. If asyncio changes that, the factory is
+    # treated like any other task factory.
+    try:
+        (cell,) = task_factory.__closure__
+    except (TypeError, ValueError):
+        return None
+
+    task_constructor = cell.cell_contents
+    return task_constructor if callable(task_constructor) else None
+
+
 def _create_task_with_factory(
     orig_task_factory: "Any",
     loop: "asyncio.AbstractEventLoop",
@@ -128,6 +159,24 @@ def patch_asyncio() -> None:
         if getattr(orig_task_factory, "_is_sentry_task_factory", False):
             return
 
+        inner_task_factory: "Any" = orig_task_factory
+        eager_task_constructor = _get_eager_task_constructor(orig_task_factory)
+
+        if eager_task_constructor is not None:
+            # Create tasks with the original constructor, not the original
+            # factory. The factory makes every task eager unless it is told
+            # otherwise, which it can only be from Python 3.14, and a library
+            # that calls the constructor below directly does so to get a task
+            # that is not eager.
+            def _task_factory_from_constructor(
+                loop: "asyncio.AbstractEventLoop",
+                coro: "Coroutine[Any, Any, Any]",
+                **kwargs: "Any",
+            ) -> "Any":
+                return eager_task_constructor(coro, loop=loop, **kwargs)
+
+            inner_task_factory = _task_factory_from_constructor
+
         def _sentry_task_factory(
             loop: "asyncio.AbstractEventLoop",
             coro: "Coroutine[Any, Any, Any]",
@@ -136,7 +185,7 @@ def patch_asyncio() -> None:
             # Check if this is an internal Sentry task
             if is_internal_task():
                 return _create_task_with_factory(
-                    orig_task_factory, loop, coro, **kwargs
+                    inner_task_factory, loop, coro, **kwargs
                 )
 
             @_wrap_coroutine(coro)
@@ -152,8 +201,8 @@ def patch_asyncio() -> None:
                         span_ctx = sentry_sdk.start_span(
                             name=get_name(coro),
                             attributes={
-                                "sentry.op": OP.FUNCTION,
-                                "sentry.origin": AsyncioIntegration.origin,
+                                ATTRIBUTE.SENTRY_OP: OP.FUNCTION,
+                                ATTRIBUTE.SENTRY_ORIGIN: AsyncioIntegration.origin,
                             },
                         )
 
@@ -168,20 +217,41 @@ def patch_asyncio() -> None:
                 return result
 
             task = _create_task_with_factory(
-                orig_task_factory, loop, _task_with_sentry_span_creation(), **kwargs
+                inner_task_factory, loop, _task_with_sentry_span_creation(), **kwargs
             )
 
-            # Set the task name to include the original coroutine's name
-            try:
-                task.set_name(f"{get_name(coro)} (Sentry-wrapped)")
-            except AttributeError:
-                # set_name might not be available in all Python versions
-                pass
+            # Unless the caller named the task, name it after the original
+            # coroutine. From Python 3.14, create_task() passes the name to the
+            # task factory and doesn't set it on the task afterwards.
+            if kwargs.get("name") is None:
+                try:
+                    task.set_name(f"{get_name(coro)} (Sentry-wrapped)")
+                except AttributeError:
+                    # set_name might not be available in all Python versions
+                    pass
 
             return task
 
-        _sentry_task_factory._is_sentry_task_factory = True  # type: ignore
-        loop.set_task_factory(_sentry_task_factory)  # type: ignore
+        task_factory: "Any" = _sentry_task_factory
+
+        if eager_task_constructor is not None:
+            # Wrapping an eager task factory in a plain function hides that it
+            # is eager. Install a factory that is itself recognizable as eager
+            # and do the wrapping in its task constructor instead.
+            def _sentry_task_constructor(
+                coro: "Coroutine[Any, Any, Any]",
+                *,
+                loop: "asyncio.AbstractEventLoop",
+                **kwargs: "Any",
+            ) -> "asyncio.Future[Any]":
+                return _sentry_task_factory(loop, coro, **kwargs)
+
+            task_factory = asyncio.create_eager_task_factory(  # type: ignore[attr-defined]
+                _sentry_task_constructor
+            )
+
+        task_factory._is_sentry_task_factory = True
+        loop.set_task_factory(task_factory)
 
     except RuntimeError:
         # When there is no running loop, we have nothing to patch.

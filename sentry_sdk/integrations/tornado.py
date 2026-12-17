@@ -1,8 +1,10 @@
 import contextlib
 import weakref
 
+from sentry_conventions.attributes import ATTRIBUTE
+
 import sentry_sdk
-from sentry_sdk.consts import OP, SPANDATA
+from sentry_sdk.consts import OP
 from sentry_sdk.data_collection import _apply_data_collection_filtering_to_query_string
 from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
 from sentry_sdk.integrations._wsgi_common import (
@@ -98,7 +100,7 @@ def _handle_request_impl(self: "RequestHandler") -> "Generator[None, None, None]
         scope.set_custom_sampling_context({"tornado_request": self.request})
 
         scope.set_attribute(
-            SPANDATA.SENTRY_IS_LOCALHOST,
+            ATTRIBUTE.SENTRY_IS_LOCALHOST,
             _is_localhost(
                 client_ip=_get_client_ip(self.request),
                 host_header=self.request.headers.get("Host"),
@@ -107,18 +109,23 @@ def _handle_request_impl(self: "RequestHandler") -> "Generator[None, None, None]
         )
 
         if self.request.remote_ip and client.options["data_collection"]["user_info"]:
-            scope.set_attribute(SPANDATA.USER_IP_ADDRESS, self.request.remote_ip)
+            scope.set_attribute(ATTRIBUTE.USER_IP_ADDRESS, self.request.remote_ip)
 
         user_agent = headers.get("User-Agent")
         if user_agent:
-            scope.set_attribute(SPANDATA.USER_AGENT_ORIGINAL, user_agent)
+            scope.set_attribute(ATTRIBUTE.USER_AGENT_ORIGINAL, user_agent)
+
+        request_attributes: "Dict[str, Any]" = {}
+        with capture_internal_exceptions():
+            request_attributes = _get_request_attributes(self.request)
 
         with sentry_sdk.start_span(
             name=_DEFAULT_ROOT_SPAN_NAME,
             attributes={
-                "sentry.op": OP.HTTP_SERVER,
-                "sentry.origin": TornadoIntegration.origin,
-                "sentry.segment.name.source": SegmentNameSource.ROUTE,
+                **request_attributes,
+                ATTRIBUTE.SENTRY_OP: OP.HTTP_SERVER,
+                ATTRIBUTE.SENTRY_ORIGIN: TornadoIntegration.origin,
+                ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE: SegmentNameSource.ROUTE,
             },
             parent_span=None,
         ) as span:
@@ -126,23 +133,19 @@ def _handle_request_impl(self: "RequestHandler") -> "Generator[None, None, None]
                 yield
             finally:
                 with capture_internal_exceptions():
-                    for attr, value in _get_request_attributes(self.request).items():
-                        span.set_attribute(attr, value)
-
-                with capture_internal_exceptions():
                     method = getattr(self, self.request.method.lower(), None)
                     if method is not None:
                         span_name = transaction_from_function(method)
                         if span_name:
                             span.name = span_name
                             span.set_attribute(
-                                "sentry.segment.name.source",
+                                ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE,
                                 SegmentNameSource.COMPONENT,
                             )
 
                 with capture_internal_exceptions():
                     status_int = self.get_status()
-                    span.set_attribute(SPANDATA.HTTP_STATUS_CODE, status_int)
+                    span.set_attribute(ATTRIBUTE.HTTP_RESPONSE_STATUS_CODE, status_int)
                     span.status = "error" if status_int >= 400 else "ok"
 
 
@@ -162,13 +165,13 @@ def _get_request_attributes(request: "Any") -> "Dict[str, Any]":
     client_options = sentry_sdk.get_client().options
 
     if request.method:
-        attributes[SPANDATA.HTTP_REQUEST_METHOD] = request.method.upper()
+        attributes[ATTRIBUTE.HTTP_REQUEST_METHOD] = request.method.upper()
 
     headers = _filter_headers(dict(request.headers))
     for header, value in headers.items():
-        attributes[f"{SPANDATA.HTTP_REQUEST_HEADER}.{header.lower()}"] = [value]
+        attributes[f"http.request.header.{header.lower()}"] = [value]
 
-    attributes["url.path"] = request.path
+    attributes[ATTRIBUTE.URL_PATH] = request.path
 
     filtered_query = None
     if request.query:
@@ -177,18 +180,18 @@ def _get_request_attributes(request: "Any") -> "Dict[str, Any]":
             behaviour=client_options["data_collection"]["url_query_params"],
         )
         if filtered_query:
-            attributes[SPANDATA.URL_QUERY] = filtered_query
+            attributes[ATTRIBUTE.URL_QUERY] = filtered_query
 
     parsed_url = parse_url(request.full_url())
-    attributes[SPANDATA.URL_FULL] = (
+    attributes[ATTRIBUTE.URL_FULL] = (
         f"{parsed_url.url}?{filtered_query}" if filtered_query else parsed_url.url
     )
 
     if request.remote_ip and client_options["data_collection"]["user_info"]:
-        attributes[SPANDATA.CLIENT_ADDRESS] = request.remote_ip
+        attributes[ATTRIBUTE.CLIENT_ADDRESS] = request.remote_ip
 
     if request.protocol:
-        attributes[SPANDATA.NETWORK_PROTOCOL_NAME] = request.protocol
+        attributes[ATTRIBUTE.NETWORK_PROTOCOL_NAME] = request.protocol
 
     record_incoming_request_data = (
         "incoming_request" in client_options["data_collection"]["http_bodies"]
@@ -201,7 +204,7 @@ def _get_request_attributes(request: "Any") -> "Dict[str, Any]":
                 raw_data.value if isinstance(raw_data, AnnotatedValue) else raw_data
             )
             if body_data is not None:
-                attributes[SPANDATA.HTTP_REQUEST_BODY_DATA] = body_data
+                attributes[ATTRIBUTE.HTTP_REQUEST_BODY_DATA] = body_data
 
     return attributes
 
