@@ -105,6 +105,8 @@ if PY38:
         (False, "flush", True, None, "gzip", False),
         (True, "close", False, None, "br", True),
         (False, "flush", False, None, "br", False),
+        (True, "close", True, None, "zstd", True),
+        (False, "flush", True, None, "zstd", False),
         (True, "close", True, None, "<invalid>", True),
         (False, "flush", True, None, "<invalid>", False),
         (True, "close", False, None, None, True),
@@ -113,6 +115,8 @@ if PY38:
         (False, "flush", True, 0, "gzip", False),
         (True, "close", False, 0, "br", True),
         (False, "flush", False, 0, "br", False),
+        (True, "close", False, 0, "zstd", True),
+        (False, "flush", False, 0, "zstd", False),
         (True, "close", True, 0, "<invalid>", True),
         (False, "flush", True, 0, "<invalid>", False),
         (True, "close", False, 0, None, True),
@@ -121,6 +125,8 @@ if PY38:
         (False, "flush", True, 9, "gzip", False),
         (True, "close", False, 9, "br", True),
         (False, "flush", False, 9, "br", False),
+        (True, "close", True, 9, "zstd", True),
+        (False, "flush", True, 9, "zstd", False),
         (True, "close", True, 9, "<invalid>", True),
         (False, "flush", True, 9, "<invalid>", False),
         (True, "close", False, 9, None, True),
@@ -130,14 +136,17 @@ else:
     _transport_works_cases = [
         (True, "close", True, None, "gzip", False),
         (False, "flush", True, None, "br", False),
+        (True, "close", False, None, "zstd", False),
         (True, "close", False, None, "<invalid>", False),
         (False, "flush", False, None, None, False),
         (True, "close", True, 0, "gzip", False),
         (False, "flush", True, 0, "br", False),
+        (True, "close", False, 0, "zstd", False),
         (True, "close", False, 0, "<invalid>", False),
         (False, "flush", False, 0, None, False),
         (True, "close", True, 9, "gzip", False),
         (False, "flush", True, 9, "br", False),
+        (True, "close", False, 9, "zstd", False),
         (True, "close", False, 9, "<invalid>", False),
         (False, "flush", False, 9, None, False),
     ]
@@ -194,7 +203,7 @@ def test_transport_works(
     assert not err and not out
     assert capturing_server.captured
     should_compress = (
-        # default is to compress with brotli if available, gzip otherwise
+        # default is to compress with zstd or brotli if available, gzip otherwise
         (compression_level is None)
         or (
             # setting compression level to 0 means don't compress
@@ -208,6 +217,34 @@ def test_transport_works(
     assert capturing_server.captured[0].compressed == should_compress
 
     assert any("Sending envelope" in record.msg for record in caplog.records) == debug
+
+
+@pytest.mark.parametrize(
+    "experiments,expected_content_encoding",
+    [
+        ({}, "zstd"),
+        ({"transport_compression_algo": "gzip"}, "gzip"),
+        ({"transport_compression_level": 6}, "gzip"),
+        (
+            {"transport_compression_algo": "zstd", "transport_compression_level": 0},
+            None,
+        ),
+    ],
+)
+def test_transport_compression_defaults_to_zstd(
+    capturing_server, request, make_client, experiments, expected_content_encoding
+):
+    pytest.importorskip("compression.zstd")
+
+    client = make_client(_experiments=experiments)
+    sentry_sdk.get_global_scope().set_client(client)
+    request.addfinalizer(lambda: sentry_sdk.get_global_scope().set_client(None))
+
+    capture_message("löl")
+    client.flush()
+
+    assert capturing_server.captured[0].content_encoding == expected_content_encoding
+    assert capturing_server.captured[0].envelope.get_event()["message"] == "löl"
 
 
 @pytest.mark.parametrize(
@@ -1020,14 +1057,17 @@ def test_failed_batched_items_record_item_count(capturing_server, make_client):
         # value is exercised without running the full cross product.
         (True, "close", True, None, "gzip"),
         (False, "flush", True, None, "br"),
+        (True, "close", False, None, "zstd"),
         (True, "close", False, None, "<invalid>"),
         (False, "flush", False, None, None),
         (True, "close", True, 0, "gzip"),
         (False, "flush", True, 0, "br"),
+        (True, "close", False, 0, "zstd"),
         (True, "close", False, 0, "<invalid>"),
         (False, "flush", False, 0, None),
         (True, "close", True, 9, "gzip"),
         (False, "flush", True, 9, "br"),
+        (True, "close", False, 9, "zstd"),
         (True, "close", False, 9, "<invalid>"),
         (False, "flush", False, 9, None),
     ],
@@ -1088,7 +1128,7 @@ async def test_transport_works_async(
     assert not err and not out
     assert capturing_server.captured
     should_compress = (
-        # default is to compress with brotli if available, gzip otherwise
+        # default is to compress with zstd or brotli if available, gzip otherwise
         (compression_level is None)
         or (
             # setting compression level to 0 means don't compress

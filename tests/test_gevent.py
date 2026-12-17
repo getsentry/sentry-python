@@ -82,7 +82,7 @@ def test_transport_works_gevent(
     assert not err and not out
     assert capturing_server.captured
     should_compress = (
-        # default is to compress with brotli if available, gzip otherwise
+        # default is to compress with zstd or brotli if available, gzip otherwise
         (compression_level is None)
         or (
             # setting compression level to 0 means don't compress
