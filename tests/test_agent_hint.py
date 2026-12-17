@@ -80,6 +80,11 @@ def run_app(tmp_path, monkeypatch, capsys):
             "Sentry will get errors from this app but its logs only as breadcrumbs. The checklist shows what to change.",
         ),
         (
+            {"ANTIGRAVITY_AGENT": "1"},
+            "traces_sample_rate=0.1",
+            "Sentry will get errors from this app but its logs only as breadcrumbs.",
+        ),
+        (
             {"CODEX_THREAD_ID": "1"},
             "",
             "Tracing and logs are off, so Sentry only gets errors. If you leave them off, tell the user they're off and that you can turn them on if they want.",
