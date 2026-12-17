@@ -374,6 +374,7 @@ module = [
     "tests.integrations.conftest",
     "tests.integrations.django.*",
     "tests.integrations.dramatiq.*",
+    "tests.integrations.elasticsearch.*",
     "tests.integrations.excepthook.*",
     "tests.integrations.falcon.*",
     "tests.integrations.fastapi.*",
