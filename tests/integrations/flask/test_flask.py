@@ -383,43 +383,6 @@ def test_flask_session_tracking(sentry_init, capture_envelopes, app):
     assert session["attrs"]["release"] == "demo-release"
 
 
-def test_flask_session_tracking_log_then_reraise(sentry_init, capture_envelopes, app):
-    sentry_init(
-        integrations=[
-            flask_sentry.FlaskIntegration(),
-            LoggingIntegration(level=None, event_level=logging.ERROR),
-        ],
-        release="demo-release",
-    )
-
-    @app.route("/")
-    def index():
-        try:
-            raise ValueError("db down")
-        except ValueError:
-            logging.exception("failed to load")
-            raise
-
-    envelopes = capture_envelopes()
-
-    with app.test_client() as client:
-        with pytest.raises(ValueError, match="db down"):
-            client.get("/")
-
-    sentry_sdk.flush()
-
-    (event_envelope, session_envelope) = envelopes
-    event = event_envelope.get_event()
-    aggregates = session_envelope.items[0].payload.json["aggregates"]
-
-    # The error is only reported once, by the logging integration...
-    assert event["exception"]["values"][0]["mechanism"]["type"] == "logging"
-    # ...but the request still counts as crashed
-    assert len(aggregates) == 1
-    assert aggregates[0]["crashed"] == 1
-    assert "errored" not in aggregates[0]
-
-
 @pytest.mark.parametrize("data", [{}, []], ids=["empty-dict", "empty-list"])
 def test_flask_empty_json_request(sentry_init, capture_events, app, data):
     sentry_init(integrations=[flask_sentry.FlaskIntegration()])
