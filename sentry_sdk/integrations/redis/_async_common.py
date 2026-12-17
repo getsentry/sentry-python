@@ -34,7 +34,7 @@ def patch_redis_async_pipeline(
     pipeline_cls: "Union[type[Pipeline[Any]], type[ClusterPipeline[Any]]]",
     is_cluster: bool,
     get_command_args_fn: "Any",
-    set_db_data_fn: "Callable[[Span, Any], None]",
+    get_db_attributes_fn: "Callable[[Any], Attributes]",
 ) -> None:
     old_execute = pipeline_cls.execute
     if getattr(old_execute, "_sentry_patched", False):
@@ -60,18 +60,20 @@ def patch_redis_async_pipeline(
         if sentry_sdk.get_current_span() is None:
             return await old_execute(self, *args, **kwargs)
 
+        db_attributes: "Attributes" = {}
+        with capture_internal_exceptions():
+            db_attributes = get_db_attributes_fn(self)
+
         span = sentry_sdk.start_span(
             name="redis.pipeline.execute",
             attributes={
+                **db_attributes,
                 ATTRIBUTE.SENTRY_ORIGIN: SPAN_ORIGIN,
                 ATTRIBUTE.SENTRY_OP: OP.DB_QUERY,
             },
         )
 
         with span:
-            with capture_internal_exceptions():
-                set_db_data_fn(span, self)
-
             return await old_execute(self, *args, **kwargs)
 
     _sentry_execute._sentry_patched = True  # type: ignore[attr-defined]
@@ -81,7 +83,7 @@ def patch_redis_async_pipeline(
 def patch_redis_async_client(
     cls: "Union[type[Redis[Any]], type[RedisCluster[Any]]]",
     is_cluster: bool,
-    set_db_data_fn: "Callable[[Span, Any], None]",
+    get_db_attributes_fn: "Callable[[Any], Attributes]",
 ) -> None:
     old_execute_command = cls.execute_command
     if getattr(old_execute_command, "_sentry_patched", False):
@@ -147,6 +149,8 @@ def patch_redis_async_client(
             additional_db_span_attributes[ATTRIBUTE.DB_QUERY_TEXT] = _get_safe_command(
                 name, args
             )
+        with capture_internal_exceptions():
+            additional_db_span_attributes.update(get_db_attributes_fn(self))
         additional_db_span_attributes.update(_get_client_attributes(name, args))
 
         db_span = sentry_sdk.start_span(
@@ -157,8 +161,6 @@ def patch_redis_async_client(
                 **additional_db_span_attributes,
             },
         )
-
-        set_db_data_fn(db_span, self)
 
         try:
             value = await old_execute_command(self, name, *args, **kwargs)
