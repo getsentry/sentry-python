@@ -143,8 +143,7 @@ def patch_redis_client(
             additional_db_span_attributes[ATTRIBUTE.DB_QUERY_TEXT] = _get_safe_command(
                 name, args
             )
-        with capture_internal_exceptions():
-            additional_db_span_attributes.update(_get_client_attributes(name, args))
+        additional_db_span_attributes.update(_get_client_attributes(name, args))
 
         db_span = sentry_sdk.start_span(
             name=db_properties["description"],
