@@ -6,7 +6,7 @@ from sentry_conventions.attributes import ATTRIBUTE
 
 from sentry_sdk.consts import OP
 from sentry_sdk.integrations.redis.utils import _get_safe_key, _key_as_string
-from sentry_sdk.utils import capture_internal_exceptions
+from sentry_sdk.utils import capture_internal_exceptions, format_attribute
 
 GET_COMMANDS = ("get", "mget")
 SET_COMMANDS = ("set", "setex")
@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from typing import Any, Optional
 
+    from sentry_sdk._types import Attributes
     from sentry_sdk.integrations.redis import RedisIntegration
     from sentry_sdk.traces import Span
 
@@ -78,15 +79,56 @@ def _get_cache_span_description(
     return description
 
 
+def _get_cache_attributes(
+    redis_client: "Any",
+    properties: "dict[str, Any]",
+) -> "Attributes":
+    """Cache span attributes that are known before the command runs."""
+    attributes: "Attributes" = {
+        # ignore_spans sees the raw start_span attributes, so turn the key
+        # tuple into the list it would be stored as
+        ATTRIBUTE.CACHE_KEY: format_attribute(properties["key"]),
+    }
+
+    if properties["redis_command"] in SET_COMMANDS:
+        value = properties["value"]
+        # Only size types redis-py accepts, so we never run a user's __str__
+        if isinstance(value, bytes):
+            attributes[ATTRIBUTE.CACHE_ITEM_SIZE] = len(value)
+        elif isinstance(value, str):
+            attributes[ATTRIBUTE.CACHE_ITEM_SIZE] = len(value.encode("utf-8"))
+        elif type(value) in (int, float):
+            attributes[ATTRIBUTE.CACHE_ITEM_SIZE] = len(str(value))
+
+    try:
+        connection_params = redis_client.connection_pool.connection_kwargs
+    except AttributeError:
+        # If it is a cluster, there is no connection_pool attribute so we
+        # need to get the default node from the cluster instance
+        default_node = redis_client.get_default_node()
+        connection_params = {
+            "host": default_node.host,
+            "port": default_node.port,
+        }
+
+    host = connection_params.get("host")
+    if host is not None:
+        attributes[ATTRIBUTE.NETWORK_PEER_ADDRESS] = host
+
+    port = connection_params.get("port")
+    if port is not None:
+        attributes[ATTRIBUTE.NETWORK_PEER_PORT] = port
+
+    return attributes
+
+
 def _set_cache_data(
     span: "Span",
-    redis_client: "Any",
     properties: "dict[str, Any]",
     return_value: "Optional[Any]",
 ) -> None:
+    """Set cache span attributes that depend on the command's result."""
     with capture_internal_exceptions():
-        span.set_attribute(ATTRIBUTE.CACHE_KEY, properties["key"])
-
         if properties["redis_command"] in GET_COMMANDS:
             if return_value is not None:
                 span.set_attribute(ATTRIBUTE.CACHE_HIT, True)
@@ -98,31 +140,3 @@ def _set_cache_data(
                 span.set_attribute(ATTRIBUTE.CACHE_ITEM_SIZE, size)
             else:
                 span.set_attribute(ATTRIBUTE.CACHE_HIT, False)
-
-        elif properties["redis_command"] in SET_COMMANDS:
-            if properties["value"] is not None:
-                size = (
-                    len(properties["value"].encode("utf-8"))
-                    if not isinstance(properties["value"], bytes)
-                    else len(properties["value"])
-                )
-                span.set_attribute(ATTRIBUTE.CACHE_ITEM_SIZE, size)
-
-        try:
-            connection_params = redis_client.connection_pool.connection_kwargs
-        except AttributeError:
-            # If it is a cluster, there is no connection_pool attribute so we
-            # need to get the default node from the cluster instance
-            default_node = redis_client.get_default_node()
-            connection_params = {
-                "host": default_node.host,
-                "port": default_node.port,
-            }
-
-        host = connection_params.get("host")
-        if host is not None:
-            span.set_attribute(ATTRIBUTE.NETWORK_PEER_ADDRESS, host)
-
-        port = connection_params.get("port")
-        if port is not None:
-            span.set_attribute(ATTRIBUTE.NETWORK_PEER_PORT, port)

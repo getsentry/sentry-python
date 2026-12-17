@@ -3,6 +3,7 @@ import uuid
 import fakeredis
 import pytest
 from fakeredis import FakeRedis
+from redis.exceptions import DataError
 from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
@@ -359,3 +360,83 @@ def test_get_safe_key(method_name, args, kwargs, expected_key):
 )
 def test_key_as_string(key, expected_key):
     assert _key_as_string(key) == expected_key
+
+
+@pytest.mark.parametrize(
+    "ignore_rule",
+    [
+        {"attributes": {ATTRIBUTE.NETWORK_PEER_PORT: 63791}},
+        {"attributes": {ATTRIBUTE.CACHE_KEY: ["mycachekey"]}},
+    ],
+)
+def test_ignore_spans_cache_attributes(sentry_init, capture_items, ignore_rule):
+    sentry_init(
+        integrations=[RedisIntegration(cache_prefixes=["mycache"])],
+        traces_sample_rate=1.0,
+        ignore_spans=[ignore_rule],
+    )
+
+    connection = FakeRedis()
+    connection.connection_pool.connection_kwargs.update(
+        {"host": "localhost", "port": 63791}
+    )
+
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name="custom parent"):
+        connection.get("mycachekey")
+
+    sentry_sdk.flush()
+
+    ops = [item.payload["attributes"].get(ATTRIBUTE.SENTRY_OP) for item in items]
+    assert OP.CACHE_GET not in ops
+    assert OP.DB_QUERY in ops
+
+
+@pytest.mark.parametrize("value, expected_size", [(42, 2), (1.5, 3)])
+def test_cache_set_non_string_value(sentry_init, capture_items, value, expected_size):
+    sentry_init(
+        integrations=[RedisIntegration(cache_prefixes=["mycache"])],
+        traces_sample_rate=1.0,
+    )
+
+    connection = FakeRedis()
+
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name="custom parent"):
+        connection.set("mycachekey", value)
+
+    sentry_sdk.flush()
+
+    (cache_put_span,) = [
+        item.payload
+        for item in items
+        if item.payload["attributes"].get(ATTRIBUTE.SENTRY_OP) == OP.CACHE_PUT
+    ]
+    attributes = cache_put_span["attributes"]
+    assert attributes[ATTRIBUTE.CACHE_KEY] == ["mycachekey"]
+    assert attributes[ATTRIBUTE.CACHE_ITEM_SIZE] == expected_size
+    assert ATTRIBUTE.NETWORK_PEER_ADDRESS in attributes
+
+
+def test_cache_set_invalid_value_not_stringified(sentry_init):
+    sentry_init(
+        integrations=[RedisIntegration(cache_prefixes=["mycache"])],
+        traces_sample_rate=1.0,
+    )
+
+    class Value:
+        stringified = False
+
+        def __str__(self):
+            Value.stringified = True
+            return "value"
+
+    connection = FakeRedis()
+
+    with sentry_sdk.start_span(name="custom parent"):
+        with pytest.raises(DataError):
+            connection.set("mycachekey", Value())
+
+    assert not Value.stringified
