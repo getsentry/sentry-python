@@ -11,12 +11,14 @@ import starlette
 from fastapi import (
     APIRouter,
     Body,
+    Depends,
     FastAPI,
     File,
     Form,
     HTTPException,
     Request,
     UploadFile,
+    WebSocket,
 )
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.testclient import TestClient
@@ -570,6 +572,49 @@ def test_http_route_with_prefix(
     assert segment["name"] == "/api/users/{user_id}"
     assert segment["attributes"][ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE] == "route"
     assert segment["attributes"][ATTRIBUTE.HTTP_ROUTE] == "/api/users/{user_id}"
+
+
+def test_app_dependencies_run_after_sentry_dependency(sentry_init, capture_items):
+    sentry_init(
+        auto_enabling_integrations=False,
+        integrations=[StarletteIntegration(), FastApiIntegration()],
+    )
+
+    def failing_dependency():
+        1 / 0
+
+    app = FastAPI(dependencies=[Depends(failing_dependency)])
+
+    @app.get("/")
+    async def _root():
+        return {}
+
+    items = capture_items("event")
+
+    client = TestClient(app, raise_server_exceptions=False)
+    client.get("/", headers={"cookie": "yummy_cookie=choco"})
+
+    (event,) = (item.payload for item in items if item.type == "event")
+    assert event["exception"]["values"][0]["type"] == "ZeroDivisionError"
+    assert event["request"]["cookies"] == {"yummy_cookie": "choco"}
+
+
+def test_websocket_route(sentry_init):
+    sentry_init(
+        auto_enabling_integrations=False,
+        integrations=[StarletteIntegration(), FastApiIntegration()],
+    )
+
+    app = FastAPI()
+
+    @app.websocket("/ws")
+    async def _ws(websocket: WebSocket):
+        await websocket.accept()
+        await websocket.send_text("ok")
+
+    client = TestClient(app)
+    with client.websocket_connect("/ws") as websocket:
+        assert websocket.receive_text() == "ok"
 
 
 def test_route_endpoint_equal_dependant_call(sentry_init):
