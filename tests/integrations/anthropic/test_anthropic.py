@@ -1,10 +1,16 @@
 import json
 from unittest import mock
 
+import httpx
 import pytest
 from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
+
+try:
+    import httpx2
+except ImportError:
+    httpx2 = None  # type: ignore[assignment]
 
 try:
     from unittest.mock import AsyncMock
@@ -153,6 +159,27 @@ def data_collection_tool_use_message():
         stop_reason="tool_use",
         usage=Usage(input_tokens=10, output_tokens=20),
     )
+
+
+@pytest.fixture
+def get_model_response():
+    def inner(response_content):
+        if httpx2 is not None:
+            return httpx2.Response(
+                200,
+                request=httpx2.Request("POST", "/v1/messages"),
+                content=response_content,
+                headers={"Content-Type": "application/json"},
+            )
+
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", "/v1/messages"),
+            content=response_content,
+            headers={"Content-Type": "application/json"},
+        )
+
+    return inner
 
 
 @pytest.fixture
