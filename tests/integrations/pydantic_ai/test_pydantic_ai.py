@@ -168,20 +168,23 @@ async def test_agent_run_inputs(
     spans = [item.payload for item in items]
 
     chat_spans = [
-        s for s in spans if s["attributes"][ATTRIBUTE.SENTRY_OP] == "gen_ai.chat"
+        s
+        for s in spans
+        if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.chat"
     ]
 
     assert len(chat_spans) == 1
 
-    user_content = [
-        {"type": "text", "text": "First part"},
-        {"type": "text", "text": "Second part"},
-    ]
-
     assert json.loads(
         chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]
     ) == [
-        {"role": "user", "content": user_content},
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "First part"},
+                {"type": "text", "text": "Second part"},
+            ],
+        },
     ]
     assert json.loads(
         chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS]
