@@ -8,7 +8,11 @@ from sentry_conventions.attributes import ATTRIBUTE
 
 from sentry_sdk._batcher import Batcher
 from sentry_sdk.envelope import Envelope
-from sentry_sdk.utils import format_timestamp, serialize_attribute
+from sentry_sdk.utils import (
+    format_timestamp,
+    replace_lone_surrogates,
+    serialize_attribute,
+)
 
 if TYPE_CHECKING:
     from typing import Any, Callable, Optional
@@ -132,7 +136,7 @@ class LogBatcher(Batcher["Log"]):
         res = {
             "timestamp": int(item["time_unix_nano"]) / 1.0e9,
             "level": str(item["severity_text"]),
-            "body": str(item["body"]),
+            "body": replace_lone_surrogates(str(item["body"])),
             "attributes": {
                 k: serialize_attribute(v) for (k, v) in item["attributes"].items()
             },
