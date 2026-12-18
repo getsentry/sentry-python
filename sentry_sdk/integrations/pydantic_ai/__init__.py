@@ -96,7 +96,7 @@ def register_hooks(hooks: "Hooks") -> None:
         args: "ValidatedToolArgs",
         handler: "WrapToolExecuteHandler",
     ) -> "Any":
-        with execute_tool_span(
+        with sentry_sdk.new_scope(), execute_tool_span(
             tool_name=call.tool_name,
             tool_args=args,
             agent=ctx.agent,
