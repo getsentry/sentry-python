@@ -3,7 +3,6 @@ from copy import deepcopy
 from typing import TYPE_CHECKING
 
 from sentry_conventions.attributes import ATTRIBUTE
-from starlette.requests import HTTPConnection, Request
 
 import sentry_sdk
 from sentry_sdk.integrations import DidNotEnable, _check_minimum_version
@@ -29,6 +28,11 @@ try:
         _wrap_sync_handler,
     )
 except DidNotEnable:
+    raise DidNotEnable("Starlette is not installed or incompatible")
+
+try:
+    from starlette.requests import HTTPConnection, Request
+except ImportError:
     raise DidNotEnable("Starlette is not installed or incompatible")
 
 try:
