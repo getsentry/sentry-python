@@ -1,5 +1,4 @@
-import sys
-from copy import deepcopy
+from copy import copy, deepcopy
 from typing import TYPE_CHECKING
 
 from sentry_conventions.attributes import ATTRIBUTE
@@ -40,13 +39,6 @@ except ImportError:
 _DEFAULT_TRANSACTION_NAME = "generic FastAPI request"
 
 
-# Vendored: https://github.com/Kludex/starlette/blob/0a29b5ccdcbd1285c75c4fdb5d62ae1d244a21b0/starlette/_utils.py#L11-L17
-if sys.version_info >= (3, 13):  # pragma: no cover
-    from inspect import iscoroutinefunction
-else:
-    from asyncio import iscoroutinefunction
-
-
 class FastApiIntegration(StarletteIntegration):
     identifier = "fastapi"
 
@@ -56,6 +48,7 @@ class FastApiIntegration(StarletteIntegration):
         _check_minimum_version(FastApiIntegration, version)
 
         patch_get_request_handler()
+        patch_run_endpoint_function()
 
 
 async def _wrap_async_handler(
@@ -159,14 +152,6 @@ def patch_get_request_handler() -> None:
     old_get_request_handler = fastapi.routing.get_request_handler
 
     def _sentry_get_request_handler(*args: "Any", **kwargs: "Any") -> "Any":
-        dependant = kwargs.get("dependant")
-        if (
-            dependant
-            and dependant.call is not None
-            and not iscoroutinefunction(dependant.call)
-        ):
-            dependant.call = _wrap_sync_handler(dependant.call)
-
         old_app = old_get_request_handler(*args, **kwargs)
 
         async def _sentry_app(*args: "Any", **kwargs: "Any") -> "Any":
@@ -175,3 +160,29 @@ def patch_get_request_handler() -> None:
         return _sentry_app
 
     fastapi.routing.get_request_handler = _sentry_get_request_handler
+
+
+def patch_run_endpoint_function() -> None:
+    old_run_endpoint_function = fastapi.routing.run_endpoint_function
+
+    async def _sentry_run_endpoint_function(*args: "Any", **kwargs: "Any") -> "Any":
+        dependant = kwargs.get("dependant")
+        if (
+            sentry_sdk.get_client().get_integration(FastApiIntegration) is None
+            or kwargs.get("is_coroutine", True)
+            or dependant is None
+            or dependant.call is None
+        ):
+            return await old_run_endpoint_function(*args, **kwargs)
+
+        # Sync endpoints run in a threadpool worker, not on the event loop thread
+        # the server segment was started on. Wrap the endpoint so that the worker
+        # thread is recorded as the active thread. Copy the dependant instead of
+        # mutating it, since it's shared across requests.
+        dependant = copy(dependant)
+        dependant.call = _wrap_sync_handler(dependant.call)
+        kwargs["dependant"] = dependant
+
+        return await old_run_endpoint_function(*args, **kwargs)
+
+    fastapi.routing.run_endpoint_function = _sentry_run_endpoint_function
