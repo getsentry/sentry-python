@@ -17,7 +17,7 @@ UV_PROJECT_ENVIRONMENT=toxgen.venv \
   uv run --python 3.14t \
     --group toxgen \
     --with-editable . \
-    python scripts/populate_tox/populate_tox.py
+    python -m scripts.populate_tox.populate_tox
 ```
 
 Or just run `scripts/generate-test-files.sh`, which wraps this and also runs

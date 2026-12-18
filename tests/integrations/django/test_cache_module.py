@@ -705,6 +705,99 @@ def test_cache_spans_get_many(
 
 @pytest.mark.forked
 @pytest_mark_django_db_decorator()
+def test_cache_spans_add(
+    sentry_init,
+    capture_items,
+    use_django_caching,
+):
+    sentry_init(
+        integrations=[
+            DjangoIntegration(
+                cache_spans=True,
+                middleware_spans=False,
+                signals_spans=False,
+            )
+        ],
+        traces_sample_rate=1.0,
+    )
+
+    id = os.getpid()
+
+    from django.core.cache import cache
+
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name="custom parent"):
+        assert cache.add(f"add-{id}", "value")
+        assert not cache.add(f"add-{id}", "other")
+
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+    assert len(spans) == 3
+
+    assert spans[0]["attributes"]["sentry.op"] == "cache.put"
+    assert spans[0]["name"] == f"add-{id}"
+    assert spans[0]["attributes"]["cache.key"] == [f"add-{id}"]
+    assert spans[0]["attributes"]["cache.item_size"] == 5
+    assert "cache.hit" not in spans[0]["attributes"]
+
+    assert spans[1]["attributes"]["sentry.op"] == "cache.put"
+    assert spans[1]["name"] == f"add-{id}"
+    assert spans[1]["attributes"]["cache.item_size"] == 5
+
+
+@pytest.mark.forked
+@pytest_mark_django_db_decorator()
+def test_cache_spans_get_or_set(
+    sentry_init,
+    capture_items,
+    use_django_caching,
+):
+    sentry_init(
+        integrations=[
+            DjangoIntegration(
+                cache_spans=True,
+                middleware_spans=False,
+                signals_spans=False,
+            )
+        ],
+        traces_sample_rate=1.0,
+    )
+
+    id = os.getpid()
+
+    from django.core.cache import cache
+
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name="custom parent"):
+        # A miss runs get, add and get again inside Django's BaseCache.
+        assert cache.get_or_set(f"get-or-set-{id}", "value") == "value"
+        # A hit runs a single get.
+        assert cache.get_or_set(f"get-or-set-{id}", "other") == "value"
+
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+    assert len(spans) == 5
+
+    assert spans[0]["attributes"]["sentry.op"] == "cache.get"
+    assert spans[0]["name"] == f"get-or-set-{id}"
+    assert not spans[0]["attributes"]["cache.hit"]
+
+    assert spans[1]["attributes"]["sentry.op"] == "cache.put"
+    assert spans[1]["name"] == f"get-or-set-{id}"
+    assert spans[1]["attributes"]["cache.item_size"] == 5
+
+    assert spans[2]["attributes"]["sentry.op"] == "cache.get"
+    assert spans[2]["name"] == f"get-or-set-{id}"
+
+    assert spans[3]["attributes"]["sentry.op"] == "cache.get"
+    assert spans[3]["name"] == f"get-or-set-{id}"
+    assert spans[3]["attributes"]["cache.hit"]
+
+
+@pytest.mark.forked
+@pytest_mark_django_db_decorator()
 def test_cache_spans_set_many(
     sentry_init,
     capture_items,

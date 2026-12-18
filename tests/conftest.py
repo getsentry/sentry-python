@@ -17,6 +17,11 @@ except ImportError:
     brotli = None
 
 try:
+    from compression import zstd
+except ImportError:
+    zstd = None
+
+try:
     import jsonschema
 except ImportError:
     jsonschema = None
@@ -1598,7 +1603,9 @@ class ApproxDict(Dict[Any, Any]):
         return not self.__eq__(other)
 
 
-CapturedData = namedtuple("CapturedData", ["path", "event", "envelope", "compressed"])
+CapturedData = namedtuple(
+    "CapturedData", ["path", "event", "envelope", "compressed", "content_encoding"]
+)
 
 
 @pytest.fixture(scope="module")
@@ -1611,6 +1618,8 @@ def wsgi_capturing_server():
             self.code = 204
             self.headers = {}
             self.captured = []
+            self.reject_content_encodings = set()
+            self.rejected = []
 
         def respond_with(self, code=200, headers=None):
             self.code = code
@@ -1619,6 +1628,7 @@ def wsgi_capturing_server():
 
         def clear_captured(self):
             del self.captured[:]
+            del self.rejected[:]
 
         def __call__(self, environ, start_response):
             """
@@ -1630,11 +1640,18 @@ def wsgi_capturing_server():
             request = Request(environ)
             event = envelope = None
             content_encoding = request.headers.get("content-encoding")
+            if content_encoding in self.reject_content_encodings:
+                self.rejected.append(content_encoding)
+                return Response(status=415)(environ, start_response)
+
             if content_encoding == "gzip":
                 rdr = gzip.GzipFile(fileobj=io.BytesIO(request.data))
                 compressed = True
             elif content_encoding == "br":
                 rdr = io.BytesIO(brotli.decompress(request.data))
+                compressed = True
+            elif content_encoding == "zstd":
+                rdr = io.BytesIO(zstd.decompress(request.data))
                 compressed = True
             else:
                 rdr = io.BytesIO(request.data)
@@ -1651,6 +1668,7 @@ def wsgi_capturing_server():
                     event=event,
                     envelope=envelope,
                     compressed=compressed,
+                    content_encoding=content_encoding,
                 )
             )
 
