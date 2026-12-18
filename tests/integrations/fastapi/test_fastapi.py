@@ -114,6 +114,12 @@ def fastapi_app_factory():
         capture_message("hi")
         return {"status": "ok"}
 
+    @app.post("/body/raw_json")
+    async def body_raw_json(request: Request):
+        await request.json()
+        capture_message("hi")
+        return {"status": "ok"}
+
     @app.post("/body/form")
     async def body_form(
         username: str = Form(...),
@@ -129,7 +135,8 @@ def fastapi_app_factory():
 
 
 @pytest.mark.asyncio
-async def test_request_info_json_body(sentry_init, capture_items):
+@pytest.mark.parametrize("endpoint", ["/body/json", "/body/raw_json"])
+async def test_request_info_json_body(sentry_init, capture_items, endpoint):
     sentry_init(
         traces_sample_rate=1.0,
         integrations=[StarletteIntegration()],
@@ -141,7 +148,7 @@ async def test_request_info_json_body(sentry_init, capture_items):
     items = capture_items("event", "span")
 
     client.post(
-        "/body/json",
+        endpoint,
         json=BODY_JSON,
         headers={
             "cookie": "yummy_cookie=choco; tasty_cookie=strawberry",

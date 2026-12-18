@@ -16,7 +16,7 @@ from sentry_sdk.utils import (
 )
 
 if TYPE_CHECKING:
-    from typing import Any, Callable, Dict
+    from typing import Any, AsyncGenerator, Callable, Dict
 
     from sentry_sdk._types import Event
 
@@ -60,19 +60,21 @@ class FastApiIntegration(StarletteIntegration):
         patch_get_request_handler()
 
 
-async def _sentry_dependency(conn: HTTPConnection) -> None:
+async def _sentry_dependency(conn: HTTPConnection) -> "AsyncGenerator[None, None]":
     """
     Global dependency, added to every FastAPI app, that attaches request info to
     errors and the server segment span.
 
-    FastAPI reads the request body before resolving dependencies, so a body parsed
-    by FastAPI is already cached on the request at this point.
+    It yields so that the request body can be attached after the endpoint has run,
+    since endpoints that take a raw Request only read (and cache) the body
+    themselves.
     """
     client = sentry_sdk.get_client()
     integration = client.get_integration(FastApiIntegration)
     # App-level dependencies also apply to WebSocket routes in newer FastAPI
     # versions. Only handle HTTP requests.
     if integration is None or not isinstance(conn, Request):
+        yield
         return
 
     request = conn
@@ -138,21 +140,24 @@ async def _sentry_dependency(conn: HTTPConnection) -> None:
         _make_request_event_processor(request, integration)
     )
 
-    current_span = get_current_span()
-    if type(current_span) is Span:
-        attach_request_data = (
-            "incoming_request" in client.options["data_collection"]["http_bodies"]
-        )
-
-        if attach_request_data:
-            request_body = _get_cached_request_body_attribute(
-                client=client, request=request
+    try:
+        yield
+    finally:
+        current_span = get_current_span()
+        if type(current_span) is Span:
+            attach_request_data = (
+                "incoming_request" in client.options["data_collection"]["http_bodies"]
             )
-            if request_body:
-                current_span._segment.set_attribute(
-                    ATTRIBUTE.HTTP_REQUEST_BODY_DATA,
-                    request_body,
+
+            if attach_request_data:
+                request_body = _get_cached_request_body_attribute(
+                    client=client, request=request
                 )
+                if request_body:
+                    current_span._segment.set_attribute(
+                        ATTRIBUTE.HTTP_REQUEST_BODY_DATA,
+                        request_body,
+                    )
 
 
 def patch_fastapi_init() -> None:
