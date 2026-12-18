@@ -19,7 +19,6 @@ from ..utils import (
     _set_available_tools,
 )
 from .utils import (
-    _serialize_binary_content_item,
     _set_usage_data,
 )
 
@@ -187,7 +186,12 @@ def _set_input_messages(span: "Span", messages: "list[ModelMessage]") -> None:
                                 elif BinaryContent is not None and isinstance(
                                     item, BinaryContent
                                 ):
-                                    content.append(_serialize_binary_content_item(item))
+                                    content.append(
+                                        {
+                                            "type": "blob",
+                                            "mime_type": item.media_type,
+                                        }
+                                    )
                                 else:
                                     content.append(safe_serialize(item))
                         else:
