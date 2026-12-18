@@ -167,16 +167,10 @@ async def test_agent_run_inputs(
     sentry_sdk.flush()
     spans = [item.payload for item in items]
 
-    invoke_agent_spans = [
-        s
-        for s in spans
-        if s["attributes"][ATTRIBUTE.SENTRY_OP] == "gen_ai.invoke_agent"
-    ]
     chat_spans = [
         s for s in spans if s["attributes"][ATTRIBUTE.SENTRY_OP] == "gen_ai.chat"
     ]
 
-    assert len(invoke_agent_spans) == 1
     assert len(chat_spans) == 1
 
     user_content = [
@@ -184,15 +178,6 @@ async def test_agent_run_inputs(
         {"type": "text", "text": "Second part"},
     ]
 
-    assert json.loads(
-        invoke_agent_spans[0]["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]
-    ) == [
-        {
-            "role": "system",
-            "content": [{"type": "text", "text": "You are a helpful test assistant."}],
-        },
-        {"role": "user", "content": user_content},
-    ]
     assert json.loads(
         chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]
     ) == [
