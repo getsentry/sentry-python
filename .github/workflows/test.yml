@@ -181,7 +181,7 @@ jobs:
           uv run coverage combine .coverage-sentry-*
           uv run coverage xml
       - name: Report coverage and test results
-        uses: getsentry/coverage-action@1b98af193c601517d58c6b4fb6293a4e5256cec3 # 0.5.0
+        uses: getsentry/coverage-action@d46dec1f0e6900bbcfac9eef730a6e4dd8f48013 # 0.6.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           files: coverage.xml

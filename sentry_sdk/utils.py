@@ -1981,6 +1981,27 @@ def format_attribute(val: "Any") -> "AttributeValue":
     return safe_repr(val)
 
 
+def replace_lone_surrogates(value: str) -> str:
+    """
+    Replace lone surrogates with U+FFFD.
+
+    Strings decoded with surrogateescape (file names, environment variables,
+    command line arguments that aren't valid UTF-8) contain lone surrogates.
+    json.dumps writes them as escapes like \\udcff, which Relay rejects, dropping
+    the whole envelope item they're in.
+    """
+    # isascii() doesn't scan the string, so this is cheap in the common case
+    if value.isascii():
+        return value
+
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return value.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+    return value
+
+
 def serialize_attribute(val: "AttributeValue") -> "SerializedAttributeValue":
     """Serialize attribute value to the transport format."""
     if isinstance(val, bool):
@@ -1990,7 +2011,7 @@ def serialize_attribute(val: "AttributeValue") -> "SerializedAttributeValue":
     if isinstance(val, float):
         return {"value": val, "type": "double"}
     if isinstance(val, str):
-        return {"value": val, "type": "string"}
+        return {"value": replace_lone_surrogates(val), "type": "string"}
 
     if isinstance(val, list):
         if not val:
@@ -1998,7 +2019,12 @@ def serialize_attribute(val: "AttributeValue") -> "SerializedAttributeValue":
 
         # Only lists of elements of a single type are supported
         ty = type(val[0])
-        if ty in (int, str, bool, float) and all(type(v) is ty for v in val):
+        if ty is str and all(type(v) is str for v in val):
+            return {
+                "value": [replace_lone_surrogates(str(v)) for v in val],
+                "type": "array",
+            }
+        if ty in (int, bool, float) and all(type(v) is ty for v in val):
             return {"value": val, "type": "array"}
 
     # Coerce to string if we don't know what to do with the value. This should

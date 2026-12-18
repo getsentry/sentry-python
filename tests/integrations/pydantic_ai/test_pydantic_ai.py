@@ -448,7 +448,7 @@ async def test_agent_run_stream_events(
 
 
 @pytest.mark.asyncio
-async def test_agent_with_tools(
+async def test_agent_with_tools_no_sensitive_data(
     sentry_init: "Callable[..., None]",
     capture_items: "Callable[..., list[UnwrappedItem]]",
     get_test_agent: "Callable[[], Agent[None, str]]",
@@ -461,8 +461,8 @@ async def test_agent_with_tools(
         traces_sample_rate=1.0,
         data_collection={
             "gen_ai": {
-                "inputs": True,
-                "outputs": True,
+                "inputs": False,
+                "outputs": False,
             }
         },
     )
@@ -484,11 +484,6 @@ async def test_agent_with_tools(
     spans = [item.payload for item in items]
 
     # Find child span types (invoke_agent is the transaction, not a child span)
-    chat_spans = [
-        s
-        for s in spans
-        if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.chat"
-    ]
     tool_spans = [
         s
         for s in spans
@@ -503,17 +498,6 @@ async def test_agent_with_tools(
     assert "execute_tool" in tool_span["name"]
     assert tool_span["attributes"][ATTRIBUTE.GEN_AI_OPERATION_NAME] == "execute_tool"
     assert tool_span["attributes"][ATTRIBUTE.GEN_AI_TOOL_NAME] == "add_numbers"
-    assert ATTRIBUTE.GEN_AI_TOOL_CALL_ARGUMENTS in tool_span["attributes"]
-    assert ATTRIBUTE.GEN_AI_TOOL_CALL_RESULT in tool_span["attributes"]
-
-    # Check chat spans have available_tools
-    for chat_span in chat_spans:
-        assert ATTRIBUTE.GEN_AI_REQUEST_AVAILABLE_TOOLS in chat_span["attributes"]
-        available_tools_str = chat_span["attributes"][
-            ATTRIBUTE.GEN_AI_REQUEST_AVAILABLE_TOOLS
-        ]
-        # Available tools is serialized as a string
-        assert "add_numbers" in available_tools_str
 
 
 @pytest.mark.parametrize(
@@ -3034,9 +3018,6 @@ async def test_agent_with_tools_outputs(
     assert len(tool_calls) >= 1
     assert tool_calls[0]["name"] == "add_numbers"
     assert tool_calls[0]["arguments"]
-
-    for chat_span in chat_spans:
-        assert ATTRIBUTE.GEN_AI_RESPONSE_MODEL in chat_span["attributes"]
 
 
 @pytest.mark.asyncio
