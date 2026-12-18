@@ -36,8 +36,6 @@ targets:
       - x86_64
       - arm64
     license: MIT
-  - name: sentry-pypi
-    internalPypiRepo: getsentry/pypi
 artifactProvider:
   name: github
   config:
