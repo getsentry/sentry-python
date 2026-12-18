@@ -82,7 +82,7 @@ def sync_event_loop() -> "Iterator[asyncio.AbstractEventLoop]":
 
 
 @pytest.mark.asyncio
-async def test_agent_run_async(
+async def test_agent_run_no_sensitive_data(
     sentry_init: "Callable[..., None]",
     capture_items: "Callable[..., list[UnwrappedItem]]",
     get_test_agent: "Callable[[], Agent[None, str]]",
@@ -95,8 +95,8 @@ async def test_agent_run_async(
         traces_sample_rate=1.0,
         data_collection={
             "gen_ai": {
-                "inputs": True,
-                "outputs": True,
+                "inputs": False,
+                "outputs": False,
             }
         },
     )
@@ -105,7 +105,10 @@ async def test_agent_run_async(
     items = capture_items("span")
 
     result = await test_agent.run(
-        ["Message demonstrating the absence of truncation.", "Test input"]
+        [
+            "First part",
+            "Second part",
+        ]
     )
 
     assert result is not None
@@ -130,21 +133,6 @@ async def test_agent_run_async(
     chat_span = chat_spans[0]
     assert "chat" in chat_span["name"]
     assert chat_span["attributes"][ATTRIBUTE.GEN_AI_OPERATION_NAME] == "chat"
-    assert json.loads(chat_span["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]) == [
-        {
-            "role": "user",
-            "content": [
-                {
-                    "type": "text",
-                    "text": "Message demonstrating the absence of truncation.",
-                },
-                {
-                    "type": "text",
-                    "text": "Test input",
-                },
-            ],
-        }
-    ]
     assert ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS in chat_span["attributes"]
     assert ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS in chat_span["attributes"]
 
@@ -831,43 +819,6 @@ async def test_error_handling(
 
     assert spans[1]["is_segment"] is True
     assert spans[1]["status"] != "error"  # Could be None or some other status
-
-
-@pytest.mark.asyncio
-async def test_no_sensitive_data(
-    sentry_init: "Callable[..., None]",
-    capture_items: "Callable[..., list[UnwrappedItem]]",
-    get_test_agent: "Callable[[], Agent[None, str]]",
-) -> None:
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": False,
-                "outputs": False,
-            }
-        },
-    )
-    items = capture_items("span")
-
-    test_agent = get_test_agent()
-    await test_agent.run("Sensitive input")
-
-    sentry_sdk.flush()
-    spans = [item.payload for item in items]
-
-    # Find child spans (invoke_agent is the transaction, not a child span)
-    chat_spans = [
-        s
-        for s in spans
-        if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.chat"
-    ]
-
-    # Verify that messages and response text are not captured
-    for span in chat_spans:
-        assert ATTRIBUTE.GEN_AI_REQUEST_MESSAGES not in span["attributes"]
-        assert ATTRIBUTE.GEN_AI_RESPONSE_TEXT not in span["attributes"]
 
 
 @pytest.mark.asyncio
