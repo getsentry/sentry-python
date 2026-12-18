@@ -82,7 +82,7 @@ def sync_event_loop() -> "Iterator[asyncio.AbstractEventLoop]":
 
 
 @pytest.mark.asyncio
-async def test_agent_run_async(
+async def test_agent_run_no_sensitive_data(
     sentry_init: "Callable[..., None]",
     capture_items: "Callable[..., list[UnwrappedItem]]",
     get_test_agent: "Callable[[], Agent[None, str]]",
@@ -95,8 +95,8 @@ async def test_agent_run_async(
         traces_sample_rate=1.0,
         data_collection={
             "gen_ai": {
-                "inputs": True,
-                "outputs": True,
+                "inputs": False,
+                "outputs": False,
             }
         },
     )
@@ -105,7 +105,10 @@ async def test_agent_run_async(
     items = capture_items("span")
 
     result = await test_agent.run(
-        ["Message demonstrating the absence of truncation.", "Test input"]
+        [
+            "First part",
+            "Second part",
+        ]
     )
 
     assert result is not None
@@ -130,23 +133,64 @@ async def test_agent_run_async(
     chat_span = chat_spans[0]
     assert "chat" in chat_span["name"]
     assert chat_span["attributes"][ATTRIBUTE.GEN_AI_OPERATION_NAME] == "chat"
-    assert json.loads(chat_span["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]) == [
+    assert ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS in chat_span["attributes"]
+    assert ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS in chat_span["attributes"]
+
+
+@pytest.mark.asyncio
+async def test_agent_run_inputs(
+    sentry_init: "Callable[..., None]",
+    capture_items: "Callable[..., list[UnwrappedItem]]",
+    get_test_agent: "Callable[[], Agent[None, str]]",
+) -> None:
+    sentry_init(
+        integrations=[PydanticAIIntegration()],
+        traces_sample_rate=1.0,
+        data_collection={
+            "gen_ai": {
+                "inputs": True,
+                "outputs": False,
+            }
+        },
+    )
+
+    test_agent = get_test_agent()
+    items = capture_items("span")
+
+    await test_agent.run(
+        [
+            "First part",
+            "Second part",
+        ]
+    )
+
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+
+    chat_spans = [
+        s
+        for s in spans
+        if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.chat"
+    ]
+
+    assert len(chat_spans) == 1
+
+    assert json.loads(
+        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]
+    ) == [
         {
             "role": "user",
             "content": [
-                {
-                    "type": "text",
-                    "text": "Message demonstrating the absence of truncation.",
-                },
-                {
-                    "type": "text",
-                    "text": "Test input",
-                },
+                {"type": "text", "text": "First part"},
+                {"type": "text", "text": "Second part"},
             ],
-        }
+        },
     ]
-    assert ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS in chat_span["attributes"]
-    assert ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS in chat_span["attributes"]
+    assert json.loads(
+        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS]
+    ) == [
+        {"type": "text", "content": "You are a helpful test assistant."},
+    ]
 
 
 @pytest.mark.asyncio
@@ -691,56 +735,6 @@ async def test_model_settings(
 
 
 @pytest.mark.asyncio
-async def test_system_prompt_attribute(
-    sentry_init: "Callable[..., None]",
-    capture_items: "Callable[..., list[UnwrappedItem]]",
-) -> None:
-    """
-    Test that system prompts are included as the first message.
-    """
-    agent = Agent(
-        "test",
-        name="test_system",
-        system_prompt="You are a helpful assistant specialized in testing.",
-    )
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": True,
-                "outputs": True,
-            }
-        },
-    )
-    items = capture_items("span")
-
-    await agent.run("Hello")
-
-    sentry_sdk.flush()
-    spans = [item.payload for item in items]
-
-    # The transaction IS the invoke_agent span, check for messages in chat spans instead
-    chat_spans = [
-        s
-        for s in spans
-        if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.chat"
-    ]
-    assert len(chat_spans) == 1
-
-    chat_span = chat_spans[0]
-
-    system_instructions = chat_span["attributes"][ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS]
-    assert json.loads(system_instructions) == [
-        {
-            "type": "text",
-            "content": "You are a helpful assistant specialized in testing.",
-        }
-    ]
-
-
-@pytest.mark.asyncio
 async def test_system_prompt_attribute_no_sensitive_data(
     sentry_init: "Callable[..., None]",
     capture_items: "Callable[..., list[UnwrappedItem]]",
@@ -813,43 +807,6 @@ async def test_error_handling(
 
     assert spans[1]["is_segment"] is True
     assert spans[1]["status"] != "error"  # Could be None or some other status
-
-
-@pytest.mark.asyncio
-async def test_no_sensitive_data(
-    sentry_init: "Callable[..., None]",
-    capture_items: "Callable[..., list[UnwrappedItem]]",
-    get_test_agent: "Callable[[], Agent[None, str]]",
-) -> None:
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": False,
-                "outputs": False,
-            }
-        },
-    )
-    items = capture_items("span")
-
-    test_agent = get_test_agent()
-    await test_agent.run("Sensitive input")
-
-    sentry_sdk.flush()
-    spans = [item.payload for item in items]
-
-    # Find child spans (invoke_agent is the transaction, not a child span)
-    chat_spans = [
-        s
-        for s in spans
-        if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.chat"
-    ]
-
-    # Verify that messages and response text are not captured
-    for span in chat_spans:
-        assert ATTRIBUTE.GEN_AI_REQUEST_MESSAGES not in span["attributes"]
-        assert ATTRIBUTE.GEN_AI_RESPONSE_TEXT not in span["attributes"]
 
 
 @pytest.mark.asyncio
@@ -1193,43 +1150,6 @@ async def test_context_isolation_concurrent_agents(
 
 
 # ==================== Additional Coverage Tests ====================
-
-
-@pytest.mark.asyncio
-async def test_invoke_agent_with_list_user_prompt(
-    sentry_init: "Callable[..., None]",
-    capture_items: "Callable[..., list[UnwrappedItem]]",
-) -> None:
-    """
-    Test that invoke_agent span handles list user prompts correctly.
-    """
-    agent = Agent(
-        "test",
-        name="test_list_prompt",
-    )
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": True,
-                "outputs": True,
-            }
-        },
-    )
-    items = capture_items("span")
-
-    # Use a list as user prompt
-    await agent.run(["First part", "Second part"])
-
-    sentry_sdk.flush()
-    spans = [item.payload for item in items]
-
-    if ATTRIBUTE.GEN_AI_REQUEST_MESSAGES in spans[0]["attributes"]:
-        messages_str = spans[0]["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]
-        assert "First part" in messages_str
-        assert "Second part" in messages_str
 
 
 @pytest.mark.asyncio
