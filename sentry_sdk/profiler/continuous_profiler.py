@@ -139,6 +139,12 @@ def try_profile_lifecycle_trace_start() -> "Union[ContinuousProfile, None]":
 
 
 def start_profiler() -> None:
+    """
+    Start the continuous profiler.
+
+    Only has an effect if ``profile_lifecycle`` is set to ``"manual"`` and the
+    current profiling session is sampled (see ``profile_session_sample_rate``).
+    """
     if _scheduler is None:
         return
 
@@ -146,6 +152,11 @@ def start_profiler() -> None:
 
 
 def stop_profiler() -> None:
+    """
+    Stop the continuous profiler.
+
+    Only has an effect if ``profile_lifecycle`` is set to ``"manual"``.
+    """
     if _scheduler is None:
         return
 

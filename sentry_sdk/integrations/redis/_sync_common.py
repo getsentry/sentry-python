@@ -9,13 +9,14 @@ from sentry_sdk.integrations.redis.consts import (
 )
 from sentry_sdk.integrations.redis.modules.caches import (
     _compile_cache_span_properties,
+    _get_cache_attributes,
     _set_cache_data,
 )
 from sentry_sdk.integrations.redis.modules.queries import _compile_db_span_properties
 from sentry_sdk.integrations.redis.utils import (
     _extract_key,
+    _get_client_attributes,
     _get_safe_command,
-    _set_client_data,
 )
 from sentry_sdk.utils import capture_internal_exceptions
 
@@ -23,6 +24,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from typing import Any, Optional
 
+    from sentry_sdk._types import Attributes
     from sentry_sdk.traces import Span
 
 
@@ -30,9 +32,11 @@ def patch_redis_pipeline(
     pipeline_cls: "Any",
     is_cluster: bool,
     get_command_args_fn: "Any",
-    set_db_data_fn: "Callable[[Span, Any], None]",
+    get_db_attributes_fn: "Callable[[Any], Attributes]",
 ) -> None:
     old_execute = pipeline_cls.execute
+    if getattr(old_execute, "_sentry_patched", False):
+        return
 
     from sentry_sdk.integrations.redis import RedisIntegration  # noqa: PLC0415
 
@@ -54,33 +58,38 @@ def patch_redis_pipeline(
         if sentry_sdk.get_current_span() is None:
             return old_execute(self, *args, **kwargs)
 
+        db_attributes: "Attributes" = {}
+        with capture_internal_exceptions():
+            db_attributes = get_db_attributes_fn(self)
+
         span = sentry_sdk.start_span(
             name="redis.pipeline.execute",
             attributes={
+                **db_attributes,
                 ATTRIBUTE.SENTRY_ORIGIN: SPAN_ORIGIN,
                 ATTRIBUTE.SENTRY_OP: OP.DB_QUERY,
             },
         )
 
         with span:
-            with capture_internal_exceptions():
-                set_db_data_fn(span, self)
-
             return old_execute(self, *args, **kwargs)
 
+    sentry_patched_execute._sentry_patched = True  # type: ignore[attr-defined]
     pipeline_cls.execute = sentry_patched_execute
 
 
 def patch_redis_client(
     cls: "Any",
     is_cluster: bool,
-    set_db_data_fn: "Callable[[Span, Any], None]",
+    get_db_attributes_fn: "Callable[[Any], Attributes]",
 ) -> None:
     """
     This function can be used to instrument custom redis client classes or
     subclasses.
     """
     old_execute_command = cls.execute_command
+    if getattr(old_execute_command, "_sentry_patched", False):
+        return
 
     from sentry_sdk.integrations.redis import RedisIntegration  # noqa: PLC0415
 
@@ -120,7 +129,7 @@ def patch_redis_client(
             integration,
         )
 
-        additional_cache_span_attributes = {}
+        additional_cache_span_attributes: "Attributes" = {}
         with capture_internal_exceptions():
             additional_cache_span_attributes[ATTRIBUTE.DB_QUERY_TEXT] = (
                 _get_safe_command(name, args)
@@ -128,6 +137,11 @@ def patch_redis_client(
 
         cache_span: "Optional[Span]" = None
         if cache_properties["is_cache_key"] and cache_properties["op"] is not None:
+            with capture_internal_exceptions():
+                additional_cache_span_attributes.update(
+                    _get_cache_attributes(self, cache_properties)
+                )
+
             cache_span = sentry_sdk.start_span(
                 name=cache_properties["description"],
                 attributes={
@@ -137,11 +151,14 @@ def patch_redis_client(
                 },
             )
 
-        additional_db_span_attributes = {}
+        additional_db_span_attributes: "Attributes" = {}
         with capture_internal_exceptions():
             additional_db_span_attributes[ATTRIBUTE.DB_QUERY_TEXT] = _get_safe_command(
                 name, args
             )
+        with capture_internal_exceptions():
+            additional_db_span_attributes.update(get_db_attributes_fn(self))
+        additional_db_span_attributes.update(_get_client_attributes(name, args))
 
         db_span = sentry_sdk.start_span(
             name=db_properties["description"],
@@ -152,17 +169,15 @@ def patch_redis_client(
             },
         )
 
-        set_db_data_fn(db_span, self)
-        _set_client_data(db_span, is_cluster, name, *args)
-
         value = old_execute_command(self, name, *args, **kwargs)
 
         db_span.end()
 
         if cache_span:
-            _set_cache_data(cache_span, self, cache_properties, value)
+            _set_cache_data(cache_span, cache_properties, value)
             cache_span.end()
 
         return value
 
+    sentry_patched_execute_command._sentry_patched = True  # type: ignore[attr-defined]
     cls.execute_command = sentry_patched_execute_command
