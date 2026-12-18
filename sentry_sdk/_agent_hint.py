@@ -40,6 +40,9 @@ _exit_hook_registered = False
 # What _write_coding_agent_hint can print at exit: one entry for each file that called
 # init() with tracing or logs off.
 _hints_at_exit: "List[Tuple[str, bool, bool, bool]]" = []
+# Set when the app sends a log with sentry_sdk.logger. Those logs reach Sentry whatever
+# the logging integrations are set to, so the exit hint must not call logs off.
+_sentry_logger_used = False
 
 
 def _running_under_coding_agent() -> bool:
@@ -170,6 +173,10 @@ def _write_coding_agent_hint() -> None:
             if _setup_in_progress(init_file):
                 break
         else:
+            return
+
+        logs_on = logs_on or _sentry_logger_used
+        if tracing_on and logs_on:
             return
 
         codex = "codex" in (os.environ.get("AI_AGENT") or "").lower() or any(
