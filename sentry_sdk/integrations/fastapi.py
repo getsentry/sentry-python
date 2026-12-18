@@ -71,8 +71,6 @@ async def _sentry_dependency(conn: HTTPConnection) -> "AsyncGenerator[None, None
     """
     client = sentry_sdk.get_client()
     integration = client.get_integration(FastApiIntegration)
-    # App-level dependencies also apply to WebSocket routes in newer FastAPI
-    # versions. Only handle HTTP requests.
     if integration is None or not isinstance(conn, Request):
         yield
         return
@@ -164,8 +162,6 @@ def patch_fastapi_init() -> None:
     old_init = fastapi.FastAPI.__init__
 
     def _sentry_init(self: "Any", *args: "Any", **kwargs: "Any") -> None:
-        # Put Sentry's dependency first, so it runs before any user dependency
-        # that might raise
         kwargs["dependencies"] = [
             fastapi.Depends(_sentry_dependency),
             *(kwargs.get("dependencies") or []),
