@@ -3,6 +3,7 @@ from copy import deepcopy
 from typing import TYPE_CHECKING
 
 from sentry_conventions.attributes import ATTRIBUTE
+from starlette.requests import HTTPConnection, Request
 
 import sentry_sdk
 from sentry_sdk.integrations import DidNotEnable, _check_minimum_version
@@ -16,7 +17,7 @@ from sentry_sdk.utils import (
 )
 
 if TYPE_CHECKING:
-    from typing import Any, Awaitable, Callable, Dict
+    from typing import Any, Callable, Dict
 
     from sentry_sdk._types import Event
 
@@ -55,23 +56,26 @@ class FastApiIntegration(StarletteIntegration):
         version = parse_version(FASTAPI_VERSION)
         _check_minimum_version(FastApiIntegration, version)
 
+        patch_fastapi_init()
         patch_get_request_handler()
 
 
-async def _wrap_async_handler(
-    handler: "Callable[..., Awaitable[Any]]", *args: "Any", **kwargs: "Any"
-) -> "Any":
+async def _sentry_dependency(conn: HTTPConnection) -> None:
     """
-    Wraps an asynchronous handler function to attach request info to errors and the server segment span.
-    The request body cached on the Starlette Request object is attached to streamed spans, but consuming the request body in the event
-    processor can still cause application hangs.
+    Global dependency, added to every FastAPI app, that attaches request info to
+    errors and the server segment span.
+
+    FastAPI reads the request body before resolving dependencies, so a body parsed
+    by FastAPI is already cached on the request at this point.
     """
     client = sentry_sdk.get_client()
     integration = client.get_integration(FastApiIntegration)
-    if integration is None:
-        return await handler(*args, **kwargs)
+    # App-level dependencies also apply to WebSocket routes in newer FastAPI
+    # versions. Only handle HTTP requests.
+    if integration is None or not isinstance(conn, Request):
+        return
 
-    request = args[0]
+    request = conn
 
     route = request.scope.get("route")
 
@@ -134,25 +138,36 @@ async def _wrap_async_handler(
         _make_request_event_processor(request, integration)
     )
 
-    try:
-        return await handler(*args, **kwargs)
-    finally:
-        current_span = get_current_span()
+    current_span = get_current_span()
+    if type(current_span) is Span:
+        attach_request_data = (
+            "incoming_request" in client.options["data_collection"]["http_bodies"]
+        )
 
-        if type(current_span) is Span:
-            attach_request_data = (
-                "incoming_request" in client.options["data_collection"]["http_bodies"]
+        if attach_request_data:
+            request_body = _get_cached_request_body_attribute(
+                client=client, request=request
             )
-
-            if attach_request_data:
-                request_body = _get_cached_request_body_attribute(
-                    client=client, request=request
+            if request_body:
+                current_span._segment.set_attribute(
+                    ATTRIBUTE.HTTP_REQUEST_BODY_DATA,
+                    request_body,
                 )
-                if request_body:
-                    current_span._segment.set_attribute(
-                        ATTRIBUTE.HTTP_REQUEST_BODY_DATA,
-                        request_body,
-                    )
+
+
+def patch_fastapi_init() -> None:
+    old_init = fastapi.FastAPI.__init__
+
+    def _sentry_init(self: "Any", *args: "Any", **kwargs: "Any") -> None:
+        # Put Sentry's dependency first, so it runs before any user dependency
+        # that might raise
+        kwargs["dependencies"] = [
+            fastapi.Depends(_sentry_dependency),
+            *(kwargs.get("dependencies") or []),
+        ]
+        old_init(self, *args, **kwargs)
+
+    fastapi.FastAPI.__init__ = _sentry_init
 
 
 def patch_get_request_handler() -> None:
@@ -167,11 +182,6 @@ def patch_get_request_handler() -> None:
         ):
             dependant.call = _wrap_sync_handler(dependant.call)
 
-        old_app = old_get_request_handler(*args, **kwargs)
-
-        async def _sentry_app(*args: "Any", **kwargs: "Any") -> "Any":
-            return await _wrap_async_handler(old_app, *args, **kwargs)
-
-        return _sentry_app
+        return old_get_request_handler(*args, **kwargs)
 
     fastapi.routing.get_request_handler = _sentry_get_request_handler
