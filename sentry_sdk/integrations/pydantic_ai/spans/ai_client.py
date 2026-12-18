@@ -7,7 +7,6 @@ import sentry_sdk
 from sentry_sdk.consts import OP
 from sentry_sdk.integrations import DidNotEnable
 from sentry_sdk.traces import Span, _AgentFrameworkChatGenerationContext
-from sentry_sdk.utils import safe_serialize
 
 from ..consts import OTEL_INSTRUMENTATION_SETTINGS, SPAN_ORIGIN
 from ..utils import (
@@ -20,32 +19,18 @@ from .utils import (
 )
 
 if TYPE_CHECKING:
-    from typing import Any, Optional, Union
+    from typing import Any, Optional
 
     from pydantic_ai import Agent
     from pydantic_ai.messages import ModelMessage
     from pydantic_ai.models import Model
     from pydantic_ai.settings import ModelSettings
 
-    from sentry_sdk import _types
 
 try:
     from pydantic_ai import ModelRequest, ModelResponse
 except ImportError:
     raise DidNotEnable("pydantic-ai not installed")
-
-try:
-    from pydantic_ai.messages import (
-        BaseToolCallPart,
-        TextPart,
-        ThinkingPart,
-    )
-except ImportError:
-    # Fallback if these classes are not available
-    BaseToolCallPart = None  # type: ignore[misc,assignment]
-    TextPart = None  # type: ignore[misc,assignment]
-    ThinkingPart = None  # type: ignore[misc,assignment]
-    ThinkingPart = None  # type: ignore[misc,assignment]
 
 
 def _get_system_instructions(
@@ -100,45 +85,17 @@ def _set_output_data(
     if not sentry_sdk.get_client().options["data_collection"]["gen_ai"]["outputs"]:
         return
 
-    try:
-        if hasattr(response, "parts"):
-            parts: "list[Union[_types.TextPart, _types.ReasoningPart, _types.ToolCallPart]]" = []
-
-            for part in response.parts:
-                if (
-                    TextPart is not None
-                    and isinstance(part, TextPart)
-                    and hasattr(part, "content")
-                ):
-                    parts.append({"type": "text", "content": part.content})
-
-                elif ThinkingPart is not None and isinstance(part, ThinkingPart):
-                    parts.append(
-                        {
-                            "type": "reasoning",
-                            "content": part.content,
-                        }
-                    )
-
-                elif BaseToolCallPart is not None and isinstance(
-                    part, BaseToolCallPart
-                ):
-                    tool_part: "_types.ToolCallPart" = {"type": "tool_call"}
-                    if hasattr(part, "tool_name"):
-                        tool_part["name"] = part.tool_name
-                    if hasattr(part, "args"):
-                        tool_part["arguments"] = safe_serialize(part.args)
-                    parts.append(tool_part)
-
-            if parts:
-                span.set_attribute(
-                    ATTRIBUTE.GEN_AI_OUTPUT_MESSAGES,
-                    json.dumps([{"role": "assistant", "parts": parts}]),
-                )
-
-    except Exception:
-        # If we fail to format output, just skip it
-        pass
+    span.set_attribute(
+        ATTRIBUTE.GEN_AI_OUTPUT_MESSAGES,
+        json.dumps(
+            [
+                {
+                    "role": "assistant",
+                    "parts": response.otel_message_parts(OTEL_INSTRUMENTATION_SETTINGS),
+                }
+            ]
+        ),
+    )
 
 
 def ai_client_context(
