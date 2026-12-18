@@ -31,13 +31,9 @@ except DidNotEnable:
     raise DidNotEnable("Starlette is not installed or incompatible")
 
 try:
-    from starlette.requests import HTTPConnection, Request
-except ImportError:
-    raise DidNotEnable("Starlette is not installed or incompatible")
-
-try:
     import fastapi  # type: ignore
     from fastapi import __version__ as FASTAPI_VERSION
+    from starlette.requests import HTTPConnection, Request
 except ImportError:
     raise DidNotEnable("FastAPI is not installed or incompatible")
 
