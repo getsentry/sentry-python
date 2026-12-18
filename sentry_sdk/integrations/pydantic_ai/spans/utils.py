@@ -4,6 +4,8 @@ from typing import TYPE_CHECKING
 
 from sentry_conventions.attributes import ATTRIBUTE
 
+from ..consts import PYDANTIC_AI_VERSION
+
 if TYPE_CHECKING:
     from typing import Union
 
@@ -47,6 +49,12 @@ def _set_usage_data(
 
     if hasattr(usage, "output_tokens") and usage.output_tokens is not None:
         span.set_attribute(ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS, usage.output_tokens)
+
+    if PYDANTIC_AI_VERSION is not None and PYDANTIC_AI_VERSION >= (2, 58):
+        span.set_attribute(
+            ATTRIBUTE.GEN_AI_USAGE_REASONING_OUTPUT_TOKENS,
+            usage.output_reasoning_tokens,
+        )
 
     if hasattr(usage, "total_tokens") and usage.total_tokens is not None:
         span.set_attribute(ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS, usage.total_tokens)
