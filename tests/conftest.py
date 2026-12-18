@@ -495,6 +495,8 @@ def capture_items_forksafe(monkeypatch, capture_items, request):
         items_r, items_w = os.pipe()
         items_r = os.fdopen(items_r, "rb", 0)
         items_w = os.fdopen(items_w, "wb", 0)
+        request.addfinalizer(items_r.close)
+        request.addfinalizer(items_w.close)
 
         test_client = sentry_sdk.get_client()
         old_capture_envelope = test_client.transport.capture_envelope
