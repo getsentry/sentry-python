@@ -160,6 +160,10 @@ def ai_client_context(
         if top_p is not None:
             context.span.set_attribute(ATTRIBUTE.GEN_AI_REQUEST_TOP_P, top_p)
 
+        top_k = settings.get("top_k")
+        if top_k is not None:
+            context.span.set_attribute(ATTRIBUTE.GEN_AI_REQUEST_TOP_K, top_k)
+
         frequency_penalty = settings.get("frequency_penalty")
         if frequency_penalty is not None:
             context.span.set_attribute(
@@ -170,6 +174,16 @@ def ai_client_context(
         if presence_penalty is not None:
             context.span.set_attribute(
                 ATTRIBUTE.GEN_AI_REQUEST_PRESENCE_PENALTY, presence_penalty
+            )
+
+        seed = settings.get("seed")
+        if seed is not None:
+            context.span.set_attribute(ATTRIBUTE.GEN_AI_REQUEST_SEED, seed)
+
+        thinking = settings.get("thinking")
+        if isinstance(thinking, str):
+            context.span.set_attribute(
+                ATTRIBUTE.GEN_AI_REQUEST_REASONING_LEVEL, thinking
             )
 
     _set_available_tools(context.span, agent)
