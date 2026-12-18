@@ -2,16 +2,9 @@
 Small utility to determine the actual minimum supported version of each framework/library.
 """
 
-import os
-import sys
 from textwrap import dedent
 
-populate_tox_dir = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "populate_tox"
-)
-sys.path.append(populate_tox_dir)
-
-from populate_tox import main
+from scripts.populate_tox.populate_tox import main
 
 
 def update() -> None:
