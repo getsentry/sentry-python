@@ -150,6 +150,74 @@ async def test_agent_run_async(
 
 
 @pytest.mark.asyncio
+async def test_agent_run_inputs(
+    sentry_init: "Callable[..., None]",
+    capture_items: "Callable[..., list[UnwrappedItem]]",
+    get_test_agent: "Callable[[], Agent[None, str]]",
+) -> None:
+    sentry_init(
+        integrations=[PydanticAIIntegration()],
+        traces_sample_rate=1.0,
+        data_collection={
+            "gen_ai": {
+                "inputs": True,
+                "outputs": False,
+            }
+        },
+    )
+
+    test_agent = get_test_agent()
+    items = capture_items("span")
+
+    await test_agent.run(
+        [
+            "First part",
+            "Second part",
+        ]
+    )
+
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+
+    invoke_agent_spans = [
+        s
+        for s in spans
+        if s["attributes"][ATTRIBUTE.SENTRY_OP] == "gen_ai.invoke_agent"
+    ]
+    chat_spans = [
+        s for s in spans if s["attributes"][ATTRIBUTE.SENTRY_OP] == "gen_ai.chat"
+    ]
+
+    assert len(invoke_agent_spans) == 1
+    assert len(chat_spans) == 1
+
+    user_content = [
+        {"type": "text", "text": "First part"},
+        {"type": "text", "text": "Second part"},
+    ]
+
+    assert json.loads(
+        invoke_agent_spans[0]["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]
+    ) == [
+        {
+            "role": "system",
+            "content": [{"type": "text", "text": "You are a helpful test assistant."}],
+        },
+        {"role": "user", "content": user_content},
+    ]
+    assert json.loads(
+        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]
+    ) == [
+        {"role": "user", "content": user_content},
+    ]
+    assert json.loads(
+        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS]
+    ) == [
+        {"type": "text", "content": "You are a helpful test assistant."},
+    ]
+
+
+@pytest.mark.asyncio
 async def test_agent_run_async_model_error(
     sentry_init: "Callable[..., None]",
     capture_items: "Callable[..., list[UnwrappedItem]]",
@@ -707,56 +775,6 @@ async def test_model_settings(
 
 
 @pytest.mark.asyncio
-async def test_system_prompt_attribute(
-    sentry_init: "Callable[..., None]",
-    capture_items: "Callable[..., list[UnwrappedItem]]",
-) -> None:
-    """
-    Test that system prompts are included as the first message.
-    """
-    agent = Agent(
-        "test",
-        name="test_system",
-        system_prompt="You are a helpful assistant specialized in testing.",
-    )
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": True,
-                "outputs": True,
-            }
-        },
-    )
-    items = capture_items("span")
-
-    await agent.run("Hello")
-
-    sentry_sdk.flush()
-    spans = [item.payload for item in items]
-
-    # The transaction IS the invoke_agent span, check for messages in chat spans instead
-    chat_spans = [
-        s
-        for s in spans
-        if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.chat"
-    ]
-    assert len(chat_spans) == 1
-
-    chat_span = chat_spans[0]
-
-    system_instructions = chat_span["attributes"][ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS]
-    assert json.loads(system_instructions) == [
-        {
-            "type": "text",
-            "content": "You are a helpful assistant specialized in testing.",
-        }
-    ]
-
-
-@pytest.mark.asyncio
 async def test_system_prompt_attribute_no_sensitive_data(
     sentry_init: "Callable[..., None]",
     capture_items: "Callable[..., list[UnwrappedItem]]",
@@ -1209,43 +1227,6 @@ async def test_context_isolation_concurrent_agents(
 
 
 # ==================== Additional Coverage Tests ====================
-
-
-@pytest.mark.asyncio
-async def test_invoke_agent_with_list_user_prompt(
-    sentry_init: "Callable[..., None]",
-    capture_items: "Callable[..., list[UnwrappedItem]]",
-) -> None:
-    """
-    Test that invoke_agent span handles list user prompts correctly.
-    """
-    agent = Agent(
-        "test",
-        name="test_list_prompt",
-    )
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": True,
-                "outputs": True,
-            }
-        },
-    )
-    items = capture_items("span")
-
-    # Use a list as user prompt
-    await agent.run(["First part", "Second part"])
-
-    sentry_sdk.flush()
-    spans = [item.payload for item in items]
-
-    if ATTRIBUTE.GEN_AI_REQUEST_MESSAGES in spans[0]["attributes"]:
-        messages_str = spans[0]["attributes"][ATTRIBUTE.GEN_AI_REQUEST_MESSAGES]
-        assert "First part" in messages_str
-        assert "Second part" in messages_str
 
 
 @pytest.mark.asyncio
