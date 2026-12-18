@@ -4,25 +4,12 @@ from typing import TYPE_CHECKING
 
 from sentry_conventions.attributes import ATTRIBUTE
 
-from sentry_sdk._types import BLOB_DATA_SUBSTITUTE
-from sentry_sdk.ai.utils import get_modality_from_mime_type
-
 if TYPE_CHECKING:
-    from typing import Any, Dict, Union
+    from typing import Union
 
     from pydantic_ai.usage import RequestUsage, RunUsage
 
     from sentry_sdk.traces import Span
-
-
-def _serialize_binary_content_item(item: "Any") -> "Dict[str, Any]":
-    """Serialize a BinaryContent item for span data, redacting the blob data."""
-    return {
-        "type": "blob",
-        "modality": get_modality_from_mime_type(item.media_type),
-        "mime_type": item.media_type,
-        "content": BLOB_DATA_SUBSTITUTE,
-    }
 
 
 def _set_usage_data(
