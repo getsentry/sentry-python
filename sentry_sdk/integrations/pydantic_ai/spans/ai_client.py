@@ -82,6 +82,10 @@ def _set_output_data(
 
     span.set_attribute(ATTRIBUTE.GEN_AI_RESPONSE_MODEL, response.model_name)  # type: ignore[arg-type]
 
+    if response.finish_reason is not None:
+        finish_reasons: "list[str]" = [response.finish_reason]
+        span.set_attribute(ATTRIBUTE.GEN_AI_RESPONSE_FINISH_REASONS, finish_reasons)
+
     if not sentry_sdk.get_client().options["data_collection"]["gen_ai"]["outputs"]:
         return
 
