@@ -376,7 +376,8 @@ def test_queryset_repr(
     items = capture_items("event")
 
     try:
-        my_queryset = User.objects.all()  # noqa
+        my_queryset = User.objects.all()
+        my_queryset_method = my_queryset.count  # noqa
         1 / 0
     except Exception:
         capture_exception()
@@ -388,6 +389,9 @@ def test_queryset_repr(
     (frame,) = exception["stacktrace"]["frames"]
     assert frame["vars"]["my_queryset"].startswith(
         "<QuerySet from django.db.models.query at"
+    )
+    assert frame["vars"]["my_queryset_method"].startswith(
+        "<bound method QuerySet.count of <QuerySet from django.db.models.query at"
     )
 
 
