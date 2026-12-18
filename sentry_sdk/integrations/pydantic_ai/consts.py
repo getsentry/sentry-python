@@ -1,4 +1,5 @@
 from sentry_sdk.integrations import DidNotEnable
+from sentry_sdk.utils import package_version
 
 try:
     from opentelemetry.metrics import NoOpMeterProvider
@@ -8,6 +9,8 @@ except ImportError:
     raise DidNotEnable("pydantic-ai not installed")
 
 SPAN_ORIGIN = "auto.ai.pydantic_ai"
+
+PYDANTIC_AI_VERSION = package_version("pydantic-ai-slim")
 
 try:
     OTEL_INSTRUMENTATION_SETTINGS = InstrumentationSettings(

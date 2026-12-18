@@ -62,6 +62,7 @@ def register_hooks(hooks: "Hooks") -> None:
             agent=ctx.agent,
             model=request_context.model,
             model_settings=request_context.model_settings,
+            model_request_parameters=request_context.model_request_parameters,
         ) as context:
             response = await handler(request_context)
 

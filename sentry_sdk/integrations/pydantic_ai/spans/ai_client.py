@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 
     from pydantic_ai import Agent
     from pydantic_ai.messages import ModelMessage
-    from pydantic_ai.models import Model
+    from pydantic_ai.models import Model, ModelRequestParameters
     from pydantic_ai.settings import ModelSettings
 
 
@@ -107,6 +107,7 @@ def ai_client_context(
     agent: "Optional[Agent[Any, Any]]",
     model: "Model",
     model_settings: "Optional[ModelSettings]",
+    model_request_parameters: "ModelRequestParameters",
 ) -> "_AgentFrameworkChatGenerationContext":
     """Create a span for an AI client call (model request).
 
@@ -115,6 +116,7 @@ def ai_client_context(
         agent: Agent object
         model: Model object
         model_settings: Model settings
+        model_request_parameters: Model request parameters
     """
     model_name = _get_model_name(model) or "unknown"
 
@@ -190,7 +192,7 @@ def ai_client_context(
                 ATTRIBUTE.GEN_AI_REQUEST_REASONING_LEVEL, thinking
             )
 
-    _set_available_tools(context.span, agent)
+    _set_available_tools(context.span, model_request_parameters)
 
     # Set input messages (full conversation history)
     if messages:
