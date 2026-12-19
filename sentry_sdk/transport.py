@@ -328,6 +328,11 @@ class HttpTransportCore(Transport):
                 self.record_lost_event(reason, data_category="error")
             else:
                 for item in envelope.items:
+                    # A client report is the record of what was lost. Counting the
+                    # report itself as lost would report a loss that never happened.
+                    if item.type == "client_report":
+                        continue
+
                     self.record_lost_event(reason, item=item)
 
         self.on_dropped_event(loss_reason)

@@ -603,6 +603,34 @@ def test_data_category_limits(
     ]
 
 
+def test_failed_client_report_is_not_counted_as_lost(capturing_server, make_client):
+    client = make_client(send_client_reports=True)
+    capturing_server.respond_with(code=500)
+
+    envelope = Envelope()
+    envelope.add_item(
+        Item(payload=PayloadRef(json={"discarded_events": []}), type="client_report")
+    )
+    client.transport.capture_envelope(envelope)
+    client.flush()
+
+    assert len(capturing_server.captured) == 1
+    # The failed report is the record of what was lost. It must not be
+    # reported as lost data itself.
+    assert not client.transport._discarded_events
+
+
+def test_failed_envelope_still_records_its_items(capturing_server, make_client):
+    client = make_client(send_client_reports=True)
+
+    envelope = Envelope()
+    envelope.add_item(Item(payload=PayloadRef(json={"sid": "123"}), type="session"))
+    envelope.add_item(Item(payload=PayloadRef(json={}), type="client_report"))
+    client.transport._handle_request_error(envelope=envelope, loss_reason="network")
+
+    assert client.transport._discarded_events == {("session", "network_error"): 1}
+
+
 @pytest.mark.parametrize("response_code", [200, 429])
 def test_data_category_limits_reporting(
     sentry_init, capturing_server, response_code, make_client, monkeypatch
