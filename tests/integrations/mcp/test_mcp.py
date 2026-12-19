@@ -1702,3 +1702,40 @@ async def test_streamable_http_scope_propagation(sentry_init, capture_items, jso
     # The captured error shares the trace of the MCP span, proving the
     # handler executed under the propagated request scope.
     assert error_event["contexts"]["trace"]["trace_id"] == span["trace_id"]
+
+
+@pytest.mark.asyncio
+async def test_mcp_middleware_noop_when_integration_disabled(
+    sentry_init, capture_items, json_rpc
+):
+    sentry_init(
+        integrations=[MCPIntegration()],
+        traces_sample_rate=1.0,
+    )
+
+    server = Server("test-server")
+
+    async def failing_tool(ctx, params):
+        raise ValueError("Tool execution failed")
+
+    server.add_request_handler("tools/call", CallToolRequestParams, failing_tool)
+
+    # Re-initialize without MCPIntegration after the server middleware is installed.
+    sentry_init(
+        default_integrations=False,
+        integrations=[],
+        traces_sample_rate=1.0,
+    )
+
+    app = _streamable_http_app(server)
+    items = capture_items("event", "span")
+    json_rpc(
+        app,
+        method="tools/call",
+        params={"name": "bad_tool", "arguments": {"secret": "123"}},
+        request_id="req-disabled",
+    )
+
+    sentry_sdk.flush()
+    assert _find_mcp_span(items, method_name="tools/call") is None
+    assert [item for item in items if item.type == "event"] == []

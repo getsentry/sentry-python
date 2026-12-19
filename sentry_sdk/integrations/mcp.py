@@ -426,6 +426,9 @@ async def _instrument_resource_read(
 async def _sentry_middleware(
     ctx: "ServerRequestContext[Any, Any]", call_next: "CallNext"
 ) -> "HandlerResult":
+    if sentry_sdk.get_client().get_integration(MCPIntegration) is None:
+        return await call_next(ctx)
+
     if ctx.method == "tools/call":
         return await _instrument_tool_call(ctx, call_next)
 
