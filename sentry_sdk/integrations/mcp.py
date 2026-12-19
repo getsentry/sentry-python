@@ -426,16 +426,20 @@ async def _instrument_resource_read(
 async def _sentry_middleware(
     ctx: "ServerRequestContext[Any, Any]", call_next: "CallNext"
 ) -> "HandlerResult":
-    if ctx.method == "tools/call":
-        return await _instrument_tool_call(ctx, call_next)
+    if ctx.method not in ("tools/call", "prompts/get", "resources/read"):
+        return await call_next(ctx)
 
-    if ctx.method == "prompts/get":
-        return await _instrument_prompt_get(ctx, call_next)
+    with _active_http_scopes(ctx=ctx):
+        if sentry_sdk.get_client().get_integration(MCPIntegration) is None:
+            return await call_next(ctx)
 
-    if ctx.method == "resources/read":
+        if ctx.method == "tools/call":
+            return await _instrument_tool_call(ctx, call_next)
+
+        if ctx.method == "prompts/get":
+            return await _instrument_prompt_get(ctx, call_next)
+
         return await _instrument_resource_read(ctx, call_next)
-
-    return await call_next(ctx)
 
 
 def _patch_lowlevel_server() -> None:
