@@ -18,6 +18,7 @@ with Sentry spans.
 
 import asyncio
 import json
+from types import SimpleNamespace
 from unittest import mock
 
 import anyio
@@ -66,7 +67,7 @@ from starlette.testclient import TestClient
 
 import sentry_sdk
 from sentry_sdk.consts import OP
-from sentry_sdk.integrations.mcp import MCPIntegration
+from sentry_sdk.integrations.mcp import MCPIntegration, _sentry_middleware
 
 
 def _get_response(session_message):
@@ -1739,3 +1740,55 @@ async def test_mcp_middleware_noop_when_integration_disabled(
     sentry_sdk.flush()
     assert _find_mcp_span(items, method_name="tools/call") is None
     assert [item for item in items if item.type == "event"] == []
+
+
+@pytest.mark.asyncio
+async def test_mcp_middleware_uses_restored_http_scope_client(
+    sentry_init, capture_items
+):
+    sentry_init(
+        integrations=[MCPIntegration()],
+        traces_sample_rate=1.0,
+    )
+    items = capture_items("event", "span")
+    enabled_client = sentry_sdk.get_client()
+    enabled_isolation_scope = sentry_sdk.get_isolation_scope().fork()
+    enabled_current_scope = sentry_sdk.get_current_scope().fork()
+    enabled_isolation_scope.set_client(enabled_client)
+
+    # Outer session task runs with MCPIntegration disabled, while the HTTP
+    # request carries scopes referencing an MCP-enabled client.
+    sentry_init(
+        default_integrations=False,
+        integrations=[],
+        traces_sample_rate=1.0,
+    )
+
+    request = SimpleNamespace(
+        scope={
+            "state": {
+                "sentry_sdk.isolation_scope": enabled_isolation_scope,
+                "sentry_sdk.current_scope": enabled_current_scope,
+            }
+        },
+        headers={},
+    )
+    ctx = SimpleNamespace(
+        method="resources/read",
+        params={"uri": "test://resource"},
+        request_id="req-restored",
+        request=request,
+    )
+
+    async def failing_resource(_ctx):
+        raise ValueError("Resource read failed")
+
+    with pytest.raises(ValueError, match="Resource read failed"):
+        await _sentry_middleware(ctx, failing_resource)
+
+    enabled_client.flush()
+    span = _find_mcp_span(items, method_name="resources/read")
+    assert span is not None
+    assert span["attributes"][ATTRIBUTE.MCP_RESOURCE_URI] == "test://resource"
+    (error_event,) = (item.payload for item in items if item.type == "event")
+    assert error_event["exception"]["values"][0]["type"] == "ValueError"
