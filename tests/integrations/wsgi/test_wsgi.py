@@ -1,9 +1,10 @@
 from collections import Counter
+from io import BytesIO
 from unittest import mock
 
 import pytest
 from sentry_conventions.attributes import ATTRIBUTE
-from werkzeug.test import Client
+from werkzeug.test import Client, EnvironBuilder
 
 import sentry_sdk
 from sentry_sdk import capture_message
@@ -593,6 +594,132 @@ def test_file_response_wrapping(
         assert isinstance(result, _ScopedResponse)
     else:
         assert result is response_mock
+
+
+def test_streamed_body_belongs_to_request_span(sentry_init, capture_items):
+    def app(environ, start_response):
+        start_response("200 OK", [])
+
+        def body():
+            for _ in range(2):
+                with sentry_sdk.start_span(name=environ["PATH_INFO"]):
+                    pass
+                yield b"chunk"
+
+        return body()
+
+    sentry_init(traces_sample_rate=1.0)
+    items = capture_items("span")
+    app = SentryWsgiMiddleware(app, is_streamed=lambda response: True)
+
+    # A server may interleave two responses on one thread.
+    responses = [
+        app(EnvironBuilder(path).get_environ(), lambda status, headers: None)
+        for path in ("/a", "/b")
+    ]
+    sentry_sdk.flush()
+    assert items == []
+
+    assert list(zip(*responses)) == [(b"chunk", b"chunk")] * 2
+    for response in responses:
+        response.close()
+    sentry_sdk.flush()
+
+    spans = [item.payload for item in items]
+    segments = {span["span_id"]: span for span in spans if span["is_segment"]}
+    children = [span for span in spans if not span["is_segment"]]
+    assert len(segments) == 2
+    assert len(children) == 4
+
+    paths_by_parent = {}
+    for child in children:
+        segment = segments[child["parent_span_id"]]
+        assert child["trace_id"] == segment["trace_id"]
+        assert child["end_timestamp"] <= segment["end_timestamp"]
+        paths_by_parent.setdefault(segment["span_id"], []).append(child["name"])
+    assert sorted(paths_by_parent.values()) == [["/a", "/a"], ["/b", "/b"]]
+
+    # Nothing of the request is left behind once its body is done.
+    assert sentry_sdk.get_current_span() is None
+
+
+def test_streamed_request_span_ends_on_early_close(sentry_init, capture_items):
+    def app(environ, start_response):
+        start_response("200 OK", [])
+        return (chunk for chunk in (b"first", b"last"))
+
+    sentry_init(traces_sample_rate=1.0)
+    items = capture_items("span")
+    app = SentryWsgiMiddleware(app, is_streamed=lambda response: True)
+
+    response = app(EnvironBuilder().get_environ(), lambda status, headers: None)
+    assert next(iter(response)) == b"first"
+    sentry_sdk.flush()
+    assert items == []
+
+    # A server closes a body it stopped reading, e.g. when the client went away.
+    response.close()
+    sentry_sdk.flush()
+
+    (span,) = items
+    assert span.payload["is_segment"] is True
+    assert span.payload["status"] == "ok"
+
+
+def test_error_in_streamed_body_sets_request_span_status(
+    sentry_init, capture_items, capture_events
+):
+    def app(environ, start_response):
+        start_response("200 OK", [])
+
+        def body():
+            yield b"first"
+            raise ValueError("upstream went away")
+
+        return body()
+
+    sentry_init(traces_sample_rate=1.0)
+    events = capture_events()
+    items = capture_items("span")
+    app = SentryWsgiMiddleware(app, is_streamed=lambda response: True)
+
+    response = app(EnvironBuilder().get_environ(), lambda status, headers: None)
+    with pytest.raises(ValueError, match="upstream went away"):
+        list(response)
+    response.close()
+    sentry_sdk.flush()
+
+    (event,) = events
+    (span,) = items
+    assert span.payload["status"] == "error"
+    assert event["contexts"]["trace"]["trace_id"] == span.payload["trace_id"]
+    assert event["contexts"]["trace"]["span_id"] == span.payload["span_id"]
+
+
+@pytest.mark.parametrize(
+    "is_streamed, environ_extra",
+    [
+        (None, {}),
+        (lambda response: False, {}),
+        # uWSGI sends the file itself, so we never see the body.
+        (lambda response: True, {"wsgi.file_wrapper": object()}),
+    ],
+)
+def test_request_span_ends_when_app_returns_if_not_streamed(
+    sentry_init, capture_items, is_streamed, environ_extra
+):
+    sentry_init(traces_sample_rate=1.0)
+    items = capture_items("span")
+    app = SentryWsgiMiddleware(IterableApp(BytesIO(b"chunk")), is_streamed=is_streamed)
+
+    app(
+        {**EnvironBuilder().get_environ(), **environ_extra},
+        lambda status, headers: None,
+    )
+    sentry_sdk.flush()
+
+    (span,) = items
+    assert span.payload["is_segment"] is True
 
 
 @pytest.mark.parametrize(
