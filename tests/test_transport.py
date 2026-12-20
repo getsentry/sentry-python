@@ -620,6 +620,39 @@ def test_failed_client_report_is_not_counted_as_lost(capturing_server, make_clie
     assert not client.transport._discarded_events
 
 
+def test_queued_client_report_is_not_counted_as_lost(make_client, monkeypatch):
+    client = make_client(send_client_reports=True)
+    monkeypatch.setattr(
+        client.transport._worker, "submit", lambda *args, **kwargs: False
+    )
+
+    envelope = Envelope()
+    envelope.add_item(
+        Item(payload=PayloadRef(json={"discarded_events": []}), type="client_report")
+    )
+    client.transport.capture_envelope(envelope)
+
+    # The queue was full, so the report never went out. That is a dropped send,
+    # not lost data, and the report must not count itself.
+    assert not client.transport._discarded_events
+
+
+def test_rate_limited_client_report_is_not_counted_as_lost(make_client, monkeypatch):
+    client = make_client(send_client_reports=True)
+    monkeypatch.setattr(client.transport._worker, "submit", lambda x: x() or True)
+    client.transport._disabled_until["internal"] = datetime.now(
+        timezone.utc
+    ) + timedelta(seconds=60)
+
+    envelope = Envelope()
+    envelope.add_item(
+        Item(payload=PayloadRef(json={"discarded_events": []}), type="client_report")
+    )
+    client.transport.capture_envelope(envelope)
+
+    assert not client.transport._discarded_events
+
+
 def test_failed_envelope_still_records_its_items(capturing_server, make_client):
     client = make_client(send_client_reports=True)
 

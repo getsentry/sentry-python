@@ -254,6 +254,12 @@ class HttpTransportCore(Transport):
             return
 
         if item is not None:
+            # A client report is the record of what was lost. Counting the report
+            # itself as lost would report a loss that never happened. This guards
+            # every path that records loss, not only a failed send.
+            if item.type == "client_report":
+                return
+
             data_category = item.data_category
             quantity = 1  # If an item is provided, we count it as 1 unless it's a batched item or an attachment (handled below).
 
@@ -328,11 +334,6 @@ class HttpTransportCore(Transport):
                 self.record_lost_event(reason, data_category="error")
             else:
                 for item in envelope.items:
-                    # A client report is the record of what was lost. Counting the
-                    # report itself as lost would report a loss that never happened.
-                    if item.type == "client_report":
-                        continue
-
                     self.record_lost_event(reason, item=item)
 
         self.on_dropped_event(loss_reason)
