@@ -62,7 +62,8 @@
         "/^scripts\\/split_tox_gh_actions\\/templates\\/test_group\\.jinja$/"
       ],
       "matchStrings": [
-        "(?<depName>ghcr\\.io\\/getsentry\\/image-mirror-library-[a-z0-9_.-]+):(?<currentValue>[A-Za-z0-9_.-]+)"
+        "(?<depName>ghcr\\.io\\/getsentry\\/image-mirror-library-[a-z0-9_.-]+):(?<currentValue>[A-Za-z0-9_.-]+)",
+        "(?<depName>docker\\.elastic\\.co\\/elasticsearch\\/elasticsearch):(?<currentValue>[A-Za-z0-9_.-]+)"
       ],
       "datasourceTemplate": "docker",
       "versioningTemplate": "docker",
