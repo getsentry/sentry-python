@@ -6,12 +6,11 @@ from sentry_sdk._compat import PY311
 from sentry_sdk.utils import filename_for_module
 
 if TYPE_CHECKING:
+    from collections import OrderedDict
     from types import FrameType
     from typing import Deque, List, Optional, Sequence, Tuple
 
     from typing_extensions import TypedDict
-
-    from sentry_sdk._lru_cache import LRUCache
 
     ThreadId = str
 
@@ -141,7 +140,7 @@ def extract_frame(fid: "FrameId", raw_frame: "FrameType", cwd: str) -> "Processe
 
 def extract_stack(
     raw_frame: "Optional[FrameType]",
-    cache: "LRUCache",
+    cache: "OrderedDict[FrameId, ProcessedFrame]",
     cwd: str,
     max_stack_depth: int = MAX_STACK_DEPTH,
 ) -> "ExtractedStack":
@@ -167,7 +166,11 @@ def extract_stack(
         frame = cache.get(fid)
         if frame is None:
             frame = extract_frame(fid, raw_frames[i], cwd)
-            cache.set(fid, frame)
+            cache[fid] = frame
+            if len(cache) > 256:
+                cache.popitem(last=False)
+        else:
+            cache.move_to_end(fid)
         frames.append(frame)
 
     # Instead of mapping the stack into frame ids and hashing

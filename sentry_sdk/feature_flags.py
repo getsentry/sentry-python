@@ -1,9 +1,9 @@
 import copy
+from collections import OrderedDict
 from threading import Lock
 from typing import TYPE_CHECKING, Any
 
 import sentry_sdk
-from sentry_sdk._lru_cache import LRUCache
 
 if TYPE_CHECKING:
     from typing import TypedDict
@@ -21,10 +21,10 @@ class FlagBuffer:
 
         # Buffer is private. The name is mangled to discourage use. If you use this attribute
         # directly you're on your own!
-        self.__buffer = LRUCache(capacity)
+        self.__buffer: "OrderedDict[str, bool]" = OrderedDict()
 
     def clear(self) -> None:
-        self.__buffer = LRUCache(self.capacity)
+        self.__buffer = OrderedDict()
 
     def __deepcopy__(self, memo: "dict[int, Any]") -> "FlagBuffer":
         with self.lock:
@@ -35,7 +35,7 @@ class FlagBuffer:
     def get(self) -> "list[FlagData]":
         with self.lock:
             return [
-                {"flag": key, "result": value} for key, value in self.__buffer.get_all()
+                {"flag": key, "result": value} for key, value in self.__buffer.items()
             ]
 
     def set(self, flag: str, result: bool) -> None:
@@ -49,7 +49,10 @@ class FlagBuffer:
             )
 
         with self.lock:
-            self.__buffer.set(flag, result)
+            self.__buffer[flag] = result
+            self.__buffer.move_to_end(flag)
+            if len(self.__buffer) > self.capacity:
+                self.__buffer.popitem(last=False)
 
 
 def add_feature_flag(flag: str, result: bool) -> None:

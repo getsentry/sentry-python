@@ -5,11 +5,10 @@ import sys
 import threading
 import time
 import uuid
-from collections import deque
+from collections import OrderedDict, deque
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
-from sentry_sdk._lru_cache import LRUCache
 from sentry_sdk.consts import VERSION
 from sentry_sdk.envelope import Envelope
 from sentry_sdk.profiler.utils import (
@@ -290,7 +289,7 @@ class ContinuousScheduler:
     def make_sampler(self) -> "Callable[..., bool]":
         cwd = os.getcwd()
 
-        cache = LRUCache(max_size=256)
+        cache: "OrderedDict[FrameId, ProcessedFrame]" = OrderedDict()
 
         if self.lifecycle == "trace":
 
