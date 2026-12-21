@@ -2664,6 +2664,86 @@ async def test_ai_client_span_includes_response_model(
 
 
 @pytest.mark.asyncio
+async def test_ai_client_span_finish_reasons_with_chat_completions(
+    sentry_init,
+    capture_items,
+    get_model_response,
+):
+    from agents import OpenAIChatCompletionsModel
+    from openai.types.chat import ChatCompletion, ChatCompletionMessage
+    from openai.types.chat.chat_completion import Choice
+    from openai.types.completion_usage import CompletionUsage
+
+    client = AsyncOpenAI(api_key="z")
+    model = OpenAIChatCompletionsModel(model="gpt-4o-mini", openai_client=client)
+
+    agent = Agent(
+        name="chat_completions_finish_reason_agent",
+        instructions="Test agent using ChatCompletions",
+        model=model,
+    )
+
+    completion = ChatCompletion(
+        id="chatcmpl_123",
+        choices=[
+            Choice(
+                finish_reason="stop",
+                index=0,
+                message=ChatCompletionMessage(
+                    role="assistant",
+                    content="",
+                ),
+            )
+        ],
+        created=10000000,
+        model="gpt-4o-mini-2024-07-18",
+        object="chat.completion",
+        usage=CompletionUsage(
+            prompt_tokens=15,
+            completion_tokens=0,
+            total_tokens=15,
+        ),
+    )
+
+    response = get_model_response(completion, serialize_pydantic=True)
+    with patch.object(
+        agent.model._client._client,
+        "send",
+        return_value=response,
+    ):
+        sentry_init(
+            integrations=[OpenAIAgentsIntegration()],
+            disabled_integrations=[StdlibIntegration],
+            traces_sample_rate=1.0,
+        )
+
+        items = capture_items("span")
+
+        result = await agents.Runner.run(
+            agent, "Test input", run_config=test_run_config
+        )
+
+        assert result is not None
+
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+    ai_client_span = next(
+        span
+        for span in spans
+        if span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT
+    )
+
+    assert (
+        ai_client_span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_MODEL]
+        == "gpt-4o-mini-2024-07-18"
+    )
+    assert ai_client_span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_FINISH_REASONS] == [
+        "stop"
+    ]
+    assert not hasattr(agent, "_sentry_finish_reasons")
+
+
+@pytest.mark.asyncio
 async def test_ai_client_span_response_model_with_chat_completions(
     sentry_init,
     capture_items,

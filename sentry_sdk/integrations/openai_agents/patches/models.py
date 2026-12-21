@@ -83,6 +83,14 @@ def _get_model(
             response = await original_fetch_response(*args, **kwargs)
             if hasattr(response, "model") and response.model:
                 agent._sentry_response_model = str(response.model)
+            if hasattr(response, "choices") and response.choices:
+                finish_reasons = [
+                    str(choice.finish_reason)
+                    for choice in response.choices
+                    if getattr(choice, "finish_reason", None) is not None
+                ]
+                if finish_reasons:
+                    agent._sentry_finish_reasons = finish_reasons
             return response
 
         model._fetch_response = wrapped_fetch_response
@@ -104,12 +112,21 @@ def _get_model(
 
             result = await original_get_response(*args, **kwargs)
 
-            # Get response model captured from _fetch_response and clean up
+            # Get response model and finish reasons captured from _fetch_response and clean up
             response_model = getattr(agent, "_sentry_response_model", None)
             if response_model:
                 delattr(agent, "_sentry_response_model")
+            finish_reasons = getattr(agent, "_sentry_finish_reasons", None)
+            if finish_reasons is not None:
+                delattr(agent, "_sentry_finish_reasons")
 
-            update_ai_client_span(context.span, result, response_model, agent)
+            update_ai_client_span(
+                context.span,
+                result,
+                response_model,
+                agent,
+                finish_reasons=finish_reasons,
+            )
 
         return result
 

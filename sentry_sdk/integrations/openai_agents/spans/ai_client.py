@@ -275,6 +275,7 @@ def update_ai_client_span(
     response: "Any",
     response_model: "Optional[str]" = None,
     agent: "Optional[Agent]" = None,
+    finish_reasons: "Optional[list[str]]" = None,
 ) -> None:
     """Update AI client span with response data (works for streaming and non-streaming)."""
     if hasattr(response, "usage") and response.usage:
@@ -287,6 +288,9 @@ def update_ai_client_span(
         span.set_attribute(ATTRIBUTE.GEN_AI_RESPONSE_MODEL, response_model)
     elif hasattr(response, "model") and response.model:
         span.set_attribute(ATTRIBUTE.GEN_AI_RESPONSE_MODEL, str(response.model))
+
+    if finish_reasons:
+        span.set_attribute(ATTRIBUTE.GEN_AI_RESPONSE_FINISH_REASONS, finish_reasons)
 
     # Set conversation ID from agent if available
     if agent:
