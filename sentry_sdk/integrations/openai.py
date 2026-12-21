@@ -99,6 +99,17 @@ try:
 except ImportError:
     raise DidNotEnable("OpenAI not installed or incompatible")
 
+try:
+    from openai import APIResponse, AsyncAPIResponse
+except ImportError:
+    APIResponse = None  # type: ignore[assignment,misc]
+    AsyncAPIResponse = None  # type: ignore[assignment,misc]
+
+try:
+    from openai._legacy_response import LegacyAPIResponse
+except ImportError:
+    LegacyAPIResponse = None  # type: ignore[assignment,misc]
+
 RESPONSES_API_ENABLED = True
 try:
     # responses API support was introduced in v1.66.0
@@ -707,6 +718,218 @@ def _set_common_output_data(
             span.__exit__(None, None, None)
 
 
+def _is_sync_raw_response(response: "Any") -> bool:
+    return (APIResponse is not None and isinstance(response, APIResponse)) or (
+        LegacyAPIResponse is not None and isinstance(response, LegacyAPIResponse)
+    )
+
+
+def _is_async_raw_response(response: "Any") -> bool:
+    return (
+        AsyncAPIResponse is not None and isinstance(response, AsyncAPIResponse)
+    ) or (LegacyAPIResponse is not None and isinstance(response, LegacyAPIResponse))
+
+
+def _handle_sync_raw_response(
+    span: "Span",
+    response: "Any",
+    handle_parsed: "Callable[[Any], bool]",
+) -> "Any":
+    if response.http_response.is_stream_consumed:
+        handed_to_stream = False
+        with capture_internal_exceptions():
+            parsed = response.parse()
+            handed_to_stream = handle_parsed(parsed)
+        if not handed_to_stream:
+            with capture_internal_exceptions():
+                span.__exit__(None, None, None)
+        return response
+
+    parsed_handled = False
+    span_finished = False
+
+    def finish_span(
+        exc_type: "Optional[type[BaseException]]" = None,
+        exc_val: "Optional[BaseException]" = None,
+        exc_tb: "Optional[Any]" = None,
+    ) -> None:
+        nonlocal span_finished
+        if span_finished:
+            return
+        span_finished = True
+        with capture_internal_exceptions():
+            span.__exit__(exc_type, exc_val, exc_tb)
+
+    original_parse = response.parse
+
+    @wraps(original_parse)
+    def patched_parse(*parse_args: "Any", **parse_kwargs: "Any") -> "Any":
+        nonlocal parsed_handled
+        try:
+            parsed = original_parse(*parse_args, **parse_kwargs)
+        except Exception:
+            finish_span(*sys.exc_info())
+            raise
+        if not parsed_handled:
+            parsed_handled = True
+            handed_to_stream = False
+            with capture_internal_exceptions():
+                handed_to_stream = handle_parsed(parsed)
+            if not handed_to_stream:
+                finish_span()
+        return parsed
+
+    response.parse = patched_parse
+
+    if APIResponse is not None and isinstance(response, APIResponse):
+        original_close = response.close
+
+        @wraps(original_close)
+        def patched_close() -> None:
+            try:
+                original_close()
+            finally:
+                finish_span()
+
+        response.close = patched_close  # type: ignore[method-assign]
+
+    return response
+
+
+async def _handle_async_raw_response(
+    span: "Span",
+    response: "Any",
+    handle_parsed: "Callable[[Any], bool]",
+) -> "Any":
+    if AsyncAPIResponse is not None and isinstance(response, AsyncAPIResponse):
+        if response.http_response.is_stream_consumed:
+            handed_to_stream = False
+            with capture_internal_exceptions():
+                parsed = await response.parse()
+                handed_to_stream = handle_parsed(parsed)
+            if not handed_to_stream:
+                with capture_internal_exceptions():
+                    span.__exit__(None, None, None)
+            return response
+
+        parsed_handled = False
+        span_finished = False
+
+        def finish_span(
+            exc_type: "Optional[type[BaseException]]" = None,
+            exc_val: "Optional[BaseException]" = None,
+            exc_tb: "Optional[Any]" = None,
+        ) -> None:
+            nonlocal span_finished
+            if span_finished:
+                return
+            span_finished = True
+            with capture_internal_exceptions():
+                span.__exit__(exc_type, exc_val, exc_tb)
+
+        original_parse = response.parse
+
+        @wraps(original_parse)
+        async def patched_parse(*parse_args: "Any", **parse_kwargs: "Any") -> "Any":
+            nonlocal parsed_handled
+            try:
+                parsed = await original_parse(*parse_args, **parse_kwargs)
+            except Exception:
+                finish_span(*sys.exc_info())
+                raise
+            if not parsed_handled:
+                parsed_handled = True
+                handed_to_stream = False
+                with capture_internal_exceptions():
+                    handed_to_stream = handle_parsed(parsed)
+                if not handed_to_stream:
+                    finish_span()
+            return parsed
+
+        response.parse = patched_parse  # type: ignore[method-assign]
+
+        original_close = response.close
+
+        @wraps(original_close)
+        async def patched_close() -> None:
+            try:
+                await original_close()
+            finally:
+                finish_span()
+
+        response.close = patched_close  # type: ignore[method-assign]
+        return response
+
+    # LegacyAPIResponse: parse() is synchronous even on AsyncOpenAI.
+    return _handle_sync_raw_response(span, response, handle_parsed)
+
+
+def _handle_sync_chat_completion_response(
+    span: "Span",
+    response: "Any",
+    kwargs: "dict[str, Any]",
+    integration: "OpenAIIntegration",
+    start_time: float,
+    finish_span: bool = True,
+) -> bool:
+    # Attribute check to fail gracefully if the attribute is not present in future `openai` versions.
+    if isinstance(response, Stream) and hasattr(response, "_iterator"):
+        messages: "Optional[Union[Iterable[ChatCompletionMessageParam], list[str]]]" = (
+            kwargs.get("messages")
+        )
+
+        if messages is not None and isinstance(messages, str):
+            messages = [messages]
+
+        response._iterator = _wrap_synchronous_completions_chunk_iterator(
+            span=span,
+            integration=integration,
+            start_time=start_time,
+            messages=messages,
+            response=response,
+            old_iterator=response._iterator,
+            finish_span=True,
+        )
+        return True
+
+    _set_completions_api_output_data(
+        span, response, kwargs, integration, finish_span=finish_span
+    )
+    return False
+
+
+def _handle_async_chat_completion_response(
+    span: "Span",
+    response: "Any",
+    kwargs: "dict[str, Any]",
+    integration: "OpenAIIntegration",
+    start_time: float,
+    finish_span: bool = True,
+) -> bool:
+    # Attribute check to fail gracefully if the attribute is not present in future `openai` versions.
+    if isinstance(response, AsyncStream) and hasattr(response, "_iterator"):
+        messages: "Optional[list[str]]" = kwargs.get("messages")
+
+        if messages is not None and isinstance(messages, str):
+            messages = [messages]
+
+        response._iterator = _wrap_asynchronous_completions_chunk_iterator(
+            span=span,
+            integration=integration,
+            start_time=start_time,
+            messages=messages,
+            response=response,
+            old_iterator=response._iterator,
+            finish_span=True,
+        )
+        return True
+
+    _set_completions_api_output_data(
+        span, response, kwargs, integration, finish_span=finish_span
+    )
+    return False
+
+
 def _new_sync_chat_completion(
     f: "Callable[..., Union[ChatCompletion, Stream[ChatCompletionChunk]]]",
     *args: "Any",
@@ -758,30 +981,18 @@ def _new_sync_chat_completion(
             span.__exit__(*exc_info)
         reraise(*exc_info)
 
-    # Attribute check to fail gracefully if the attribute is not present in future `openai` versions.
-    if isinstance(response, Stream) and hasattr(response, "_iterator"):
-        messages: "Optional[Union[Iterable[ChatCompletionMessageParam], list[str]]]" = (
-            kwargs.get("messages")
+    if _is_sync_raw_response(response):
+        return _handle_sync_raw_response(
+            span,
+            response,
+            lambda parsed: _handle_sync_chat_completion_response(
+                span, parsed, kwargs, integration, start_time, finish_span=False
+            ),
         )
 
-        if messages is not None and isinstance(messages, str):
-            messages = [messages]
-
-        response._iterator = _wrap_synchronous_completions_chunk_iterator(
-            span=span,
-            integration=integration,
-            start_time=start_time,
-            messages=messages,
-            response=response,
-            old_iterator=response._iterator,
-            finish_span=True,
-        )
-
-    else:
-        _set_completions_api_output_data(
-            span, response, kwargs, integration, finish_span=True
-        )
-
+    _handle_sync_chat_completion_response(
+        span, response, kwargs, integration, start_time
+    )
     return response
 
 
@@ -836,27 +1047,18 @@ async def _new_async_chat_completion(
             span.__exit__(*exc_info)
         reraise(*exc_info)
 
-    # Attribute check to fail gracefully if the attribute is not present in future `openai` versions.
-    if isinstance(response, AsyncStream) and hasattr(response, "_iterator"):
-        messages: "Optional[list[str]]" = kwargs.get("messages")
-
-        if messages is not None and isinstance(messages, str):
-            messages = [messages]
-
-        response._iterator = _wrap_asynchronous_completions_chunk_iterator(
-            span=span,
-            integration=integration,
-            start_time=start_time,
-            messages=messages,
-            response=response,
-            old_iterator=response._iterator,
-            finish_span=True,
-        )
-    else:
-        _set_completions_api_output_data(
-            span, response, kwargs, integration, finish_span=True
+    if _is_async_raw_response(response):
+        return await _handle_async_raw_response(
+            span,
+            response,
+            lambda parsed: _handle_async_chat_completion_response(
+                span, parsed, kwargs, integration, start_time, finish_span=False
+            ),
         )
 
+    _handle_async_chat_completion_response(
+        span, response, kwargs, integration, start_time
+    )
     return response
 
 
@@ -1211,6 +1413,16 @@ def _wrap_async_chat_completion_create(
     return _sentry_patched_create_async
 
 
+def _handle_embeddings_response(
+    span: "Span",
+    response: "Any",
+    kwargs: "dict[str, Any]",
+    integration: "OpenAIIntegration",
+) -> bool:
+    _set_embeddings_output_data(span, response, kwargs, integration, finish_span=False)
+    return False
+
+
 def _new_sync_embeddings_create(f: "Any", *args: "Any", **kwargs: "Any") -> "Any":
     client = sentry_sdk.get_client()
     integration = client.get_integration(OpenAIIntegration)
@@ -1219,29 +1431,36 @@ def _new_sync_embeddings_create(f: "Any", *args: "Any", **kwargs: "Any") -> "Any
 
     model = kwargs.get("model")
 
-    with sentry_sdk.start_span(
+    span = sentry_sdk.start_span(
         name=f"embeddings {model}",
         attributes={
             ATTRIBUTE.SENTRY_OP: consts.OP.GEN_AI_EMBEDDINGS,
             ATTRIBUTE.SENTRY_ORIGIN: OpenAIIntegration.origin,
             ATTRIBUTE.GEN_AI_PROVIDER_NAME: "openai",
         },
-    ) as span:
-        _set_embeddings_input_data(span, kwargs, integration)
+    )
+    _set_embeddings_input_data(span, kwargs, integration)
 
-        try:
-            response = f(*args, **kwargs)
-        except Exception as exc:
-            exc_info = sys.exc_info()
-            with capture_internal_exceptions():
-                _capture_exception(exc)
-            reraise(*exc_info)
+    try:
+        response = f(*args, **kwargs)
+    except Exception as exc:
+        exc_info = sys.exc_info()
+        with capture_internal_exceptions():
+            _capture_exception(exc)
+            span.__exit__(*exc_info)
+        reraise(*exc_info)
 
-        _set_embeddings_output_data(
-            span, response, kwargs, integration, finish_span=False
+    if _is_sync_raw_response(response):
+        return _handle_sync_raw_response(
+            span,
+            response,
+            lambda parsed: _handle_embeddings_response(
+                span, parsed, kwargs, integration
+            ),
         )
 
-        return response
+    _set_embeddings_output_data(span, response, kwargs, integration, finish_span=True)
+    return response
 
 
 async def _new_async_embeddings_create(
@@ -1256,29 +1475,36 @@ async def _new_async_embeddings_create(
 
     model = kwargs.get("model")
 
-    with sentry_sdk.start_span(
+    span = sentry_sdk.start_span(
         name=f"embeddings {model}",
         attributes={
             ATTRIBUTE.SENTRY_OP: consts.OP.GEN_AI_EMBEDDINGS,
             ATTRIBUTE.SENTRY_ORIGIN: OpenAIIntegration.origin,
             ATTRIBUTE.GEN_AI_PROVIDER_NAME: "openai",
         },
-    ) as span:
-        _set_embeddings_input_data(span, kwargs, integration)
+    )
+    _set_embeddings_input_data(span, kwargs, integration)
 
-        try:
-            response = await f(*args, **kwargs)
-        except Exception as exc:
-            exc_info = sys.exc_info()
-            with capture_internal_exceptions():
-                _capture_exception(exc)
-            reraise(*exc_info)
+    try:
+        response = await f(*args, **kwargs)
+    except Exception as exc:
+        exc_info = sys.exc_info()
+        with capture_internal_exceptions():
+            _capture_exception(exc)
+            span.__exit__(*exc_info)
+        reraise(*exc_info)
 
-        _set_embeddings_output_data(
-            span, response, kwargs, integration, finish_span=False
+    if _is_async_raw_response(response):
+        return await _handle_async_raw_response(
+            span,
+            response,
+            lambda parsed: _handle_embeddings_response(
+                span, parsed, kwargs, integration
+            ),
         )
 
-        return response
+    _set_embeddings_output_data(span, response, kwargs, integration, finish_span=True)
+    return response
 
 
 def _wrap_embeddings_create(f: "Any") -> "Any":
@@ -1303,6 +1529,74 @@ def _wrap_async_embeddings_create(f: "Any") -> "Any":
         return await _new_async_embeddings_create(f, *args, **kwargs)
 
     return _sentry_patched_create_async
+
+
+def _handle_sync_responses_response(
+    span: "Span",
+    response: "Any",
+    kwargs: "dict[str, Any]",
+    integration: "OpenAIIntegration",
+    start_time: float,
+    finish_span: bool = True,
+) -> bool:
+    # Attribute check to fail gracefully if the attribute is not present in future `openai` versions.
+    if isinstance(response, Stream) and hasattr(response, "_iterator"):
+        input: "Optional[Union[str, list[str], ResponseInputParam]]" = kwargs.get(
+            "input"
+        )
+
+        if input is not None and isinstance(input, str):
+            input = [input]
+
+        response._iterator = _wrap_synchronous_responses_event_iterator(
+            span=span,
+            integration=integration,
+            start_time=start_time,
+            input=input,
+            response=response,
+            old_iterator=response._iterator,
+            finish_span=True,
+        )
+        return True
+
+    _set_responses_api_output_data(
+        span, response, kwargs, integration, finish_span=finish_span
+    )
+    return False
+
+
+def _handle_async_responses_response(
+    span: "Span",
+    response: "Any",
+    kwargs: "dict[str, Any]",
+    integration: "OpenAIIntegration",
+    start_time: float,
+    finish_span: bool = True,
+) -> bool:
+    # Attribute check to fail gracefully if the attribute is not present in future `openai` versions.
+    if isinstance(response, AsyncStream) and hasattr(response, "_iterator"):
+        input: "Optional[Union[str, list[str], ResponseInputParam]]" = kwargs.get(
+            "input"
+        )
+
+        if input is not None and isinstance(input, str):
+            input = [input]
+
+        response._iterator = _wrap_asynchronous_responses_event_iterator(
+            span=span,
+            integration=integration,
+            start_time=start_time,
+            input=input,
+            response=response,
+            old_iterator=response._iterator,
+            finish_span=True,
+        )
+        return True
+
+    _set_responses_api_output_data(
+        span, response, kwargs, integration, finish_span=finish_span
+    )
+    return False
 
 
 def _new_sync_responses_create(
@@ -1346,30 +1640,16 @@ def _new_sync_responses_create(
             span.__exit__(*exc_info)
         reraise(*exc_info)
 
-    # Attribute check to fail gracefully if the attribute is not present in future `openai` versions.
-    if isinstance(response, Stream) and hasattr(response, "_iterator"):
-        input: "Optional[Union[str, list[str], ResponseInputParam]]" = kwargs.get(
-            "input"
+    if _is_sync_raw_response(response):
+        return _handle_sync_raw_response(
+            span,
+            response,
+            lambda parsed: _handle_sync_responses_response(
+                span, parsed, kwargs, integration, start_time, finish_span=False
+            ),
         )
 
-        if input is not None and isinstance(input, str):
-            input = [input]
-
-        response._iterator = _wrap_synchronous_responses_event_iterator(
-            span=span,
-            integration=integration,
-            start_time=start_time,
-            input=input,
-            response=response,
-            old_iterator=response._iterator,
-            finish_span=True,
-        )
-
-    else:
-        _set_responses_api_output_data(
-            span, response, kwargs, integration, finish_span=True
-        )
-
+    _handle_sync_responses_response(span, response, kwargs, integration, start_time)
     return response
 
 
@@ -1414,29 +1694,16 @@ async def _new_async_responses_create(
             span.__exit__(*exc_info)
         reraise(*exc_info)
 
-    # Attribute check to fail gracefully if the attribute is not present in future `openai` versions.
-    if isinstance(response, AsyncStream) and hasattr(response, "_iterator"):
-        input: "Optional[Union[str, list[str], ResponseInputParam]]" = kwargs.get(
-            "input"
+    if _is_async_raw_response(response):
+        return await _handle_async_raw_response(
+            span,
+            response,
+            lambda parsed: _handle_async_responses_response(
+                span, parsed, kwargs, integration, start_time, finish_span=False
+            ),
         )
 
-        if input is not None and isinstance(input, str):
-            input = [input]
-
-        response._iterator = _wrap_asynchronous_responses_event_iterator(
-            span=span,
-            integration=integration,
-            start_time=start_time,
-            input=input,
-            response=response,
-            old_iterator=response._iterator,
-            finish_span=True,
-        )
-    else:
-        _set_responses_api_output_data(
-            span, response, kwargs, integration, finish_span=True
-        )
-
+    _handle_async_responses_response(span, response, kwargs, integration, start_time)
     return response
 
 

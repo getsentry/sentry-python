@@ -35,7 +35,7 @@ try:
     except ImportError:
         Omit = None  # type: ignore[misc,assignment]
 
-    from anthropic import AsyncStream, Stream
+    from anthropic import APIResponse, AsyncAPIResponse, AsyncStream, Stream
     from anthropic import __version__ as ANTHROPIC_VERSION
     from anthropic.lib.streaming import (
         AsyncMessageStream,
@@ -48,6 +48,7 @@ try:
         ContentBlockDeltaEvent,
         ContentBlockStartEvent,
         ContentBlockStopEvent,
+        Message,
         MessageDeltaEvent,
         MessageStartEvent,
         MessageStopEvent,
@@ -57,6 +58,11 @@ try:
         from anthropic.types import MessageStreamEvent, TextBlockParam
 except ImportError:
     raise DidNotEnable("Anthropic not installed or incompatible")
+
+try:
+    from anthropic._legacy_response import LegacyAPIResponse
+except ImportError:
+    LegacyAPIResponse = None
 
 try:
     from anthropic.types import ThinkingBlock, ThinkingDelta
@@ -779,6 +785,244 @@ def _set_output_data(
         )
 
 
+def _set_message_output_data(
+    span: "Span",
+    integration: "AnthropicIntegration",
+    result: "Any",
+) -> None:
+    if not isinstance(result, Message):
+        return
+
+    (
+        input_tokens,
+        output_tokens,
+        cache_read_input_tokens,
+        cache_write_input_tokens,
+        output_tokens_reasoning,
+    ) = _get_token_usage(result)  # type: ignore[arg-type]
+
+    content_blocks = []
+    for content_block in result.content:
+        if hasattr(content_block, "to_dict"):
+            content_blocks.append(content_block.to_dict())
+        elif hasattr(content_block, "model_dump"):
+            content_blocks.append(content_block.model_dump())
+        elif hasattr(content_block, "text"):
+            content_blocks.append({"type": "text", "text": content_block.text})
+
+    _set_output_data(
+        span=span,
+        integration=integration,
+        model=result.model,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cache_read_input_tokens=cache_read_input_tokens,
+        cache_write_input_tokens=cache_write_input_tokens,
+        output_tokens_reasoning=output_tokens_reasoning,
+        content_blocks=content_blocks,
+        response_id=result.id,
+        finish_reason=result.stop_reason,
+    )
+
+
+def _attach_sync_stream(
+    span: "Span",
+    integration: "AnthropicIntegration",
+    stream: "Stream[Any]",
+) -> None:
+    stream._span = span  # type: ignore[attr-defined]
+    stream._integration = integration  # type: ignore[attr-defined]
+
+    _initialize_data_accumulation_state(stream)
+    # New versions use global patch since _iterator was changed to a cached property.
+    if AnthropicIntegration._version is not None and AnthropicIntegration._version < (
+        1,
+        14,
+    ):
+        stream._iterator = _wrap_synchronous_message_iterator(  # type: ignore[misc]
+            cast("_PatchedRawMessageStream", stream),
+            stream._iterator,
+        )
+
+
+def _attach_async_stream(
+    span: "Span",
+    integration: "AnthropicIntegration",
+    stream: "AsyncStream[Any]",
+) -> None:
+    stream._span = span  # type: ignore[attr-defined]
+    stream._integration = integration  # type: ignore[attr-defined]
+
+    _initialize_data_accumulation_state(stream)
+    # New versions use global patch since _iterator was changed to a cached property.
+    if AnthropicIntegration._version is not None and AnthropicIntegration._version < (
+        1,
+        14,
+    ):
+        stream._iterator = _wrap_asynchronous_message_iterator(  # type: ignore[misc]
+            cast("_PatchedRawAsyncMessageStream", stream),
+            stream._iterator,
+        )
+
+
+def _handle_sync_raw_response(
+    span: "Span",
+    integration: "AnthropicIntegration",
+    result: "Union[APIResponse[Any], Any]",
+    stream_cls: "type[Any]" = Stream,
+    attach_stream: "Callable[[Span, AnthropicIntegration, Any], None]" = _attach_sync_stream,
+) -> "Any":
+    if result.http_response.is_stream_consumed:
+        parsed: "Any" = None
+        with capture_internal_exceptions():
+            parsed = result.parse()
+        if isinstance(parsed, stream_cls):
+            attach_stream(span, integration, parsed)
+            return result
+        with capture_internal_exceptions():
+            if parsed is not None:
+                _set_message_output_data(span, integration, parsed)
+        with capture_internal_exceptions():
+            span.__exit__(None, None, None)
+        return result
+
+    span_finished = False
+    attached_stream: "Optional[Union[Stream[Any], AsyncStream[Any]]]" = None
+
+    def finish_span(
+        exc_type: "Optional[type[BaseException]]" = None,
+        exc_val: "Optional[BaseException]" = None,
+        exc_tb: "Optional[Any]" = None,
+    ) -> None:
+        nonlocal span_finished
+        if span_finished:
+            return
+        span_finished = True
+        if attached_stream is not None:
+            with _StreamSpanContext(attached_stream):
+                return
+        with capture_internal_exceptions():
+            span.__exit__(exc_type, exc_val, exc_tb)
+
+    original_parse = result.parse
+
+    @wraps(original_parse)
+    def patched_parse(*parse_args: "Any", **parse_kwargs: "Any") -> "Any":
+        nonlocal attached_stream
+        try:
+            parsed = original_parse(*parse_args, **parse_kwargs)
+        except Exception:
+            finish_span(*sys.exc_info())
+            raise
+        if not span_finished and attached_stream is None:
+            if isinstance(parsed, stream_cls):
+                attached_stream = parsed
+                attach_stream(span, integration, parsed)
+            else:
+                with capture_internal_exceptions():
+                    _set_message_output_data(span, integration, parsed)
+                finish_span()
+        return parsed
+
+    result.parse = patched_parse  # type: ignore[method-assign]
+
+    if isinstance(result, APIResponse):
+        original_close = result.close
+
+        @wraps(original_close)
+        def patched_close() -> None:
+            try:
+                original_close()
+            finally:
+                finish_span()
+
+        result.close = patched_close  # type: ignore[method-assign]
+
+    return result
+
+
+async def _handle_async_raw_response(
+    span: "Span",
+    integration: "AnthropicIntegration",
+    result: "Union[AsyncAPIResponse[Any], Any]",
+) -> "Any":
+    if isinstance(result, AsyncAPIResponse):
+        if result.http_response.is_stream_consumed:
+            parsed: "Any" = None
+            with capture_internal_exceptions():
+                parsed = await result.parse()
+            if isinstance(parsed, AsyncStream):
+                _attach_async_stream(span, integration, parsed)
+                return result
+            with capture_internal_exceptions():
+                if parsed is not None:
+                    _set_message_output_data(span, integration, parsed)
+            with capture_internal_exceptions():
+                span.__exit__(None, None, None)
+            return result
+
+        span_finished = False
+        attached_stream: "Optional[AsyncStream[Any]]" = None
+
+        def finish_span(
+            exc_type: "Optional[type[BaseException]]" = None,
+            exc_val: "Optional[BaseException]" = None,
+            exc_tb: "Optional[Any]" = None,
+        ) -> None:
+            nonlocal span_finished
+            if span_finished:
+                return
+            span_finished = True
+            if attached_stream is not None:
+                with _StreamSpanContext(attached_stream):
+                    return
+            with capture_internal_exceptions():
+                span.__exit__(exc_type, exc_val, exc_tb)
+
+        original_parse = result.parse
+
+        @wraps(original_parse)
+        async def patched_parse(*parse_args: "Any", **parse_kwargs: "Any") -> "Any":
+            nonlocal attached_stream
+            try:
+                parsed = await original_parse(*parse_args, **parse_kwargs)
+            except Exception:
+                finish_span(*sys.exc_info())
+                raise
+            if not span_finished and attached_stream is None:
+                if isinstance(parsed, AsyncStream):
+                    attached_stream = parsed
+                    _attach_async_stream(span, integration, parsed)
+                else:
+                    with capture_internal_exceptions():
+                        _set_message_output_data(span, integration, parsed)
+                    finish_span()
+            return parsed
+
+        result.parse = patched_parse  # type: ignore[method-assign]
+
+        original_close = result.close
+
+        @wraps(original_close)
+        async def patched_close() -> None:
+            try:
+                await original_close()
+            finally:
+                finish_span()
+
+        result.close = patched_close  # type: ignore[method-assign]
+        return result
+
+    # LegacyAPIResponse (anthropic < 1.0): parse() is synchronous even on AsyncAnthropic.
+    return _handle_sync_raw_response(
+        span,
+        integration,
+        result,
+        stream_cls=AsyncStream,
+        attach_stream=_attach_async_stream,
+    )
+
+
 def _sentry_patched_create_sync(f: "Any", *args: "Any", **kwargs: "Any") -> "Any":
     """
     Creates and manages an AI Client Span for both non-streaming and streaming calls.
@@ -820,59 +1064,16 @@ def _sentry_patched_create_sync(f: "Any", *args: "Any", **kwargs: "Any") -> "Any
         reraise(*exc_info)
 
     if isinstance(result, Stream):
-        result._span = span  # type: ignore[attr-defined]
-        result._integration = integration  # type: ignore[attr-defined]
-
-        _initialize_data_accumulation_state(result)
-        # New versions use global patch since _iterator was changed to a cached property.
-        if (
-            AnthropicIntegration._version is not None
-            and AnthropicIntegration._version
-            < (
-                1,
-                14,
-            )
-        ):
-            result._iterator = _wrap_synchronous_message_iterator(  # type: ignore[misc]
-                cast("_PatchedRawMessageStream", result),
-                result._iterator,
-            )
-
+        _attach_sync_stream(span, integration, result)
         return result
 
+    if isinstance(result, APIResponse) or (
+        LegacyAPIResponse is not None and isinstance(result, LegacyAPIResponse)
+    ):
+        return _handle_sync_raw_response(span, integration, result)
+
     with capture_internal_exceptions():
-        if hasattr(result, "content"):
-            (
-                input_tokens,
-                output_tokens,
-                cache_read_input_tokens,
-                cache_write_input_tokens,
-                output_tokens_reasoning,
-            ) = _get_token_usage(result)
-
-            content_blocks = []
-            for content_block in result.content:
-                if hasattr(content_block, "to_dict"):
-                    content_blocks.append(content_block.to_dict())
-                elif hasattr(content_block, "model_dump"):
-                    content_blocks.append(content_block.model_dump())
-                elif hasattr(content_block, "text"):
-                    content_blocks.append({"type": "text", "text": content_block.text})
-
-            _set_output_data(
-                span=span,
-                integration=integration,
-                model=getattr(result, "model", None),
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                cache_read_input_tokens=cache_read_input_tokens,
-                cache_write_input_tokens=cache_write_input_tokens,
-                output_tokens_reasoning=output_tokens_reasoning,
-                content_blocks=content_blocks,
-                response_id=getattr(result, "id", None),
-                finish_reason=getattr(result, "stop_reason", None),
-            )
-
+        _set_message_output_data(span, integration, result)
         span.__exit__(None, None, None)
 
     return result
@@ -921,59 +1122,16 @@ async def _sentry_patched_create_async(
         reraise(*exc_info)
 
     if isinstance(result, AsyncStream):
-        result._span = span  # type: ignore[attr-defined]
-        result._integration = integration  # type: ignore[attr-defined]
-
-        _initialize_data_accumulation_state(result)
-        # New versions use global patch since _iterator was changed to a cached property.
-        if (
-            AnthropicIntegration._version is not None
-            and AnthropicIntegration._version
-            < (
-                1,
-                14,
-            )
-        ):
-            result._iterator = _wrap_asynchronous_message_iterator(  # type: ignore[misc]
-                cast("_PatchedRawAsyncMessageStream", result),
-                result._iterator,
-            )
-
+        _attach_async_stream(span, integration, result)
         return result
 
+    if isinstance(result, AsyncAPIResponse) or (
+        LegacyAPIResponse is not None and isinstance(result, LegacyAPIResponse)
+    ):
+        return await _handle_async_raw_response(span, integration, result)
+
     with capture_internal_exceptions():
-        if hasattr(result, "content"):
-            (
-                input_tokens,
-                output_tokens,
-                cache_read_input_tokens,
-                cache_write_input_tokens,
-                output_tokens_reasoning,
-            ) = _get_token_usage(result)
-
-            content_blocks = []
-            for content_block in result.content:
-                if hasattr(content_block, "to_dict"):
-                    content_blocks.append(content_block.to_dict())
-                elif hasattr(content_block, "model_dump"):
-                    content_blocks.append(content_block.model_dump())
-                elif hasattr(content_block, "text"):
-                    content_blocks.append({"type": "text", "text": content_block.text})
-
-            _set_output_data(
-                span=span,
-                integration=integration,
-                model=getattr(result, "model", None),
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                cache_read_input_tokens=cache_read_input_tokens,
-                cache_write_input_tokens=cache_write_input_tokens,
-                output_tokens_reasoning=output_tokens_reasoning,
-                content_blocks=content_blocks,
-                response_id=getattr(result, "id", None),
-                finish_reason=getattr(result, "stop_reason", None),
-            )
-
+        _set_message_output_data(span, integration, result)
         span.__exit__(None, None, None)
 
     return result
