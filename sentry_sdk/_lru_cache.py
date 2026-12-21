@@ -13,7 +13,6 @@ class LRUCache:
             raise AssertionError(f"invalid max_size: {max_size}")
         self.max_size = max_size
         self._data: "dict[Any, Any]" = {}
-        self.hits = self.misses = 0
         self.full = False
 
     def set(self, key: "Any", value: "Any") -> None:
@@ -31,10 +30,8 @@ class LRUCache:
         try:
             ret = self._data.pop(key)
         except KeyError:
-            self.misses += 1
             ret = default
         else:
-            self.hits += 1
             self._data[key] = ret
 
         return ret
