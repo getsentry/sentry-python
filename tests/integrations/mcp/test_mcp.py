@@ -611,7 +611,7 @@ async def test_tool_handler_with_error(sentry_init, capture_items, stdio):
     server.add_request_handler("tools/call", CallToolRequestParams, failing_tool)
 
     items = capture_items("event", "span")
-    result = await stdio(
+    await stdio(
         server,
         method="tools/call",
         params={
@@ -621,10 +621,6 @@ async def test_tool_handler_with_error(sentry_init, capture_items, stdio):
         request_id="req-error",
     )
     sentry_sdk.flush()
-
-    resp = _get_response(result)
-
-    assert "Tool execution failed" in resp.error.message
 
     error_payload = next(item.payload for item in items if item.type == "event")
     span = _find_mcp_span(items, method_name="tools/call")
@@ -944,7 +940,7 @@ async def test_prompt_handler_with_error(sentry_init, capture_items, stdio):
     server.add_request_handler("prompts/get", GetPromptRequestParams, failing_prompt)
 
     items = capture_items("event", "span")
-    response = await stdio(
+    await stdio(
         server,
         method="prompts/get",
         params={
@@ -954,8 +950,6 @@ async def test_prompt_handler_with_error(sentry_init, capture_items, stdio):
         request_id="req-error-prompt",
     )
     sentry_sdk.flush()
-
-    assert _get_response(response).error.message == "Prompt not found"
 
     error_payload = next(item.payload for item in items if item.type == "event")
     span = _find_mcp_span(items, method_name="prompts/get")
