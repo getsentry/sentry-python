@@ -39,7 +39,7 @@ def test_torchrun_context() -> None:
     )
     results = elastic_launch(config, worker)()
 
-    assert results[0]["torch"] == {
+    assert results[0]["pytorch"] == {
         "run_id": "run-42",
         "rank": "0",
         "local_rank": "0",
@@ -47,7 +47,7 @@ def test_torchrun_context() -> None:
         "restart_count": "0",
     }
 
-    assert results[1]["torch"] == {
+    assert results[1]["pytorch"] == {
         "run_id": "run-42",
         "rank": "1",
         "local_rank": "1",

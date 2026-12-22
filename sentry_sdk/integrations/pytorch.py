@@ -25,29 +25,29 @@ class PyTorchIntegration(Integration):
             if sentry_sdk.get_client().get_integration(PyTorchIntegration) is None:
                 return event
 
-            torch_context: "dict[str, object]" = {}
+            pytorch_context: "dict[str, object]" = {}
 
             run_id = os.environ.get("TORCHELASTIC_RUN_ID")
             if run_id and run_id != "none":
-                torch_context["run_id"] = run_id
+                pytorch_context["run_id"] = run_id
 
             rank = os.environ.get("RANK")
             if rank is not None:
-                torch_context["rank"] = rank
+                pytorch_context["rank"] = rank
 
             local_rank = os.environ.get("LOCAL_RANK")
             if local_rank is not None:
-                torch_context["local_rank"] = local_rank
+                pytorch_context["local_rank"] = local_rank
 
             world_size = os.environ.get("WORLD_SIZE")
             if world_size is not None:
-                torch_context["world_size"] = world_size
+                pytorch_context["world_size"] = world_size
 
             restart_count = os.environ.get("TORCHELASTIC_RESTART_COUNT")
             if restart_count is not None:
-                torch_context["restart_count"] = restart_count
+                pytorch_context["restart_count"] = restart_count
 
-            if torch_context:
-                event.setdefault("contexts", {})["torch"] = torch_context
+            if pytorch_context:
+                event.setdefault("contexts", {})["pytorch"] = pytorch_context
 
             return event
