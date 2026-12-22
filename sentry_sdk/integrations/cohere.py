@@ -1,3 +1,4 @@
+import json
 import sys
 from functools import wraps
 from typing import TYPE_CHECKING
@@ -9,11 +10,15 @@ from sentry_sdk.ai.utils import set_data_normalized
 from sentry_sdk.traces import Span
 
 if TYPE_CHECKING:
-    from typing import Any, Callable, Iterator
+    from typing import Any, Callable, Iterator, Optional
+
+    from sentry_conventions._schemas.shared.gen_ai_chat_message import ChatMessage
+    from sentry_conventions._schemas.shared.gen_ai_parts import TextPart
 
 
 import sentry_sdk
 from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
+from sentry_sdk.tracing_utils import _get_value
 from sentry_sdk.utils import (
     capture_internal_exceptions,
     event_from_exception,
@@ -71,6 +76,17 @@ COLLECTED_PII_CHAT_RESP_ATTRS = {
     "search_queries": ATTRIBUTE.AI_SEARCH_QUERIES,
     "search_results": ATTRIBUTE.AI_SEARCH_RESULTS,
     "tool_calls": ATTRIBUTE.AI_TOOL_CALLS,
+}
+
+_REQUEST_PARAMS = {
+    "model": ATTRIBUTE.GEN_AI_REQUEST_MODEL,
+    "max_tokens": ATTRIBUTE.GEN_AI_REQUEST_MAX_TOKENS,
+    "temperature": ATTRIBUTE.GEN_AI_REQUEST_TEMPERATURE,
+    "seed": ATTRIBUTE.GEN_AI_REQUEST_SEED,
+    "frequency_penalty": ATTRIBUTE.GEN_AI_REQUEST_FREQUENCY_PENALTY,
+    "presence_penalty": ATTRIBUTE.GEN_AI_REQUEST_PRESENCE_PENALTY,
+    "k": ATTRIBUTE.GEN_AI_REQUEST_TOP_K,
+    "p": ATTRIBUTE.GEN_AI_REQUEST_TOP_P,
 }
 
 
@@ -325,3 +341,43 @@ def _wrap_embed(f: "Callable[..., Any]") -> "Callable[..., Any]":
             return res
 
     return new_embed
+
+
+def _text_parts(content: "Any") -> "list[TextPart]":
+    if isinstance(content, str):
+        return [{"type": "text", "content": content}] if content else []
+
+    parts: "list[TextPart]" = []
+    for block in content or []:
+        text = _get_value(block, "text")
+        if _get_value(block, "type") == "text" and isinstance(text, str):
+            parts.append({"type": "text", "content": text})
+    return parts
+
+
+def _set_response_data(
+    span: "Span",
+    response_id: "Optional[str]",
+    finish_reason: "Optional[str]",
+    usage: "Any",
+    parts: "list[TextPart]",
+) -> None:
+    if response_id is not None:
+        span.set_attribute(ATTRIBUTE.GEN_AI_RESPONSE_ID, response_id)
+    if finish_reason is not None:
+        span.set_attribute(ATTRIBUTE.GEN_AI_RESPONSE_FINISH_REASONS, finish_reason)
+
+    tokens = _get_value(usage, "billed_units") or _get_value(usage, "tokens")
+    input_tokens = _get_value(tokens, "input_tokens")
+    if input_tokens is not None:
+        span.set_attribute(ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS, int(input_tokens))
+    output_tokens = _get_value(tokens, "output_tokens")
+    if output_tokens is not None:
+        span.set_attribute(ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS, int(output_tokens))
+
+    if not sentry_sdk.get_client().options["data_collection"]["gen_ai"]["outputs"]:
+        return
+
+    if parts:
+        message: "ChatMessage" = {"role": "assistant", "parts": [*parts]}
+        span.set_attribute(ATTRIBUTE.GEN_AI_OUTPUT_MESSAGES, json.dumps([message]))
