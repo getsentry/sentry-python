@@ -403,6 +403,7 @@ module = [
     "tests.integrations.pymongo.*",
     "tests.integrations.pyramid.*",
     "tests.integrations.pyreqwest.*",
+    "tests.integrations.pytorch.*",
     "tests.integrations.quart.*",
     "tests.integrations.ray.*",
     "tests.integrations.redis.*",
