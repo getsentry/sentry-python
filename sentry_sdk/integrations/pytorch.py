@@ -1,9 +1,8 @@
 import os
-from importlib.util import find_spec
 from typing import TYPE_CHECKING
 
 import sentry_sdk
-from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
+from sentry_sdk.integrations import Integration, _check_minimum_version
 from sentry_sdk.scope import add_global_event_processor
 from sentry_sdk.utils import package_version
 
@@ -11,9 +10,6 @@ if TYPE_CHECKING:
     from typing import Any, Optional
 
     from sentry_sdk._types import Event, Hint
-
-if find_spec("torch") is None:
-    raise DidNotEnable("PyTorch is not installed")
 
 
 class PyTorchIntegration(Integration):
