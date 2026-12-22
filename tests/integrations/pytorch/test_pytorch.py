@@ -1,11 +1,14 @@
 import os
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import torch
 from torch.distributed.launcher.api import LaunchConfig, elastic_launch
 
 import sentry_sdk
 from sentry_sdk.integrations.pytorch import PyTorchIntegration
+
+if TYPE_CHECKING:
+    from sentry_sdk._types import Event
 
 
 class WorkerResult(NamedTuple):
@@ -14,8 +17,8 @@ class WorkerResult(NamedTuple):
     pid: int
 
 
-def worker():
-    events = []
+def worker() -> "WorkerResult":
+    events: "list[Event]" = []
     sentry_sdk.init(
         integrations=[PyTorchIntegration()],
         before_send=lambda event, hint: events.append(event),
@@ -28,12 +31,12 @@ def worker():
     (event,) = events
     return WorkerResult(
         context=event["contexts"]["torch"],
-        tags=event["tags"],
+        tags=dict(event["tags"]),
         pid=os.getpid(),
     )
 
 
-def test_torch_context():
+def test_torch_context() -> None:
     config = LaunchConfig(
         min_nodes=1,
         max_nodes=1,
