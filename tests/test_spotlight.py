@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 
 import sentry_sdk
@@ -120,3 +122,24 @@ def test_spotlight_receives_session_envelopes(sentry_init, capture_spotlight_env
 
     # Should have received at least one envelope with session data
     assert len(envelopes) > 0
+
+
+@pytest.mark.parametrize("method", ["flush", "close", "flush_async", "close_async"])
+def test_spotlight_receives_buffered_telemetry_without_dsn(
+    sentry_init, capture_spotlight_envelopes, method
+):
+    # The fixture's default transport would hide that there's none without a DSN
+    sentry_init(spotlight=True, transport=None)
+    envelopes = capture_spotlight_envelopes()
+
+    sentry_sdk.logger.info("buffered log")
+    sentry_sdk.metrics.count("buffered.metric", 1)
+    with sentry_sdk.traces.start_span(name="buffered span"):
+        pass
+
+    result = getattr(sentry_sdk.get_client(), method)()
+    if method.endswith("_async"):
+        asyncio.run(result)
+
+    item_types = {item.type for envelope in envelopes for item in envelope.items}
+    assert {"log", "trace_metric", "span"} <= item_types
