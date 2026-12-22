@@ -56,6 +56,95 @@ def test_spotlight_envelope(sentry_init, capture_spotlight_envelopes):
     assert payload["exception"]["values"][0]["value"] == "aha!"
 
 
+def test_spotlight_receives_unsampled_errors(
+    sentry_init,
+    capture_envelopes,
+    capture_record_lost_event_calls,
+    capture_spotlight_envelopes,
+):
+    sentry_init(spotlight=True, dsn="https://key@example.com/1", sample_rate=0.0)
+    envelopes = capture_envelopes()
+    lost_events = capture_record_lost_event_calls()
+    spotlight_envelopes = capture_spotlight_envelopes()
+
+    event_id = sentry_sdk.capture_message("unsampled")
+
+    (envelope,) = spotlight_envelopes
+    assert envelope.get_event()["message"] == "unsampled"
+
+    # Nothing changes for Sentry
+    assert event_id is None
+    assert envelopes == []
+    assert lost_events == [("sample_rate", "error", None, 1)]
+
+
+@pytest.mark.parametrize(
+    "options, sampled_flag, expected_lost_events",
+    [
+        ({"traces_sample_rate": 0.0}, ["0"], [("sample_rate", "span", None, 1)] * 2),
+        (
+            {"traces_sampler": lambda _: 0},
+            ["0"],
+            [("sample_rate", "span", None, 1)] * 2,
+        ),
+        ({}, [], []),
+    ],
+)
+def test_spotlight_receives_unsampled_spans(
+    sentry_init,
+    capture_items,
+    capture_record_lost_event_calls,
+    capture_spotlight_envelopes,
+    options,
+    sampled_flag,
+    expected_lost_events,
+):
+    sentry_init(spotlight=True, dsn="https://key@example.com/1", **options)
+    items = capture_items()
+    lost_events = capture_record_lost_event_calls()
+    spotlight_envelopes = capture_spotlight_envelopes()
+
+    with sentry_sdk.traces.start_span(name="segment") as segment:
+        with sentry_sdk.traces.start_span(name="child") as child:
+            sentry_sdk.logger.info("log in an unsampled span")
+            traceparent = sentry_sdk.get_traceparent()
+
+    sentry_sdk.flush()
+
+    spans = {
+        span["name"]: span
+        for envelope in spotlight_envelopes
+        for item in envelope.items
+        if item.type == "span"
+        for span in item.payload.json["items"]
+    }
+    assert set(spans) == {"segment", "child"}
+    assert spans["child"]["parent_span_id"] == spans["segment"]["span_id"]
+    assert spans["child"]["trace_id"] == segment.trace_id == child.trace_id
+
+    # Sentry gets no span, and no ID of a span it never sees on the log
+    (log,) = items
+    assert log.type == "log"
+    assert "span_id" not in log.payload
+    assert lost_events == expected_lost_events
+    assert traceparent.split("-")[2:] == sampled_flag
+
+
+def test_spotlight_receives_sampled_telemetry_once(
+    sentry_init, capture_spotlight_envelopes
+):
+    sentry_init(spotlight=True, dsn="https://key@example.com/1", traces_sample_rate=1.0)
+    spotlight_envelopes = capture_spotlight_envelopes()
+
+    with sentry_sdk.traces.start_span(name="sampled"):
+        sentry_sdk.capture_message("sampled")
+
+    sentry_sdk.flush()
+
+    item_types = [item.type for envelope in spotlight_envelopes for item in envelope]
+    assert sorted(item_types) == ["event", "span"]
+
+
 def test_spotlight_true_with_env_url_uses_env_url(sentry_init, monkeypatch):
     """Per spec: spotlight=True + env URL -> use env URL"""
     monkeypatch.setenv("SENTRY_SPOTLIGHT", "http://custom:9999/stream")
