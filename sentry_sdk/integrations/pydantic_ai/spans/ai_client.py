@@ -35,8 +35,14 @@ if TYPE_CHECKING:
 
 try:
     from pydantic_ai import ModelRequest
+    from pydantic_ai.messages import RetryPromptPart, ToolReturnPart
 except ImportError:
     raise DidNotEnable("pydantic-ai not installed")
+
+try:
+    from pydantic_ai.messages import RetryFeedbackPart
+except ImportError:
+    RetryFeedbackPart = None  # type: ignore[misc,assignment]
 
 try:
     from pydantic_ai.messages import (
@@ -66,17 +72,29 @@ def _get_system_instructions(
     messages: "list[ModelMessage]",
 ) -> "Optional[str]":
     """
-    Mirrors pydantic-ai's lookup of the instructions in the current request:
-    https://github.com/pydantic/pydantic-ai/blob/5750cd69b8eab08a4b818dbf7e908ae4d069ef34/pydantic_ai_slim/pydantic_ai/_instrumentation.py#L1509-L1520
+    Mirrors pydantic-ai's lookup of the instructions in the message history:
+    https://github.com/pydantic/pydantic-ai/blob/3431bf6e615cc7571bb97a272081df311612839b/pydantic_ai_slim/pydantic_ai/_instrumentation.py#L1936-L1990
     """
-    requests_seen = 0
-    for msg in reversed(messages):
-        if isinstance(msg, ModelRequest):
-            if msg.instructions is not None:
-                return msg.instructions
-            requests_seen += 1
-            if requests_seen == 2:
+    last_two_requests: "list[ModelRequest]" = []
+    for message in reversed(messages):
+        if isinstance(message, ModelRequest):
+            last_two_requests.append(message)
+            if len(last_two_requests) == 2:
                 break
+            if message.instructions is not None:
+                return message.instructions
+
+    if len(last_two_requests) == 2:
+        most_recent_request, second_most_recent_request = last_two_requests
+
+        # Tool result requests may not carry instructions, so use the previous request's.
+        if all(
+            isinstance(part, (ToolReturnPart, RetryPromptPart))
+            or (RetryFeedbackPart is not None and isinstance(part, RetryFeedbackPart))
+            for part in most_recent_request.parts
+        ):
+            return second_most_recent_request.instructions
+
     return None
 
 
