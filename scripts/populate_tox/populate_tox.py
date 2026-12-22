@@ -22,6 +22,7 @@ from typing import Any, Optional, Sequence, TypedDict, Union
 
 import requests
 from jinja2 import Environment, FileSystemLoader
+from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
@@ -453,6 +454,14 @@ def get_supported_releases(
         if pypi_data is None:
             print("Failed to fetch necessary data from PyPI. Aborting.")
             sys.exit(1)
+
+        # uv >= 0.14 refuses to install releases with unparsable
+        # dependency specifiers, e.g. `pytz (>dev)`
+        try:
+            for requirement in pypi_data["info"]["requires_dist"] or []:
+                Requirement(requirement)
+        except InvalidRequirement:
+            return False
 
         py_versions = determine_python_versions(pypi_data)
         target_python_versions = _transform_target_python_versions(
@@ -1086,6 +1095,7 @@ def _normalize_release(release: dict[str, Any]) -> dict[str, Any]:
         "info": {
             "classifiers": release["info"]["classifiers"],
             "name": release["info"]["name"],
+            "requires_dist": release["info"]["requires_dist"],
             "requires_python": release["info"]["requires_python"],
             "version": release["info"]["version"],
             "yanked": release["info"]["yanked"],
