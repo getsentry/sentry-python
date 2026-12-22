@@ -138,6 +138,10 @@ def record_sql_queries(
     with capture_internal_exceptions():
         sentry_sdk.add_breadcrumb(message=query, category="query", data=data)
 
+    if sentry_sdk.get_current_span() is None:
+        yield sentry_sdk.traces.NoOpSpan()
+        return
+
     additional_attributes = {}
     if query is not None:
         additional_attributes[ATTRIBUTE.DB_QUERY_TEXT] = query
