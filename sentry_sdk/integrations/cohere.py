@@ -7,7 +7,7 @@ from sentry_conventions.attributes import ATTRIBUTE
 
 from sentry_sdk import consts
 from sentry_sdk.ai.utils import set_data_normalized
-from sentry_sdk.traces import Span
+from sentry_sdk.traces import Span, SpanStatus
 
 if TYPE_CHECKING:
     from typing import Any, Callable, Iterator, Optional
@@ -364,12 +364,55 @@ def _text_parts(content: "Any") -> "list[TextPart]":
     return parts
 
 
+def _start_chat_span(kwargs: "dict[str, Any]", streaming: bool) -> "Span":
+    model = kwargs.get("model")
+    span = sentry_sdk.start_span(
+        name=f"chat {model}" if model is not None else "chat",
+        attributes={
+            ATTRIBUTE.SENTRY_OP: consts.OP.GEN_AI_CHAT,
+            ATTRIBUTE.SENTRY_ORIGIN: CohereIntegration.origin,
+            ATTRIBUTE.GEN_AI_PROVIDER_NAME: "cohere",
+            ATTRIBUTE.GEN_AI_OPERATION_NAME: "chat",
+            ATTRIBUTE.GEN_AI_RESPONSE_STREAMING: streaming,
+        },
+    )
+
+    with capture_internal_exceptions():
+        for kwarg, attribute in _REQUEST_PARAMS.items():
+            value = kwargs.get(kwarg)
+            if value is not None:
+                span.set_attribute(attribute, value)
+
+        input_messages = kwargs.get("messages")
+        if (
+            isinstance(input_messages, (list, tuple))
+            and sentry_sdk.get_client().options["data_collection"]["gen_ai"]["inputs"]
+        ):
+            system_instructions: "list[TextPart]" = []
+            messages: "list[ChatMessage]" = []
+            for message in input_messages:
+                role = _get_value(message, "role")
+                parts = _text_parts(_get_value(message, "content"))
+                if role == "system":
+                    system_instructions.extend(parts)
+                elif isinstance(role, str):
+                    messages.append({"role": role, "parts": [*parts]})
+            if system_instructions:
+                span.set_attribute(
+                    ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS,
+                    json.dumps(system_instructions),
+                )
+            span.set_attribute(ATTRIBUTE.GEN_AI_INPUT_MESSAGES, json.dumps(messages))
+
+    return span
+
+
 def _set_response_data(
     span: "Span",
-    response_id: "Optional[str]",
-    finish_reason: "Optional[str]",
     usage: "Any",
-    parts: "list[TextPart]",
+    response_id: "Optional[str]" = None,
+    finish_reason: "Optional[str]" = None,
+    content: "Any" = None,
 ) -> None:
     if response_id is not None:
         span.set_attribute(ATTRIBUTE.GEN_AI_RESPONSE_ID, response_id)
@@ -384,10 +427,11 @@ def _set_response_data(
     if output_tokens is not None:
         span.set_attribute(ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS, int(output_tokens))
 
-    if not sentry_sdk.get_client().options["data_collection"]["gen_ai"]["outputs"]:
-        return
-
-    if parts:
+    parts = _text_parts(content)
+    if (
+        parts
+        and sentry_sdk.get_client().options["data_collection"]["gen_ai"]["outputs"]
+    ):
         message: "ChatMessage" = {"role": "assistant", "parts": [*parts]}
         span.set_attribute(ATTRIBUTE.GEN_AI_OUTPUT_MESSAGES, json.dumps([message]))
 
@@ -395,98 +439,49 @@ def _set_response_data(
 def _wrap_chat_v2(f: "Callable[..., Any]", streaming: bool) -> "Callable[..., Any]":
     @wraps(f)
     def new_chat(*args: "Any", **kwargs: "Any") -> "Any":
-        integration = sentry_sdk.get_client().get_integration(CohereIntegration)
         if (
-            integration is None
+            sentry_sdk.get_client().get_integration(CohereIntegration) is None
             or sentry_sdk.get_current_scope()._agent_framework_chat_generation_entered
         ):
             return f(*args, **kwargs)
 
-        model = kwargs.get("model")
-        span = sentry_sdk.start_span(
-            name=f"chat {model}" if model is not None else "chat",
-            attributes={
-                ATTRIBUTE.SENTRY_OP: consts.OP.GEN_AI_CHAT,
-                ATTRIBUTE.SENTRY_ORIGIN: CohereIntegration.origin,
-                ATTRIBUTE.GEN_AI_PROVIDER_NAME: "cohere",
-                ATTRIBUTE.GEN_AI_OPERATION_NAME: "chat",
-            },
-        )
-
-        try:
-            res = f(*args, **kwargs)
-        except Exception as e:
-            with capture_internal_exceptions():
-                _capture_exception(e)
-                span.__exit__(*sys.exc_info())
-            raise
-
-        with capture_internal_exceptions():
-            span.set_attribute(ATTRIBUTE.GEN_AI_RESPONSE_STREAMING, streaming)
-            for kwarg, attribute in _REQUEST_PARAMS.items():
-                value = kwargs.get(kwarg)
-                if value is not None:
-                    span.set_attribute(attribute, value)
-
-            if sentry_sdk.get_client().options["data_collection"]["gen_ai"]["inputs"]:
-                system_instructions: "list[TextPart]" = []
-                messages: "list[ChatMessage]" = []
-                for message in kwargs.get("messages") or []:
-                    role = _get_value(message, "role")
-                    parts = _text_parts(_get_value(message, "content"))
-                    if role == "system":
-                        system_instructions.extend(parts)
-                    elif isinstance(role, str):
-                        messages.append({"role": role, "parts": [*parts]})
-                if system_instructions:
-                    span.set_attribute(
-                        ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS,
-                        json.dumps(system_instructions),
-                    )
-                span.set_attribute(
-                    ATTRIBUTE.GEN_AI_INPUT_MESSAGES, json.dumps(messages)
-                )
-
         if streaming:
-            return _iterate_v2_stream(res, span)
+            return _iterate_v2_stream(f(*args, **kwargs), kwargs)
 
-        with capture_internal_exceptions():
-            _set_response_data(
-                span,
-                _get_value(res, "id"),
-                _get_value(res, "finish_reason"),
-                _get_value(res, "usage"),
-                _text_parts(_get_value(_get_value(res, "message"), "content")),
-            )
-        span.end()
-        return res
+        with _start_chat_span(kwargs, streaming=False) as span:
+            res = f(*args, **kwargs)
+
+            with capture_internal_exceptions():
+                _set_response_data(
+                    span, res.usage, res.id, res.finish_reason, res.message.content
+                )
+            return res
 
     return new_chat
 
 
-def _iterate_v2_stream(old_iterator: "Iterator[Any]", span: "Span") -> "Iterator[Any]":
-    response_id = finish_reason = usage = None
-    texts: "list[str]" = []
+def _iterate_v2_stream(
+    stream: "Iterator[Any]", kwargs: "dict[str, Any]"
+) -> "Iterator[Any]":
+    span = _start_chat_span(kwargs, streaming=True)
+    usage = response_id = finish_reason = None
+    text = ""
 
     try:
-        for event in old_iterator:
-            event_type = _get_value(event, "type")
-            delta = _get_value(event, "delta")
-            if event_type == "message-start":
-                response_id = _get_value(event, "id")
-            elif event_type == "content-delta":
-                content = _get_value(_get_value(delta, "message"), "content")
-                texts.append(_get_value(content, "text") or "")
-            elif event_type == "message-end":
-                finish_reason = _get_value(delta, "finish_reason")
-                usage = _get_value(delta, "usage")
+        for event in stream:
+            with capture_internal_exceptions():
+                if event.type == "message-start":
+                    response_id = event.id
+                elif event.type == "content-delta":
+                    text += event.delta.message.content.text or ""
+                elif event.type == "message-end":
+                    finish_reason = event.delta.finish_reason
+                    usage = event.delta.usage
             yield event
     except Exception:
-        span.__exit__(*sys.exc_info())
+        span.status = SpanStatus.ERROR
         raise
     finally:
         with capture_internal_exceptions():
-            _set_response_data(
-                span, response_id, finish_reason, usage, _text_parts("".join(texts))
-            )
+            _set_response_data(span, usage, response_id, finish_reason, text)
         span.end()
