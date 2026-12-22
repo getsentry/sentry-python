@@ -49,6 +49,10 @@ class PyTorchIntegration(Integration):
             if world_size is not None and world_size.isdigit():
                 context["world_size"] = int(world_size)
 
+            restart_count = os.environ.get("TORCHELASTIC_RESTART_COUNT")
+            if restart_count is not None and restart_count.isdigit():
+                context["restart_count"] = int(restart_count)
+
             if context:
                 event.setdefault("contexts", {})["torch"] = context
 

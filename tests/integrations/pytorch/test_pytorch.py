@@ -52,6 +52,7 @@ def test_torch_context():
         "rank": 0,
         "local_rank": 0,
         "world_size": 2,
+        "restart_count": 0,
     }
     assert results[0].tags == {
         "torch.run_id": "run-42",
@@ -65,6 +66,7 @@ def test_torch_context():
         "rank": 1,
         "local_rank": 1,
         "world_size": 2,
+        "restart_count": 0,
     }
     assert results[1].tags == {
         "torch.run_id": "run-42",
