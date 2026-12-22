@@ -11,11 +11,13 @@ from pydantic_ai.messages import (
     BinaryContent,
     ImageUrl,
     ModelMessage,
+    ModelRequest,
     ModelResponse,
     TextPart,
     ThinkingPart,
     ToolCallPart,
     ToolReturnPart,
+    UserPromptPart,
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import RequestUsage
@@ -1175,6 +1177,64 @@ async def test_context_isolation_concurrent_agents(
 
 
 # ==================== Additional Coverage Tests ====================
+
+
+@pytest.mark.asyncio
+async def test_instructions_from_message_history(
+    sentry_init: "Callable[..., None]",
+    capture_items: "Callable[..., list[UnwrappedItem]]",
+) -> None:
+    """
+    Test that instructions from the message history are recorded when resuming from a tool return.
+    Specifically, the case where instructions are grabbed from the second-to-last request when the last
+    request only contains tool returns.
+    """
+    sentry_init(
+        integrations=[PydanticAIIntegration()],
+        traces_sample_rate=1.0,
+        data_collection={
+            "gen_ai": {
+                "inputs": True,
+            }
+        },
+    )
+
+    agent = Agent("test", name="test_agent")
+    items = capture_items("span")
+
+    await agent.run(
+        message_history=[
+            ModelRequest(
+                parts=[UserPromptPart(content="Test input")],
+                instructions="Instruction 1",
+            ),
+            ModelResponse(
+                parts=[
+                    ToolCallPart(
+                        tool_name="multiply", args={"a": 5, "b": 3}, tool_call_id="1"
+                    )
+                ]
+            ),
+            ModelRequest(
+                parts=[
+                    ToolReturnPart(tool_name="multiply", content=15, tool_call_id="1")
+                ]
+            ),
+        ]
+    )
+
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+    chat_spans = [
+        s
+        for s in spans
+        if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.chat"
+    ]
+    assert len(chat_spans) == 1
+
+    assert json.loads(
+        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS]
+    ) == [{"type": "text", "content": "Instruction 1"}]
 
 
 @pytest.mark.asyncio
