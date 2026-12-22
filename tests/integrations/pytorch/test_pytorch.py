@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -58,6 +59,123 @@ def test_torchrun_context() -> None:
         "world_size": "2",
         "restart_count": "0",
     }
+
+
+@pytest.mark.parametrize(
+    "initialized, device_count, local_rank, expected_device",
+    [(False, 4, "2", 2), (False, 1, "2", 0), (True, 4, "2", 2), (True, 4, "", None)],
+)
+def test_gpu_context(
+    sentry_init: "Callable[..., None]",
+    capture_events: "Callable[[], list[Event]]",
+    monkeypatch: pytest.MonkeyPatch,
+    initialized: bool,
+    device_count: int,
+    local_rank: str,
+    expected_device: "int | None",
+) -> None:
+    monkeypatch.setattr("sentry_sdk.integrations._processed_integrations", set())
+    monkeypatch.setattr("sentry_sdk.scope.global_event_processors", [])
+    monkeypatch.setattr(PyTorchIntegration, "_gpu_contexts", {})
+    monkeypatch.setenv("LOCAL_RANK", local_rank)
+    monkeypatch.setattr(torch.version, "cuda", "12.8")
+    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: initialized)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: device_count)
+    queued: "list[tuple[Callable[[], None], object]]" = []
+    monkeypatch.setattr(torch.cuda, "_queued_calls", queued)
+    devices: list[int] = []
+
+    def get_properties(device: int) -> SimpleNamespace:
+        devices.append(device)
+        return SimpleNamespace(
+            name="NVIDIA H100",
+            major=9,
+            minor=0,
+            total_memory=80 * 1024**3,
+            uuid=f"GPU-{device}",
+        )
+
+    monkeypatch.setattr(torch.cuda, "get_device_properties", get_properties)
+    sentry_init(integrations=[PyTorchIntegration()], default_integrations=False)
+    events = capture_events()
+
+    if not initialized:
+        sentry_sdk.capture_exception(RuntimeError("before CUDA initialization"))
+        assert "gpu" not in events.pop()["contexts"]
+        assert devices == []
+        for callback, _ in queued:
+            callback()
+
+    sentry_sdk.capture_exception(RuntimeError("CUDA error: misaligned address"))
+    (error,) = events
+    if expected_device is None:
+        assert "gpu" not in error["contexts"]
+    else:
+        assert error["contexts"]["gpu"] == {
+            "name": "NVIDIA H100",
+            "vendor_name": "NVIDIA",
+            "api_type": "CUDA",
+            "memory_size": 81920,
+            "compute_capability": "9.0",
+            "cuda_runtime_version": "12.8",
+            "uuid": f"GPU-{expected_device}",
+        }
+
+    with sentry_sdk.new_scope() as scope:
+        scope.set_context("gpu", {"name": "custom"})
+        sentry_sdk.capture_exception(RuntimeError("CUDA error: out of memory"))
+    assert events[-1]["contexts"]["gpu"] == {"name": "custom"}
+    assert devices == list(range(device_count))
+
+
+@pytest.mark.parametrize(
+    "message, expected_device",
+    [
+        (
+            "CUDA out of memory. Tried to allocate 2.00 GiB (GPU 1; 8.00 GiB total capacity)",
+            1,
+        ),
+        (
+            "CUDA out of memory. Tried to allocate 2.00 GiB. GPU 0 has a total capacity of 8.00 GiB",
+            0,
+        ),
+        (
+            "CUDA error: device-side assert triggered\n1 CUDA device-side assertion failures were found on GPU #1!\n  Device that launched kernel = 1",
+            1,
+        ),
+        (
+            "CUDA error: device-side assert triggered\n  Device that launched kernel = 9",
+            None,
+        ),
+        (
+            "CUDA error: device-side assert triggered\n  Device that launched kernel = 0\n  Device that launched kernel = 1",
+            None,
+        ),
+    ],
+)
+def test_gpu_from_exception(
+    sentry_init: "Callable[..., None]",
+    capture_events: "Callable[[], list[Event]]",
+    monkeypatch: pytest.MonkeyPatch,
+    message: str,
+    expected_device: "int | None",
+) -> None:
+    monkeypatch.setenv("LOCAL_RANK", "2")
+    sentry_init(integrations=[PyTorchIntegration()])
+    events = capture_events()
+    monkeypatch.setattr(
+        PyTorchIntegration, "_gpu_contexts", {i: {"uuid": f"GPU-{i}"} for i in range(3)}
+    )
+    try:
+        raise ValueError("Training step failed") from RuntimeError(message)
+    except ValueError:
+        sentry_sdk.capture_exception()
+
+    (event,) = events
+    if expected_device is None:
+        assert "gpu" not in event["contexts"]
+    else:
+        assert event["contexts"]["gpu"]["uuid"] == f"GPU-{expected_device}"
 
 
 @pytest.mark.parametrize(
