@@ -25,9 +25,6 @@ class PyTorchIntegration(Integration):
             if sentry_sdk.get_client().get_integration(PyTorchIntegration) is None:
                 return event
 
-            contexts = event.setdefault("contexts", {})
-            contexts.setdefault("process", {})["pid"] = os.getpid()
-
             torch_context: "dict[str, object]" = {}
 
             run_id = os.environ.get("TORCHELASTIC_RUN_ID")
@@ -51,6 +48,6 @@ class PyTorchIntegration(Integration):
                 torch_context["restart_count"] = restart_count
 
             if torch_context:
-                contexts["torch"] = torch_context
+                event.setdefault("contexts", {})["torch"] = torch_context
 
             return event
