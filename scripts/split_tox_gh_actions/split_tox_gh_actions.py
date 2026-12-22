@@ -177,6 +177,7 @@ GROUPS = {
         "loguru",
         "otlp",
         "pure_eval",
+        "pytorch",
         "trytond_wsgi",
         "typer",
         "shadowed_module",

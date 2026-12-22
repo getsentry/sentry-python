@@ -435,6 +435,14 @@ TEST_SUITE_CONFIG: dict[str, TestSuiteConfig] = {
             "<2.1": ["setuptools<82"],
         },
     },
+    "pytorch": {
+        "package": "torch",
+        "python": {
+            # torch 2.5 claims Python 3.8 support, but has no wheels for it.
+            # https://github.com/pytorch/pytorch/issues/141781
+            ">=2.5": ">=3.9",
+        },
+    },
     "quart": {
         "package": "quart",
         "deps": {
