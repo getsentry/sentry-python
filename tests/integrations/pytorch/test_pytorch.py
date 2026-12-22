@@ -12,8 +12,7 @@ if TYPE_CHECKING:
 
 
 class WorkerResult(NamedTuple):
-    context: "dict[str, Any]"
-    tags: "dict[str, str]"
+    contexts: "dict[str, Any]"
     pid: int
 
 
@@ -30,13 +29,12 @@ def worker() -> "WorkerResult":
 
     (event,) = events
     return WorkerResult(
-        context=event["contexts"]["torch"],
-        tags=dict(event["tags"]),
+        contexts=dict(event["contexts"]),
         pid=os.getpid(),
     )
 
 
-def test_torch_context() -> None:
+def test_torchrun_context() -> None:
     config = LaunchConfig(
         min_nodes=1,
         max_nodes=1,
@@ -50,30 +48,20 @@ def test_torch_context() -> None:
     )
     results = elastic_launch(config, worker)()
 
-    assert results[0].context == {
+    assert results[0].contexts["torch"] == {
         "run_id": "run-42",
-        "rank": 0,
-        "local_rank": 0,
-        "world_size": 2,
-        "restart_count": 0,
+        "rank": "0",
+        "local_rank": "0",
+        "world_size": "2",
+        "restart_count": "0",
     }
-    assert results[0].tags == {
-        "torch.run_id": "run-42",
-        "torch.rank": "0",
-        "torch.local_rank": "0",
-        "process.pid": str(results[0].pid),
-    }
+    assert results[0].contexts["process"] == {"pid": results[0].pid}
 
-    assert results[1].context == {
+    assert results[1].contexts["torch"] == {
         "run_id": "run-42",
-        "rank": 1,
-        "local_rank": 1,
-        "world_size": 2,
-        "restart_count": 0,
+        "rank": "1",
+        "local_rank": "1",
+        "world_size": "2",
+        "restart_count": "0",
     }
-    assert results[1].tags == {
-        "torch.run_id": "run-42",
-        "torch.rank": "1",
-        "torch.local_rank": "1",
-        "process.pid": str(results[1].pid),
-    }
+    assert results[1].contexts["process"] == {"pid": results[1].pid}
