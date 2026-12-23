@@ -46,6 +46,32 @@ jobs:
       - name: Mypy
         run: uv run --group typing mypy
 
+  spotlight:
+    name: Spotlight
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: 3.14
+
+      - name: Install SDK
+        run: |
+          uv venv
+          uv pip install -e .
+
+      # Checks the SDK against https://develop.sentry.dev/sdk/foundations/client/integrations/spotlight/
+      - uses: getsentry/github-workflows/spotlight@802543b8f18bf78629f9cb430064bcd2bf47a74c # https://github.com/getsentry/github-workflows/pull/194
+        with:
+          working-directory: tests/spotlight
+          command: uv run --no-sync python app.py
+          known-gaps: known-gaps.json
+
   build_lambda_layer:
     name: Build Package
     runs-on: ubuntu-latest

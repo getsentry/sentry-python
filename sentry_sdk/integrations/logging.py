@@ -61,11 +61,11 @@ SEVERITY_TO_OTEL_SEVERITY = {
 # framework loggers silenced for events (e.g. django.server) can still be
 # captured as Sentry Logs.
 _IGNORED_LOGGERS_EVENTS = set(
-    ["sentry_sdk.errors", "urllib3.connectionpool", "urllib3.connection"]
+    ["sentry_sdk.errors", "spotlight", "urllib3.connectionpool", "urllib3.connection"]
 )
 
 _IGNORED_LOGGERS_SENTRY_LOGS = set(
-    ["sentry_sdk.errors", "urllib3.connectionpool", "urllib3.connection"]
+    ["sentry_sdk.errors", "spotlight", "urllib3.connectionpool", "urllib3.connection"]
 )
 
 

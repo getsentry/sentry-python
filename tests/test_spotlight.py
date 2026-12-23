@@ -1,6 +1,9 @@
+from typing import Callable, Dict, List
+
 import pytest
 
 import sentry_sdk
+from tests.conftest import create_mock_http_server
 
 
 @pytest.fixture
@@ -54,6 +57,51 @@ def test_spotlight_envelope(sentry_init, capture_spotlight_envelopes):
     payload = envelope.items[0].payload.json
 
     assert payload["exception"]["values"][0]["value"] == "aha!"
+
+
+def test_spotlight_env_var_ignores_whitespace_and_case(
+    sentry_init: "Callable[..., None]", monkeypatch: "pytest.MonkeyPatch"
+) -> None:
+    monkeypatch.setenv("SENTRY_SPOTLIGHT", " TRUE ")
+    sentry_init()
+
+    spotlight = sentry_sdk.get_client().spotlight
+    assert spotlight is not None
+    assert spotlight.url == "http://localhost:8969/stream"
+
+
+def test_spotlight_logs_first_failure_without_debug(
+    sentry_init: "Callable[..., None]",
+    capsys: "pytest.CaptureFixture[str]",
+    monkeypatch: "pytest.MonkeyPatch",
+) -> None:
+    # Nothing listens on port 1
+    sentry_init(spotlight="http://localhost:1/stream")
+    monkeypatch.setattr(sentry_sdk.get_client().spotlight, "_retry_delay", 0)
+
+    for _ in range(3):
+        sentry_sdk.capture_message("hi")
+
+    assert capsys.readouterr().err.count("Failed to send envelope to") == 1
+
+
+def test_spotlight_requests_are_not_instrumented(
+    sentry_init: "Callable[..., None]",
+    capture_events: "Callable[[], List[Dict[str, object]]]",
+) -> None:
+    port = create_mock_http_server()
+    sentry_init(
+        dsn="http://key@127.0.0.1/1",
+        spotlight=f"http://localhost:{port}/stream",
+        traces_sample_rate=1.0,
+    )
+    events = capture_events()
+
+    with sentry_sdk.start_span(name="test"):
+        sentry_sdk.capture_message("first")
+        sentry_sdk.capture_message("second")
+
+    assert events[1]["breadcrumbs"] == {"values": []}
 
 
 def test_spotlight_true_with_env_url_uses_env_url(sentry_init, monkeypatch):
