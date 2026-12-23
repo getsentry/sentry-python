@@ -66,7 +66,7 @@ jobs:
           uv pip install -e .
 
       # Checks the SDK against https://develop.sentry.dev/sdk/foundations/client/integrations/spotlight/
-      - uses: getsentry/github-workflows/spotlight@6aa950d75b870c576055e501f8aa084b26eb086c # https://github.com/getsentry/github-workflows/pull/194
+      - uses: getsentry/github-workflows/spotlight@802543b8f18bf78629f9cb430064bcd2bf47a74c # https://github.com/getsentry/github-workflows/pull/194
         with:
           working-directory: tests/spotlight
           command: uv run --no-sync python app.py
