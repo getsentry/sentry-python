@@ -8,11 +8,13 @@ import sentry_sdk
 from sentry_sdk import logger, metrics
 
 value = os.environ.get("TEST_SPOTLIGHT")
-options = {"spotlight": value == "true" if value in ("true", "false") else value}
-if "TEST_SAMPLE_RATE" in os.environ:
-    rate = float(os.environ["TEST_SAMPLE_RATE"])
-    options.update(sample_rate=rate, traces_sample_rate=rate)
-sentry_sdk.init(**options)
+sample_rate = os.environ.get("TEST_SAMPLE_RATE")
+rate = None if sample_rate is None else float(sample_rate)
+sentry_sdk.init(
+    spotlight=value == "true" if value in ("true", "false") else value,
+    sample_rate=1.0 if rate is None else rate,
+    traces_sample_rate=rate,
+)
 
 for test_round in range(int(os.environ["TEST_ROUNDS"])):
     if test_round:
