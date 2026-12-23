@@ -833,6 +833,7 @@ def test_chat_v2(sentry_init, capture_items, inputs, outputs, streaming):
     [
         ("chat", {"messages": [{"role": "user", "content": "Hello"}]}),
         ("chat_stream", {"messages": [{"role": "user", "content": "Hello"}]}),
+        ("embed", {"texts": ["Hello"], "input_type": "search_document"}),
     ],
 )
 def test_bad_call_v2(sentry_init, capture_items, method, kwargs):

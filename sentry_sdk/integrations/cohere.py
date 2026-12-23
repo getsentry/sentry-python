@@ -526,7 +526,12 @@ def _wrap_embed_v2(f: "Callable[..., Any]") -> "Callable[..., Any]":
                         ATTRIBUTE.GEN_AI_EMBEDDINGS_INPUT, json.dumps(texts)
                     )
 
-            res = f(*args, **kwargs)
+            try:
+                res = f(*args, **kwargs)
+            except Exception as e:
+                with capture_internal_exceptions():
+                    _capture_exception(e)
+                raise
 
             with capture_internal_exceptions():
                 _set_response_data(span, res.meta)
