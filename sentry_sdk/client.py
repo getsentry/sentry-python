@@ -969,6 +969,11 @@ class _Client(BaseClient):
             self._close_components()
             self.transport.kill()
             self.transport = None
+        elif self.spotlight is not None:
+            # Without a DSN there is no transport, but the batchers and the
+            # session flusher still hold telemetry for Spotlight.
+            self._flush_components()
+            self._close_components()
 
     async def close_async(
         self,
@@ -991,6 +996,9 @@ class _Client(BaseClient):
             if kill_task is not None:
                 await kill_task
             self.transport = None
+        elif self.spotlight is not None:
+            self._flush_components()
+            self._close_components()
 
     def flush(
         self,
@@ -1015,6 +1023,8 @@ class _Client(BaseClient):
             self._flush_components()
 
             self.transport.flush(timeout=timeout, callback=callback)
+        elif self.spotlight is not None:
+            self._flush_components()
 
     async def flush_async(
         self,
@@ -1040,6 +1050,8 @@ class _Client(BaseClient):
             flush_task = self.transport.flush(timeout=timeout, callback=callback)  # type: ignore
             if flush_task is not None:
                 await flush_task
+        elif self.spotlight is not None:
+            self._flush_components()
 
     def __enter__(self) -> "_Client":
         return self
