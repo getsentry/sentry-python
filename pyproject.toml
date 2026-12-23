@@ -152,8 +152,6 @@ filterwarnings = [
     "error::pytest.PytestUnraisableExceptionWarning",
     "ignore:pkg_resources is deprecated as an API::sentry_sdk\\.utils",
     "ignore:coroutine 'patch_loop_close\\.<locals>\\._flush' was never awaited:RuntimeWarning",
-    "ignore:Unclosed MongoClient:ResourceWarning",
-    "ignore:unclosed database in <sqlite3\\.Connection:ResourceWarning",
 ]
 
 [tool.pytest-watch]
