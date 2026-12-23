@@ -1,3 +1,4 @@
+import json
 import sys
 from functools import wraps
 from typing import TYPE_CHECKING
@@ -6,14 +7,18 @@ from sentry_conventions.attributes import ATTRIBUTE
 
 from sentry_sdk import consts
 from sentry_sdk.ai.utils import set_data_normalized
-from sentry_sdk.traces import Span
+from sentry_sdk.traces import Span, SpanStatus
 
 if TYPE_CHECKING:
-    from typing import Any, Callable, Iterator
+    from typing import Any, Callable, Iterator, Optional
+
+    from sentry_conventions._schemas.shared.gen_ai_chat_message import ChatMessage
+    from sentry_conventions._schemas.shared.gen_ai_parts import TextPart
 
 
 import sentry_sdk
 from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
+from sentry_sdk.tracing_utils import _get_value
 from sentry_sdk.utils import (
     capture_internal_exceptions,
     event_from_exception,
@@ -42,6 +47,11 @@ try:
     from cohere import StreamEndStreamedChatResponse
 except ImportError:
     from cohere import StreamedChatResponse_StreamEnd as StreamEndStreamedChatResponse
+
+try:
+    from cohere.v2.client import V2Client
+except ImportError:
+    V2Client = None
 
 
 COLLECTED_CHAT_PARAMS = {
@@ -73,6 +83,17 @@ COLLECTED_PII_CHAT_RESP_ATTRS = {
     "tool_calls": ATTRIBUTE.AI_TOOL_CALLS,
 }
 
+_REQUEST_PARAMS = {
+    "model": ATTRIBUTE.GEN_AI_REQUEST_MODEL,
+    "max_tokens": ATTRIBUTE.GEN_AI_REQUEST_MAX_TOKENS,
+    "temperature": ATTRIBUTE.GEN_AI_REQUEST_TEMPERATURE,
+    "seed": ATTRIBUTE.GEN_AI_REQUEST_SEED,
+    "frequency_penalty": ATTRIBUTE.GEN_AI_REQUEST_FREQUENCY_PENALTY,
+    "presence_penalty": ATTRIBUTE.GEN_AI_REQUEST_PRESENCE_PENALTY,
+    "k": ATTRIBUTE.GEN_AI_REQUEST_TOP_K,
+    "p": ATTRIBUTE.GEN_AI_REQUEST_TOP_P,
+}
+
 
 class CohereIntegration(Integration):
     identifier = "cohere"
@@ -86,6 +107,10 @@ class CohereIntegration(Integration):
         BaseCohere.chat = _wrap_chat(BaseCohere.chat, streaming=False)
         Client.embed = _wrap_embed(Client.embed)
         BaseCohere.chat_stream = _wrap_chat(BaseCohere.chat_stream, streaming=True)
+
+        if V2Client is not None:
+            V2Client.chat = _wrap_chat_v2(V2Client.chat, streaming=False)
+            V2Client.chat_stream = _wrap_chat_v2(V2Client.chat_stream, streaming=True)
 
 
 def _capture_exception(exc: "Any") -> None:
@@ -325,3 +350,145 @@ def _wrap_embed(f: "Callable[..., Any]") -> "Callable[..., Any]":
             return res
 
     return new_embed
+
+
+def _text_parts(content: "Any") -> "list[TextPart]":
+    if isinstance(content, str):
+        return [{"type": "text", "content": content}] if content else []
+
+    parts: "list[TextPart]" = []
+    for block in content or []:
+        text = _get_value(block, "text")
+        if _get_value(block, "type") == "text" and isinstance(text, str):
+            parts.append({"type": "text", "content": text})
+    return parts
+
+
+def _start_chat_span(kwargs: "dict[str, Any]", streaming: bool) -> "Span":
+    model = kwargs.get("model")
+    span = sentry_sdk.start_span(
+        name=f"chat {model}" if model is not None else "chat",
+        attributes={
+            ATTRIBUTE.SENTRY_OP: consts.OP.GEN_AI_CHAT,
+            ATTRIBUTE.SENTRY_ORIGIN: CohereIntegration.origin,
+            ATTRIBUTE.GEN_AI_PROVIDER_NAME: "cohere",
+            ATTRIBUTE.GEN_AI_OPERATION_NAME: "chat",
+            ATTRIBUTE.GEN_AI_RESPONSE_STREAMING: streaming,
+        },
+    )
+
+    with capture_internal_exceptions():
+        for kwarg, attribute in _REQUEST_PARAMS.items():
+            value = kwargs.get(kwarg)
+            if value is not None:
+                span.set_attribute(attribute, value)
+
+        input_messages = kwargs.get("messages")
+        if (
+            isinstance(input_messages, (list, tuple))
+            and sentry_sdk.get_client().options["data_collection"]["gen_ai"]["inputs"]
+        ):
+            system_instructions: "list[TextPart]" = []
+            messages: "list[ChatMessage]" = []
+            for message in input_messages:
+                role = _get_value(message, "role")
+                parts = _text_parts(_get_value(message, "content"))
+                if role == "system":
+                    system_instructions.extend(parts)
+                elif isinstance(role, str):
+                    messages.append({"role": role, "parts": [*parts]})
+            if system_instructions:
+                span.set_attribute(
+                    ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS,
+                    json.dumps(system_instructions),
+                )
+            span.set_attribute(ATTRIBUTE.GEN_AI_INPUT_MESSAGES, json.dumps(messages))
+
+    return span
+
+
+def _set_response_data(
+    span: "Span",
+    usage: "Any",
+    response_id: "Optional[str]" = None,
+    finish_reason: "Optional[str]" = None,
+    content: "Any" = None,
+) -> None:
+    if response_id is not None:
+        span.set_attribute(ATTRIBUTE.GEN_AI_RESPONSE_ID, response_id)
+    if finish_reason is not None:
+        span.set_attribute(ATTRIBUTE.GEN_AI_RESPONSE_FINISH_REASONS, finish_reason)
+
+    tokens = _get_value(usage, "billed_units") or _get_value(usage, "tokens")
+    input_tokens = _get_value(tokens, "input_tokens")
+    if input_tokens is not None:
+        span.set_attribute(ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS, int(input_tokens))
+    output_tokens = _get_value(tokens, "output_tokens")
+    if output_tokens is not None:
+        span.set_attribute(ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS, int(output_tokens))
+
+    parts = _text_parts(content)
+    if (
+        parts
+        and sentry_sdk.get_client().options["data_collection"]["gen_ai"]["outputs"]
+    ):
+        message: "ChatMessage" = {"role": "assistant", "parts": [*parts]}
+        span.set_attribute(ATTRIBUTE.GEN_AI_OUTPUT_MESSAGES, json.dumps([message]))
+
+
+def _wrap_chat_v2(f: "Callable[..., Any]", streaming: bool) -> "Callable[..., Any]":
+    @wraps(f)
+    def new_chat(*args: "Any", **kwargs: "Any") -> "Any":
+        if (
+            sentry_sdk.get_client().get_integration(CohereIntegration) is None
+            or sentry_sdk.get_current_scope()._agent_framework_chat_generation_entered
+        ):
+            return f(*args, **kwargs)
+
+        if streaming:
+            return _iterate_v2_stream(f(*args, **kwargs), kwargs)
+
+        with _start_chat_span(kwargs, streaming=False) as span:
+            try:
+                res = f(*args, **kwargs)
+            except Exception as e:
+                with capture_internal_exceptions():
+                    _capture_exception(e)
+                raise
+
+            with capture_internal_exceptions():
+                _set_response_data(
+                    span, res.usage, res.id, res.finish_reason, res.message.content
+                )
+            return res
+
+    return new_chat
+
+
+def _iterate_v2_stream(
+    stream: "Iterator[Any]", kwargs: "dict[str, Any]"
+) -> "Iterator[Any]":
+    span = _start_chat_span(kwargs, streaming=True)
+    usage = response_id = finish_reason = None
+    text = ""
+
+    try:
+        for event in stream:
+            with capture_internal_exceptions():
+                if event.type == "message-start":
+                    response_id = event.id
+                elif event.type == "content-delta":
+                    text += event.delta.message.content.text or ""
+                elif event.type == "message-end":
+                    finish_reason = event.delta.finish_reason
+                    usage = event.delta.usage
+            yield event
+    except Exception as e:
+        with capture_internal_exceptions():
+            _capture_exception(e)
+        span.status = SpanStatus.ERROR
+        raise
+    finally:
+        with capture_internal_exceptions():
+            _set_response_data(span, usage, response_id, finish_reason, text)
+        span.end()
