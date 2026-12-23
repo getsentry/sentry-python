@@ -15,12 +15,10 @@ def mongo_server():
     server = MockupDB(verbose=True)
     server.autoresponds("ismaster", maxWireVersion=9)
     server.run()
-    server.autoresponds(
-        {"find": "test_collection"}, cursor={"id": 123, "firstBatch": []}
-    )
+    server.autoresponds({"find": "test_collection"}, cursor={"id": 0, "firstBatch": []})
     # Find query changed somewhere between PyMongo 3.1 and 3.12.
     # This line is to respond to "find" queries sent by old PyMongo the same way it's done above.
-    server.autoresponds(OpQuery({"foobar": 1}), cursor={"id": 123, "firstBatch": []})
+    server.autoresponds(OpQuery({"foobar": 1}), cursor={"id": 0, "firstBatch": []})
     server.autoresponds({"insert": "test_collection"}, ok=1)
     server.autoresponds({"insert": "erroneous"}, ok=0, errmsg="test error")
     yield server
@@ -59,9 +57,9 @@ def test_segment(
     )
     items = capture_items("span")
 
-    connection = MongoClient(mongo_server.uri)
-
-    with sentry_sdk.start_span(name="test_segment"):
+    with MongoClient(mongo_server.uri) as connection, sentry_sdk.start_span(
+        name="test_segment"
+    ):
         list(
             connection["test_db"]["test_collection"].find({"foobar": 1})
         )  # force query execution
@@ -134,11 +132,10 @@ def test_breadcrumbs(
     )
     items = capture_items("event")
 
-    connection = MongoClient(mongo_server.uri)
-
-    list(
-        connection["test_db"]["test_collection"].find({"foobar": 1})
-    )  # force query execution
+    with MongoClient(mongo_server.uri) as connection:
+        list(
+            connection["test_db"]["test_collection"].find({"foobar": 1})
+        )  # force query execution
     capture_message("hi")
 
     event = items[0].payload
@@ -468,9 +465,9 @@ def test_span_origin(sentry_init, capture_items, mongo_server):
     )
     items = capture_items("span")
 
-    connection = MongoClient(mongo_server.uri)
-
-    with sentry_sdk.start_span(name="test_segment"):
+    with MongoClient(mongo_server.uri) as connection, sentry_sdk.start_span(
+        name="test_segment"
+    ):
         list(
             connection["test_db"]["test_collection"].find({"foobar": 1})
         )  # force query execution
@@ -490,9 +487,9 @@ def test_status_on_success(sentry_init, capture_items, mongo_server):
     )
     items = capture_items("span")
 
-    connection = MongoClient(mongo_server.uri)
-
-    with sentry_sdk.start_span(name="test_segment"):
+    with MongoClient(mongo_server.uri) as connection, sentry_sdk.start_span(
+        name="test_segment"
+    ):
         connection["test_db"]["test_collection"].insert_one({"foo": 1})
     sentry_sdk.flush()
 
@@ -510,9 +507,9 @@ def test_status_on_failure(sentry_init, capture_items, mongo_server):
     )
     items = capture_items("span")
 
-    connection = MongoClient(mongo_server.uri)
-
-    with sentry_sdk.start_span(name="test_segment"):
+    with MongoClient(mongo_server.uri) as connection, sentry_sdk.start_span(
+        name="test_segment"
+    ):
         try:
             connection["test_db"]["erroneous"].insert_many([{"bar": 3}])
             pytest.fail("Request should raise")
@@ -536,9 +533,9 @@ def test_binary_in_query(sentry_init, capture_items, mongo_server):
     )
     items = capture_items("span")
 
-    connection = MongoClient(mongo_server.uri)
-
-    with sentry_sdk.start_span(name="test_segment"):
+    with MongoClient(mongo_server.uri) as connection, sentry_sdk.start_span(
+        name="test_segment"
+    ):
         list(
             connection["test_db"]["test_collection"].find({"data": Binary(b"abc", 0)})
         )  # force query execution
