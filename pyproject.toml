@@ -154,7 +154,6 @@ filterwarnings = [
     "ignore:The model '.*' is deprecated and will reach end-of-life:DeprecationWarning:sentry_sdk\\.integrations\\.anthropic",
     "ignore:coroutine 'patch_loop_close\\.<locals>\\._flush' was never awaited:RuntimeWarning",
     "ignore:Unclosed MongoClient:ResourceWarning",
-    "ignore:unclosed database in <sqlite3\\.Connection:ResourceWarning",
 ]
 
 [tool.pytest-watch]
