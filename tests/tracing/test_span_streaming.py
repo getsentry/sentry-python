@@ -1987,3 +1987,28 @@ def test_ignore_spans_top_level(
         assert len(spans) == 1
         (span,) = spans
         assert span["name"] == name
+
+
+def test_lone_surrogates_in_span_name_are_replaced(sentry_init, capture_items):
+    """Lone surrogates in span names are replaced in the span payload.
+
+    Span attributes go through serialize_attribute, which already replaces
+    lone surrogates; the name did not. json.dumps writes lone surrogates
+    as escape sequences, which Relay rejects, dropping the whole span item.
+    """
+    sentry_init(traces_sample_rate=1.0)
+
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name="segment"):
+        with sentry_sdk.start_span(name="bad\udcffname"):
+            pass
+
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+
+    assert len(spans) == 2
+    child, segment = spans
+
+    assert child["name"] == "bad\ufffdname"
+    assert segment["name"] == "segment"
