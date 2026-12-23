@@ -111,6 +111,8 @@ class CohereIntegration(Integration):
         if V2Client is not None:
             V2Client.chat = _wrap_chat_v2(V2Client.chat, streaming=False)
             V2Client.chat_stream = _wrap_chat_v2(V2Client.chat_stream, streaming=True)
+            if hasattr(V2Client, "embed"):
+                V2Client.embed = _wrap_embed_v2(V2Client.embed)
 
 
 def _capture_exception(exc: "Any") -> None:
@@ -492,3 +494,47 @@ def _iterate_v2_stream(
         with capture_internal_exceptions():
             _set_response_data(span, usage, response_id, finish_reason, text)
         span.end()
+
+
+def _wrap_embed_v2(f: "Callable[..., Any]") -> "Callable[..., Any]":
+    @wraps(f)
+    def new_embed(*args: "Any", **kwargs: "Any") -> "Any":
+        if sentry_sdk.get_client().get_integration(CohereIntegration) is None:
+            return f(*args, **kwargs)
+
+        model = kwargs.get("model")
+        with sentry_sdk.start_span(
+            name=f"embeddings {model}" if model is not None else "embeddings",
+            attributes={
+                ATTRIBUTE.SENTRY_OP: consts.OP.GEN_AI_EMBEDDINGS,
+                ATTRIBUTE.SENTRY_ORIGIN: CohereIntegration.origin,
+                ATTRIBUTE.GEN_AI_PROVIDER_NAME: "cohere",
+                ATTRIBUTE.GEN_AI_OPERATION_NAME: "embeddings",
+            },
+        ) as span:
+            with capture_internal_exceptions():
+                if model is not None:
+                    span.set_attribute(ATTRIBUTE.GEN_AI_REQUEST_MODEL, model)
+                texts = kwargs.get("texts")
+                if (
+                    texts
+                    and sentry_sdk.get_client().options["data_collection"]["gen_ai"][
+                        "inputs"
+                    ]
+                ):
+                    span.set_attribute(
+                        ATTRIBUTE.GEN_AI_EMBEDDINGS_INPUT, json.dumps(texts)
+                    )
+
+            try:
+                res = f(*args, **kwargs)
+            except Exception as e:
+                with capture_internal_exceptions():
+                    _capture_exception(e)
+                raise
+
+            with capture_internal_exceptions():
+                _set_response_data(span, res.meta)
+            return res
+
+    return new_embed

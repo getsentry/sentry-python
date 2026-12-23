@@ -833,6 +833,7 @@ def test_chat_v2(sentry_init, capture_items, inputs, outputs, streaming):
     [
         ("chat", {"messages": [{"role": "user", "content": "Hello"}]}),
         ("chat_stream", {"messages": [{"role": "user", "content": "Hello"}]}),
+        ("embed", {"texts": ["Hello"], "input_type": "search_document"}),
     ],
 )
 def test_bad_call_v2(sentry_init, capture_items, method, kwargs):
@@ -854,3 +855,43 @@ def test_bad_call_v2(sentry_init, capture_items, method, kwargs):
     sentry_sdk.flush()
     (span,) = (item.payload for item in items if item.type == "span")
     assert span["status"] == "error"
+
+
+@requires_v2
+@pytest.mark.parametrize("inputs", [True, False])
+def test_embed_v2(sentry_init, capture_items, inputs):
+    sentry_init(
+        integrations=[CohereIntegration()],
+        traces_sample_rate=1.0,
+        data_collection={"gen_ai": {"inputs": inputs}},
+    )
+    items = capture_items("span")
+
+    response = {
+        "id": "some-id",
+        "embeddings": {"float": [[1.0, 2.0, 3.0]]},
+        "meta": {"billed_units": {"input_tokens": 10}},
+    }
+    http_response = httpx.Response(200, json=response)
+    with mock.patch.object(HTTPXClient, "request", return_value=http_response):
+        result = ClientV2(api_key="z").embed(
+            model="some-model", texts=["Hello"], input_type="search_document"
+        )
+    assert result.id == "some-id"
+
+    sentry_sdk.flush()
+    (span,) = (item.payload for item in items)
+    attributes = span["attributes"]
+
+    assert span["name"] == "embeddings some-model"
+    assert attributes[ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_EMBEDDINGS
+    assert attributes[ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.cohere"
+    assert attributes[ATTRIBUTE.GEN_AI_PROVIDER_NAME] == "cohere"
+    assert attributes[ATTRIBUTE.GEN_AI_OPERATION_NAME] == "embeddings"
+    assert attributes[ATTRIBUTE.GEN_AI_REQUEST_MODEL] == "some-model"
+    assert attributes[ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 10
+
+    if inputs:
+        assert attributes[ATTRIBUTE.GEN_AI_EMBEDDINGS_INPUT] == '["Hello"]'
+    else:
+        assert ATTRIBUTE.GEN_AI_EMBEDDINGS_INPUT not in attributes
