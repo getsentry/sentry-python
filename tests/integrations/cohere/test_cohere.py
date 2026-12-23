@@ -828,20 +828,29 @@ def test_chat_v2(sentry_init, capture_items, inputs, outputs, streaming):
 
 
 @requires_v2
-def test_bad_chat_stream_v2(sentry_init, capture_items):
+@pytest.mark.parametrize(
+    "method, kwargs",
+    [
+        ("chat", {"messages": [{"role": "user", "content": "Hello"}]}),
+        ("chat_stream", {"messages": [{"role": "user", "content": "Hello"}]}),
+    ],
+)
+def test_bad_call_v2(sentry_init, capture_items, method, kwargs):
     sentry_init(
         integrations=[CohereIntegration()],
         traces_sample_rate=1.0,
     )
-    items = capture_items("span")
+    items = capture_items("event", "span")
 
-    client = ClientV2(api_key="z")
-    messages = [{"role": "user", "content": "Hello"}]
-    error = httpx.HTTPError("API rate limit reached")
-    with mock.patch.object(HTTPXClient, "send", side_effect=error):
+    call = getattr(ClientV2(api_key="z"), method)
+    fail = mock.Mock(side_effect=httpx.HTTPError("API rate limit reached"))
+    with mock.patch.multiple(HTTPXClient, request=fail, send=fail):
         with pytest.raises(httpx.HTTPError):
-            list(client.chat_stream(model="some-model", messages=messages))
+            list(call(model="some-model", **kwargs))
+
+    (event,) = (item.payload for item in items if item.type == "event")
+    assert event["level"] == "error"
 
     sentry_sdk.flush()
-    (span,) = (item.payload for item in items)
+    (span,) = (item.payload for item in items if item.type == "span")
     assert span["status"] == "error"

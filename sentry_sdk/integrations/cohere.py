@@ -449,7 +449,12 @@ def _wrap_chat_v2(f: "Callable[..., Any]", streaming: bool) -> "Callable[..., An
             return _iterate_v2_stream(f(*args, **kwargs), kwargs)
 
         with _start_chat_span(kwargs, streaming=False) as span:
-            res = f(*args, **kwargs)
+            try:
+                res = f(*args, **kwargs)
+            except Exception as e:
+                with capture_internal_exceptions():
+                    _capture_exception(e)
+                raise
 
             with capture_internal_exceptions():
                 _set_response_data(
@@ -478,7 +483,9 @@ def _iterate_v2_stream(
                     finish_reason = event.delta.finish_reason
                     usage = event.delta.usage
             yield event
-    except Exception:
+    except Exception as e:
+        with capture_internal_exceptions():
+            _capture_exception(e)
         span.status = SpanStatus.ERROR
         raise
     finally:
