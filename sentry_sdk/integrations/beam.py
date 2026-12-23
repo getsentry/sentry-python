@@ -4,7 +4,7 @@ from functools import wraps
 from typing import TYPE_CHECKING
 
 import sentry_sdk
-from sentry_sdk.integrations import Integration, _check_minimum_version
+from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
 from sentry_sdk.integrations.logging import ignore_logger_for_events
 from sentry_sdk.utils import (
     capture_internal_exceptions,
@@ -13,6 +13,12 @@ from sentry_sdk.utils import (
     parse_version,
     reraise,
 )
+
+try:
+    from apache_beam import __version__ as BEAM_VERSION  # type: ignore
+    from apache_beam.transforms.core import DoFn, ParDo  # type: ignore
+except ImportError:
+    raise DidNotEnable("Apache Beam not installed")
 
 if TYPE_CHECKING:
     from typing import Any, Callable, Iterator, NoReturn, TypeVar
@@ -33,9 +39,6 @@ class BeamIntegration(Integration):
 
     @staticmethod
     def setup_once() -> None:
-        from apache_beam import __version__ as BEAM_VERSION  # type: ignore  # noqa: PLC0415
-        from apache_beam.transforms.core import DoFn, ParDo  # type: ignore  # noqa: PLC0415
-
         version = parse_version(BEAM_VERSION)
         _check_minimum_version(BeamIntegration, version)
 
