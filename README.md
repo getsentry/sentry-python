@@ -87,7 +87,7 @@ Sentry integrates with a ton of popular Python libraries and frameworks, includi
 
 ### From `2.x` to `3.x`
 
-If you're using the older `1.x` version of the SDK, now's the time to upgrade to `2.x`. It includes significant upgrades and new features. Check our [migration guide](https://docs.sentry.io/platforms/python/migration/2.x-to-3.x) for assistance.
+If you're using the older `2.x` version of the SDK, now's the time to upgrade to `3.x`. It includes significant upgrades and new features. Check our [migration guide](https://docs.sentry.io/platforms/python/migration/2.x-to-3.x) for assistance.
 
 ### From `raven-python`
 
