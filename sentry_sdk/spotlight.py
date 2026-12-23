@@ -4,11 +4,12 @@ import os
 import sys
 import time
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 import urllib3
 
 if TYPE_CHECKING:
-    from typing import Any, Dict, Optional
+    from typing import Any, Dict, Optional, Tuple
 
 from sentry_sdk.envelope import Envelope
 from sentry_sdk.utils import (
@@ -29,8 +30,7 @@ class SpotlightClient:
     A client for sending envelopes to Sentry Spotlight.
 
     Implements exponential backoff retry logic per the SDK spec:
-    - Logs error at least once when server is unreachable
-    - Does not log for every failed envelope
+    - Logs a warning when the server becomes unreachable, then stays quiet until it's back
     - Uses exponential backoff to avoid hammering an unavailable server
     - Never blocks normal Sentry operation
     """
@@ -39,11 +39,26 @@ class SpotlightClient:
     INITIAL_RETRY_DELAY = 1.0  # Start with 1 second
     MAX_RETRY_DELAY = 60.0  # Max 60 seconds
 
+    # Requests run on the app's thread, so a server that hangs must not hold it for long
+    TIMEOUT = 2.0
+
     def __init__(self, url: str) -> None:
         self.url = url
-        self.http = urllib3.PoolManager()
+        self.http = urllib3.PoolManager(
+            timeout=urllib3.Timeout(total=self.TIMEOUT), retries=False
+        )
+        self._address: "Optional[Tuple[Optional[str], int]]" = None
+        try:
+            parsed = urlsplit(url)
+            default_port = 443 if parsed.scheme == "https" else 80
+            self._address = (parsed.hostname, parsed.port or default_port)
+        except ValueError:
+            pass  # Sending fails and logs why
         self._retry_delay = self.INITIAL_RETRY_DELAY
         self._last_error_time: float = 0.0
+
+    def is_spotlight_address(self, host: str, port: "Optional[int]") -> bool:
+        return self._address == (host, port)
 
     def capture_envelope(self, envelope: "Envelope") -> None:
         # Check if we're in backoff period - skip sending to avoid blocking
@@ -69,19 +84,15 @@ class SpotlightClient:
             self._retry_delay = self.INITIAL_RETRY_DELAY
             self._last_error_time = 0.0
         except Exception as e:
+            is_first_failure = self._last_error_time == 0
             self._last_error_time = time.time()
 
-            # Increase backoff delay exponentially first, so logged value matches actual wait
+            # Increase backoff delay exponentially
             self._retry_delay = min(self._retry_delay * 2, self.MAX_RETRY_DELAY)
 
-            # Log error once per backoff cycle (we skip sends during backoff, so only one failure per cycle)
-            sentry_logger.warning(
-                "Failed to send envelope to Spotlight at %s: %s. "
-                "Will retry after %.1f seconds.",
-                self.url,
-                e,
-                self._retry_delay,
-            )
+            if is_first_failure:
+                # Unlike the SDK's own logger, this one also prints without debug mode
+                logger.warning("Failed to send envelope to %s: %s", self.url, e)
 
 
 def _resolve_spotlight_url(
@@ -95,7 +106,7 @@ def _resolve_spotlight_url(
 
     Returns the resolved URL string, or None if Spotlight should be disabled.
     """
-    spotlight_env_value = os.environ.get("SENTRY_SPOTLIGHT")
+    spotlight_env_value = os.environ.get("SENTRY_SPOTLIGHT", "").strip()
 
     # Parse env var to determine if it's a boolean or URL
     spotlight_from_env: "Optional[bool]" = None
