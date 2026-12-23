@@ -11,6 +11,15 @@ import sentry_sdk
 from sentry_sdk.consts import OP
 from sentry_sdk.integrations.cohere import CohereIntegration
 
+try:
+    from cohere import ClientV2
+except ImportError:
+    ClientV2 = None
+
+requires_v2 = pytest.mark.skipif(
+    ClientV2 is None, reason="This version of Cohere has no ClientV2"
+)
+
 
 def test_nonstreaming_chat(
     sentry_init,
@@ -731,3 +740,108 @@ def test_embed_data_collection(
         assert "hello" in str(attributes[ATTRIBUTE.AI_INPUT_MESSAGES])
     else:
         assert ATTRIBUTE.AI_INPUT_MESSAGES not in attributes
+
+
+@requires_v2
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("inputs, outputs", [(True, False), (False, True)])
+def test_chat_v2(sentry_init, capture_items, inputs, outputs, streaming):
+    sentry_init(
+        integrations=[CohereIntegration()],
+        traces_sample_rate=1.0,
+        data_collection={"gen_ai": {"inputs": inputs, "outputs": outputs}},
+    )
+    items = capture_items("span")
+
+    request = {
+        "model": "some-model",
+        "messages": [
+            {"role": "system", "content": "Be brief."},
+            {"role": "user", "content": "Hello"},
+        ],
+        "k": 3,
+        "p": 0.8,
+    }
+    usage = {"billed_units": {"input_tokens": 20, "output_tokens": 10}}
+    response = {
+        "id": "some-id",
+        "message": {"content": [{"type": "text", "text": "Hi there"}]},
+        "finish_reason": "COMPLETE",
+        "usage": usage,
+    }
+    events = [
+        {"type": "message-start", "id": "some-id"},
+        {"type": "content-delta", "delta": {"message": {"content": {"text": "Hi "}}}},
+        {"type": "content-delta", "delta": {"message": {"content": {"text": "there"}}}},
+        {"type": "message-end", "delta": {"finish_reason": "COMPLETE", "usage": usage}},
+    ]
+
+    client = ClientV2(api_key="z")
+    if streaming:
+        http_response = httpx.Response(
+            200,
+            headers={"Content-Type": "text/event-stream"},
+            text="".join(f"data: {json.dumps(event)}\n\n" for event in events),
+        )
+        with mock.patch.object(HTTPXClient, "send", return_value=http_response):
+            assert len(list(client.chat_stream(**request))) == len(events)
+    else:
+        http_response = httpx.Response(200, json=response)
+        with mock.patch.object(HTTPXClient, "request", return_value=http_response):
+            assert client.chat(**request).id == "some-id"
+
+    sentry_sdk.flush()
+    (span,) = (item.payload for item in items)
+    attributes = span["attributes"]
+
+    assert span["name"] == "chat some-model"
+    assert attributes[ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT
+    assert attributes[ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.cohere"
+    assert attributes[ATTRIBUTE.GEN_AI_PROVIDER_NAME] == "cohere"
+    assert attributes[ATTRIBUTE.GEN_AI_OPERATION_NAME] == "chat"
+    assert attributes[ATTRIBUTE.GEN_AI_REQUEST_MODEL] == "some-model"
+    assert attributes[ATTRIBUTE.GEN_AI_REQUEST_TOP_K] == 3
+    assert attributes[ATTRIBUTE.GEN_AI_REQUEST_TOP_P] == 0.8
+    assert attributes[ATTRIBUTE.GEN_AI_RESPONSE_STREAMING] is streaming
+    assert attributes[ATTRIBUTE.GEN_AI_RESPONSE_ID] == "some-id"
+    assert attributes[ATTRIBUTE.GEN_AI_RESPONSE_FINISH_REASONS] == "COMPLETE"
+    assert attributes[ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 20
+    assert attributes[ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 10
+
+    if inputs:
+        assert json.loads(attributes[ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS]) == [
+            {"type": "text", "content": "Be brief."}
+        ]
+        assert json.loads(attributes[ATTRIBUTE.GEN_AI_INPUT_MESSAGES]) == [
+            {"role": "user", "parts": [{"type": "text", "content": "Hello"}]}
+        ]
+    else:
+        assert ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS not in attributes
+        assert ATTRIBUTE.GEN_AI_INPUT_MESSAGES not in attributes
+
+    if outputs:
+        assert json.loads(attributes[ATTRIBUTE.GEN_AI_OUTPUT_MESSAGES]) == [
+            {"role": "assistant", "parts": [{"type": "text", "content": "Hi there"}]}
+        ]
+    else:
+        assert ATTRIBUTE.GEN_AI_OUTPUT_MESSAGES not in attributes
+
+
+@requires_v2
+def test_bad_chat_stream_v2(sentry_init, capture_items):
+    sentry_init(
+        integrations=[CohereIntegration()],
+        traces_sample_rate=1.0,
+    )
+    items = capture_items("span")
+
+    client = ClientV2(api_key="z")
+    messages = [{"role": "user", "content": "Hello"}]
+    error = httpx.HTTPError("API rate limit reached")
+    with mock.patch.object(HTTPXClient, "send", side_effect=error):
+        with pytest.raises(httpx.HTTPError):
+            list(client.chat_stream(model="some-model", messages=messages))
+
+    sentry_sdk.flush()
+    (span,) = (item.payload for item in items)
+    assert span["status"] == "error"
