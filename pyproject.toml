@@ -149,9 +149,22 @@ markers = [
 ]
 filterwarnings = [
     "error:::sentry_sdk\\b",
+    "error::ResourceWarning",
     "error::pytest.PytestUnraisableExceptionWarning",
     "ignore:pkg_resources is deprecated as an API::sentry_sdk\\.utils",
     "ignore:coroutine 'patch_loop_close\\.<locals>\\._flush' was never awaited:RuntimeWarning",
+    "ignore:Unclosed <MemoryObject(Send|Receive)Stream:ResourceWarning",
+    "ignore:unclosed file <_io\\.BufferedReader name='.*photo\\.jpg':ResourceWarning",
+    "ignore:unclosed file <_io\\.BufferedReader name='.*django/asgi/image\\.png':ResourceWarning",
+    "ignore:unclosed <socket\\.socket:ResourceWarning",
+    "ignore:Implicitly cleaning up <HTTPError:ResourceWarning",
+    "ignore:unclosed event loop <_UnixSelectorEventLoop:ResourceWarning",
+    "ignore:unclosed Connection <fakeredis\\.aioredis\\.FakeConnection:ResourceWarning",
+    "ignore:unclosed file <_io\\.TextIOWrapper name='.*celery-beat-.*\\.pid':ResourceWarning",
+    "ignore:unclosed file <_io\\.TextIOWrapper name='.*/stdout':ResourceWarning",
+    "ignore:unclosed file <_io\\.TextIOWrapper name='.*sentry_aws_lambda_tests_sam_debug\\.log':ResourceWarning",
+    "ignore:unclosed file <_io\\.TextIOWrapper name='.*/ray_test_.*/logs/.*':ResourceWarning",
+    "ignore:subprocess [0-9]+ is still running:ResourceWarning",
 ]
 
 [tool.pytest-watch]
