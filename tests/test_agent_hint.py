@@ -19,11 +19,12 @@ def run_app(tmp_path, monkeypatch, capsys):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(sentry_sdk._agent_hint, "_hints_at_exit", [])
     monkeypatch.setattr(sentry_sdk._agent_hint, "_exit_hook_registered", False)
+    monkeypatch.setattr(sentry_sdk._agent_hint, "_sentry_logger_used", False)
     at_exit = []
     monkeypatch.setattr(sentry_sdk._agent_hint.atexit, "register", at_exit.append)
     app = tmp_path / "app.py"
 
-    def run(env, init_args="", before_run=None, inits=1, dsn=AGENT_HINT_DSN):
+    def run(env, init_args="", before_run=None, inits=1, dsn=AGENT_HINT_DSN, body=""):
         for name, value in env.items():
             monkeypatch.setenv(name, value)
         init = f"sentry_sdk.init(dsn={dsn!r}, {init_args})\n"
@@ -31,7 +32,7 @@ def run_app(tmp_path, monkeypatch, capsys):
             "import sentry_sdk\n"
             "from sentry_sdk.integrations.logging import LoggingIntegration\n"
         )
-        app.write_text(imports + init * inits)
+        app.write_text(imports + init * inits + body)
         if before_run:
             before_run(app)
 
@@ -119,6 +120,37 @@ def test_coding_agent_hint(run_app, env, init_args, hint):
 
     assert f"[sentry] {hint}" in printed
     assert SETUP_CHECKLIST_PATH in printed
+
+
+@pytest.mark.skipif(
+    sys.version_info < (3, 9), reason="Python < 3.9 hits an early return"
+)
+@pytest.mark.parametrize(
+    "env, init_args, hint",
+    [
+        ({"CLAUDECODE": "1"}, "traces_sample_rate=0.1", None),
+        ({"AI_AGENT": "codex"}, "traces_sample_rate=0.1", None),
+        (
+            {"CLAUDECODE": "1"},
+            "traces_sample_rate=0",
+            "Sentry will get errors from this app but not the request trace around them. The checklist shows what to change.",
+        ),
+        (
+            {"AI_AGENT": "codex"},
+            "traces_sample_rate=0",
+            "Tracing is off, so Sentry gets errors and logs but no traces.",
+        ),
+    ],
+)
+def test_coding_agent_hint_counts_sentry_logger_logs(run_app, env, init_args, hint):
+    # Keep the test offline; the hint only needs to see the call.
+    init_args += ", before_send_log=lambda log, hint: None, send_client_reports=False"
+    printed = run_app(env, init_args, body='sentry_sdk.logger.info("job done")\n')
+
+    if hint is None:
+        assert "[sentry]" not in printed
+    else:
+        assert f"[sentry] {hint}" in printed
 
 
 @pytest.mark.skipif(
