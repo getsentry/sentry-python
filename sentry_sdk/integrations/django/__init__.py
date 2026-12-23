@@ -792,6 +792,8 @@ def install_sql_hook() -> None:
             attributes=db_attributes,
         ) as span:
             result = real_execute(self, sql, params)
+            if span is None:
+                return result
 
             with capture_internal_exceptions():
                 add_query_source(span)
@@ -816,6 +818,8 @@ def install_sql_hook() -> None:
             attributes=db_attributes,
         ) as span:
             result = real_executemany(self, sql, param_list)
+            if span is None:
+                return result
 
             with capture_internal_exceptions():
                 add_query_source(span)
