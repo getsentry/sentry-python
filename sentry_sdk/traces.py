@@ -193,6 +193,8 @@ class Span:
         "_baggage",
         "_sample_rand",
         "_sample_rate",
+        "_sampled",
+        "_unsampled_reason",
         "_continuous_profile",
     )
 
@@ -212,6 +214,8 @@ class Span:
         sample_rate: "Optional[float]" = None,
         sample_rand: "Optional[float]" = None,
         links: "Optional[list[SpanLink]]" = None,
+        sampled: "Optional[bool]" = True,
+        unsampled_reason: "Optional[str]" = None,
     ):
         self._name: str = name
         self._active: bool = active
@@ -238,6 +242,10 @@ class Span:
         self._baggage = baggage
         self._sample_rand = sample_rand
         self._sample_rate = sample_rate
+
+        # A span that isn't sampled is recorded for Spotlight only
+        self._sampled = sampled
+        self._unsampled_reason = unsampled_reason
 
         self._start_timestamp_monotonic_ns: "Optional[int]" = None
 
@@ -377,8 +385,26 @@ class Span:
         if not client.is_active():
             return
 
-        # Finally, queue the span for sending to Sentry
+        self._record_unsampled()
+
+        # Finally, queue the span for sending to Sentry, or only to Spotlight if
+        # it isn't sampled
         self._scope._capture_span(self)
+
+    def _record_unsampled(self) -> None:
+        if self._unsampled_reason is None:
+            return
+
+        client = sentry_sdk.get_client()
+        if client.is_active() and client.transport:
+            logger.debug(
+                f"[Tracing] Discarding span because sampled=False (reason: {self._unsampled_reason})"
+            )
+            client.transport.record_lost_event(
+                reason=self._unsampled_reason,
+                data_category="span",
+                quantity=1,
+            )
 
     def get_attributes(self) -> "Attributes":
         return self._attributes
@@ -456,7 +482,7 @@ class Span:
 
     @property
     def sampled(self) -> "Optional[bool]":
-        return True
+        return self._sampled
 
     @property
     def start_timestamp(self) -> "Optional[datetime]":
@@ -544,7 +570,7 @@ class Span:
             self.set_attribute(ATTRIBUTE.SENTRY_PROFILER_ID, profiler_id)
 
     def _start_profile(self) -> None:
-        if not self._is_segment():
+        if not self._is_segment() or not self.sampled:
             return
 
         try_autostart_continuous_profiler()
@@ -598,11 +624,7 @@ class Span:
 
 
 class NoOpSpan(Span):
-    __slots__ = (
-        "_sampled",
-        "_finished",
-        "_unsampled_reason",
-    )
+    __slots__ = ("_finished",)
 
     def __init__(
         self,
@@ -672,17 +694,7 @@ class NoOpSpan(Span):
         if self._finished:
             return
 
-        if self._unsampled_reason is not None:
-            client = sentry_sdk.get_client()
-            if client.is_active() and client.transport:
-                logger.debug(
-                    f"[Tracing] Discarding span because sampled=False (reason: {self._unsampled_reason})"
-                )
-                client.transport.record_lost_event(
-                    reason=self._unsampled_reason,
-                    data_category="span",
-                    quantity=1,
-                )
+        self._record_unsampled()
 
         if self._scope and hasattr(self, "_previous_span_on_scope"):
             with capture_internal_exceptions():
@@ -746,10 +758,6 @@ class NoOpSpan(Span):
     @property
     def active(self) -> bool:
         return True
-
-    @property
-    def sampled(self) -> "Optional[bool]":
-        return self._sampled
 
     @property
     def start_timestamp(self) -> "Optional[datetime]":

@@ -150,6 +150,7 @@ class BaseClient:
     """
 
     spotlight: "Optional[SpotlightClient]" = None
+    spotlight_span_batcher: "Optional[SpanBatcher]" = None
 
     def __init__(self, options: "Optional[Dict[str, Any]]" = None) -> None:
         if options is None:
@@ -327,9 +328,12 @@ class _Client(BaseClient):
     def _init_impl(self) -> None:
         old_debug = _client_init_debug.get(False)
 
-        def _capture_envelope(envelope: "Envelope") -> None:
+        def _capture_spotlight_envelope(envelope: "Envelope") -> None:
             if self.spotlight is not None:
                 self.spotlight.capture_envelope(envelope)
+
+        def _capture_envelope(envelope: "Envelope") -> None:
+            _capture_spotlight_envelope(envelope)
             if self.transport is not None:
                 self.transport.capture_envelope(envelope)
 
@@ -388,6 +392,14 @@ class _Client(BaseClient):
                 capture_func=_capture_envelope,
                 record_lost_func=_record_lost_event,
             )
+
+            if self.spotlight is not None:
+                # Unsampled spans, which only Spotlight gets. Not reported as
+                # lost, since the span itself reports its sampling outcome.
+                self.spotlight_span_batcher = SpanBatcher(
+                    capture_func=_capture_spotlight_envelope,
+                    record_lost_func=lambda **_kwargs: None,
+                )
 
             max_request_body_size = ("always", "never", "small", "medium")
             if self.options["max_request_body_size"] not in max_request_body_size:
@@ -737,7 +749,8 @@ class _Client(BaseClient):
 
         is_checkin = event_opt.get("type") == "check_in"
 
-        if not is_checkin and not self._should_sample_error(event, hint):
+        sampled = is_checkin or self._should_sample_error(event, hint)
+        if not sampled and self.spotlight is None:
             return None
 
         attachments = hint.get("attachments")
@@ -765,10 +778,12 @@ class _Client(BaseClient):
 
         return_value = None
         if self.spotlight:
+            # Spotlight gets every event, whatever the sample rate
             self.spotlight.capture_envelope(envelope)
-            return_value = event_id
+            if sampled:
+                return_value = event_id
 
-        if self.transport is not None:
+        if sampled and self.transport is not None:
             self.transport.capture_envelope(envelope)
             return_value = event_id
 
@@ -876,7 +891,11 @@ class _Client(BaseClient):
             # We need a reference to the segment span in the batcher to populate
             # the dynamic sampling context (DSC)
             serialized["_segment_span"] = telemetry._segment  # type: ignore
-            batcher = self.span_batcher
+            batcher = (
+                self.span_batcher
+                if telemetry.sampled  # type: ignore[union-attr]
+                else self.spotlight_span_batcher
+            )
 
         if batcher is not None:
             batcher.add(serialized)  # type: ignore
@@ -931,7 +950,12 @@ class _Client(BaseClient):
     def _batchers(self) -> "tuple[Any, ...]":
         return tuple(
             b
-            for b in (self.log_batcher, self.metrics_batcher, self.span_batcher)
+            for b in (
+                self.log_batcher,
+                self.metrics_batcher,
+                self.span_batcher,
+                self.spotlight_span_batcher,
+            )
             if b is not None
         )
 
