@@ -471,7 +471,7 @@ class _Client(BaseClient):
             event_ = scope.apply_to_event(event, hint, self.options)
 
             # one of the event/error processors returned None or raised;
-            # the client report is recorded in Scope._drop
+            # the client report is recorded in Scope.run_{error,event}_processors
             if event_ is None:
                 return None
 
