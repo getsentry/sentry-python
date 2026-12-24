@@ -94,6 +94,21 @@ sentry_sdk.init(
 - (deps) Update getsentry/craft action to v3.14.1 by @renovate in [#8398](https://github.com/getsentry/sentry-python/pull/8398)
 - (dev) Replace pre-commit with prek by @joshuarli in [#8354](https://github.com/getsentry/sentry-python/pull/8354)
 
+## 3.0.1b2
+
+### New Features ✨
+
+- Add per-metric windows to lock free metrics batcher by @alexander-alderman-webb with @sentry-release-bot in [#8327](https://github.com/getsentry/sentry-python/pull/8327)
+- Add basic lock-free metrics batcher by @alexander-alderman-webb and @claude in [#8326](https://github.com/getsentry/sentry-python/pull/8326)
+
+### Internal Changes 🔧
+
+- Move locks into batcher subclasses by @alexander-alderman-webb in [#8325](https://github.com/getsentry/sentry-python/pull/8325)
+
+## 3.0.1b1
+
+- No documented changes.
+
 ## 3.0.1
 
 ### New Features ✨
