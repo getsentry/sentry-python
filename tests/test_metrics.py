@@ -631,7 +631,7 @@ def test_metrics_window_sampling(
     metrics = [item.payload for item in items]
 
     hot = [metric for metric in metrics if metric["name"] == "test.hot"]
-    kept = 4 if traces_sample_rate else 3
+    kept = 7
     assert len(hot) == kept
     for metric in hot:
         assert metric["attributes"]["sentry.client_sample_rate"] == kept / 200 * 0.5
@@ -669,8 +669,8 @@ def test_metrics_window_sampling_all_names(
             assert sorted("span_id" in metric for metric in metrics) == [False, True]
             rate = 1 / 50
         else:
-            assert len(metrics) == 1
-            rate = 1 / 100
+            assert len(metrics) == 2
+            rate = 2 / 100
         for metric in metrics:
             assert metric["attributes"]["sentry.client_sample_rate"] == rate
 
@@ -692,11 +692,55 @@ def test_metrics_window_sampling_new_window(
         get_client().flush()
 
         metrics = [item.payload for item in items]
-        assert len(metrics) == 5
+        assert len(metrics) == 10
         for metric in metrics:
-            assert metric["attributes"]["sentry.client_sample_rate"] == 5 / count
+            assert metric["attributes"]["sentry.client_sample_rate"] == 10 / count
 
         items.clear()
+
+
+@pytest.mark.parametrize(
+    "without_span, with_span, kept_without_span, kept_with_span",
+    [(100, 2, 8, 2), (2, 100, 2, 8), (100, 100, 5, 5)],
+)
+def test_metrics_window_sampling_water_filling(
+    sentry_init,
+    capture_items,
+    without_span,
+    with_span,
+    kept_without_span,
+    kept_with_span,
+):
+    sentry_init(
+        traces_sample_rate=1.0,
+        _experiments={"metrics_target_per_second": {"test.counter": 2}},
+    )
+    items = capture_items("trace_metric")
+
+    for _ in range(without_span):
+        sentry_sdk.metrics.count("test.counter", 1)
+    with sentry_sdk.start_span(name="test-span"):
+        for _ in range(with_span):
+            sentry_sdk.metrics.count("test.counter", 1)
+
+    get_client().flush()
+
+    metrics = [item.payload for item in items]
+    metrics_without_span = [metric for metric in metrics if "span_id" not in metric]
+    assert len(metrics_without_span) == kept_without_span
+    for metric in metrics_without_span:
+        assert (
+            metric["attributes"]["sentry.client_sample_rate"]
+            == kept_without_span / without_span
+        )
+
+    metrics_with_span = [metric for metric in metrics if "span_id" in metric]
+    assert len(metrics_with_span) == kept_with_span
+    for metric in metrics_with_span:
+        assert (
+            metric["attributes"]["sentry.client_sample_rate"]
+            == kept_with_span / with_span
+        )
 
 
 def test_metrics_window_sampling_below_min_rate(
@@ -726,8 +770,8 @@ def test_metrics_window_sampling_drops_after_max_reached(
         traces_sample_rate=traces_sample_rate,
         _experiments={
             "metrics_target_per_second": {
-                "test.a": 1000,
-                "test.b": 1000,
+                "test.a": 250,
+                "test.b": 250,
                 "test.late": 2,
             }
         },
@@ -736,7 +780,7 @@ def test_metrics_window_sampling_drops_after_max_reached(
     record_lost_event_calls = capture_record_lost_event_calls()
 
     for name in ("test.a", "test.b"):
-        for _ in range(2_510):
+        for _ in range(1_260):
             sentry_sdk.metrics.count(name, 1)
     with sentry_sdk.start_span(name="test-span"):
         for _ in range(5):
@@ -747,9 +791,9 @@ def test_metrics_window_sampling_drops_after_max_reached(
     metrics = [item.payload for item in items]
     for name in ("test.a", "test.b"):
         sampled = [metric for metric in metrics if metric["name"] == name]
-        assert len(sampled) == 2_500
+        assert len(sampled) == 1_250
         for metric in sampled:
-            assert metric["attributes"]["sentry.client_sample_rate"] == 2_500 / 2_510
+            assert metric["attributes"]["sentry.client_sample_rate"] == 1_250 / 1_260
 
     late = [metric for metric in metrics if metric["name"] == "test.late"]
     if traces_sample_rate:
