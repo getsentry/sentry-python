@@ -290,18 +290,23 @@ def test_metrics_before_send_returns_none_records_before_send(
     assert item.payload.json["items"][0]["name"] == "test.drop"
 
 
-def test_metrics_before_send_unsupported_edit(sentry_init, capture_items):
+@pytest.mark.parametrize("traces_sample_rate", [0.0, 1.0])
+def test_metrics_before_send_unsupported_edit(
+    sentry_init, traces_sample_rate, capture_items
+):
     def _before_metric(record, hint):
         record["name"] = "test.renamed"
         return record
 
     sentry_init(
+        traces_sample_rate=traces_sample_rate,
         before_send_metric=_before_metric,
         _experiments={"metrics_target_per_second": {"test.original": 2}},
     )
     items = capture_items("trace_metric")
 
-    sentry_sdk.metrics.count("test.original", 1)
+    with sentry_sdk.start_span(name="test-span"):
+        sentry_sdk.metrics.count("test.original", 1)
 
     get_client().flush()
 
@@ -602,82 +607,113 @@ def test_array_attributes_deep_copied_in_before_send(sentry_init, window_samplin
     get_client().flush()
 
 
+@pytest.mark.parametrize("traces_sample_rate", [0.0, 1.0])
 def test_metrics_window_sampling(
-    sentry_init, capture_items, capture_record_lost_event_calls
+    sentry_init, traces_sample_rate, capture_items, capture_record_lost_event_calls
 ):
     sentry_init(
-        _experiments={"metrics_target_per_second": {"test.hot": 1.5, "test.cold": 2}}
+        traces_sample_rate=traces_sample_rate,
+        _experiments={"metrics_target_per_second": {"test.hot": 1.5, "test.cold": 2}},
     )
     items = capture_items("trace_metric")
     record_lost_event_calls = capture_record_lost_event_calls()
 
-    for _ in range(200):
-        sentry_sdk.metrics.count(
-            "test.hot", 1, attributes={"sentry.client_sample_rate": 0.5}
-        )
-    for _ in range(3):
-        sentry_sdk.metrics.count("test.cold", 1)
+    with sentry_sdk.start_span(name="test-span"):
+        for _ in range(200):
+            sentry_sdk.metrics.count(
+                "test.hot", 1, attributes={"sentry.client_sample_rate": 0.5}
+            )
+        for _ in range(3):
+            sentry_sdk.metrics.count("test.cold", 1)
 
     get_client().flush()
 
     metrics = [item.payload for item in items]
 
     hot = [metric for metric in metrics if metric["name"] == "test.hot"]
-    assert len(hot) == 7
+    kept = 4 if traces_sample_rate else 3
+    assert len(hot) == kept
     for metric in hot:
-        assert metric["attributes"]["sentry.client_sample_rate"] == 7 / 200 * 0.5
+        assert metric["attributes"]["sentry.client_sample_rate"] == kept / 200 * 0.5
 
     cold = [metric for metric in metrics if metric["name"] == "test.cold"]
     assert len(cold) == 3
 
-    assert record_lost_event_calls == [
-        ("sample_rate", "trace_metric", None, 193),
+    assert [call for call in record_lost_event_calls if call[1] == "trace_metric"] == [
+        ("sample_rate", "trace_metric", None, 200 - kept),
     ]
 
 
-def test_metrics_window_sampling_new_window(sentry_init, capture_items):
-    sentry_init(_experiments={"metrics_target_per_second": {"test.counter": 2}})
+@pytest.mark.parametrize("traces_sample_rate", [0.0, 1.0])
+def test_metrics_window_sampling_new_window(
+    sentry_init, traces_sample_rate, capture_items
+):
+    sentry_init(
+        traces_sample_rate=traces_sample_rate,
+        _experiments={"metrics_target_per_second": {"test.counter": 2}},
+    )
     items = capture_items("trace_metric")
 
     for count in (30, 50):
-        for _ in range(count):
-            sentry_sdk.metrics.count("test.counter", 1)
+        with sentry_sdk.start_span(name="test-span"):
+            for _ in range(count):
+                sentry_sdk.metrics.count("test.counter", 1)
         get_client().flush()
 
         metrics = [item.payload for item in items]
-        assert len(metrics) == 10
+        assert len(metrics) == 5
         for metric in metrics:
-            assert metric["attributes"]["sentry.client_sample_rate"] == 10 / count
+            assert metric["attributes"]["sentry.client_sample_rate"] == 5 / count
 
         items.clear()
 
 
+@pytest.mark.parametrize("traces_sample_rate", [0.0, 1.0])
 def test_metrics_window_sampling_drops_after_max_reached(
-    sentry_init, capture_items, capture_record_lost_event_calls
+    sentry_init,
+    traces_sample_rate,
+    capture_items,
+    capture_record_lost_event_calls,
 ):
     sentry_init(
+        traces_sample_rate=traces_sample_rate,
         _experiments={
-            "metrics_target_per_second": {"test.sampled": 1000, "test.late": 2}
-        }
+            "metrics_target_per_second": {
+                "test.a": 1000,
+                "test.b": 1000,
+                "test.late": 2,
+            }
+        },
     )
     items = capture_items("trace_metric")
     record_lost_event_calls = capture_record_lost_event_calls()
 
-    for _ in range(5_020):
-        sentry_sdk.metrics.count("test.sampled", 1)
-    for _ in range(5):
-        sentry_sdk.metrics.count("test.late", 1)
+    for name in ("test.a", "test.b"):
+        for _ in range(2_510):
+            sentry_sdk.metrics.count(name, 1)
+    with sentry_sdk.start_span(name="test-span"):
+        for _ in range(5):
+            sentry_sdk.metrics.count("test.late", 1)
 
     get_client().flush()
 
     metrics = [item.payload for item in items]
-    assert len(metrics) == 5_000
-    for metric in metrics:
-        assert metric["name"] == "test.sampled"
-        assert metric["attributes"]["sentry.client_sample_rate"] == 5_000 / 5_020
+    for name in ("test.a", "test.b"):
+        sampled = [metric for metric in metrics if metric["name"] == name]
+        assert len(sampled) == 2_500
+        for metric in sampled:
+            assert metric["attributes"]["sentry.client_sample_rate"] == 2_500 / 2_510
 
-    assert record_lost_event_calls == [
-        ("sample_rate", "trace_metric", None, 25),
+    late = [metric for metric in metrics if metric["name"] == "test.late"]
+    if traces_sample_rate:
+        assert len(late) == 5
+        lost = 20
+    else:
+        assert not late
+        lost = 25
+
+    assert [call for call in record_lost_event_calls if call[1] == "trace_metric"] == [
+        ("sample_rate", "trace_metric", None, lost),
     ]
 
 
