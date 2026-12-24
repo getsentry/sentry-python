@@ -136,22 +136,19 @@ def _get_options(*args: "Optional[str]", **kwargs: "Any") -> "Dict[str, Any]":
             isinstance(default_rate, bool)
             or not isinstance(default_rate, (int, float))
             or not math.isfinite(default_rate)
-            or default_rate <= 0
+            or default_rate < 0
         ):
             logger.warning(
-                "[Metrics] metrics_default_target_per_second is invalid. It must be a positive number. Got %s, not sampling metric names that are not in metrics_target_per_second.",
+                "[Metrics] metrics_default_target_per_second is invalid. It must be a non-negative number. Got %s, not sampling metric names that are not in metrics_target_per_second.",
                 default_rate,
             )
             default_rate = None
-        else:
-            clamped = min(max(default_rate, 0.4), 1000)
-            if clamped != default_rate:
-                logger.warning(
-                    "[Metrics] metrics_default_target_per_second must be between 0.4 and 1000. Got %s, using %s.",
-                    default_rate,
-                    clamped,
-                )
-            default_rate = clamped
+        elif default_rate > 1000:
+            logger.warning(
+                "[Metrics] metrics_default_target_per_second must be at most 1000. Got %s, using 1000.",
+                default_rate,
+            )
+            default_rate = 1000
 
     window_sampling = rv["_experiments"].get("metrics_target_per_second")
     valid_rates: "Dict[str, float]" = {}
@@ -161,10 +158,10 @@ def _get_options(*args: "Optional[str]", **kwargs: "Any") -> "Dict[str, Any]":
                 isinstance(rate, bool)
                 or not isinstance(rate, (int, float))
                 or not math.isfinite(rate)
-                or rate <= 0
+                or rate < 0
             ):
                 logger.warning(
-                    "[Metrics] metrics_target_per_second for %s is invalid. It must be a positive number. Got %s, %s.",
+                    "[Metrics] metrics_target_per_second for %s is invalid. It must be a non-negative number. Got %s, %s.",
                     name,
                     rate,
                     "not sampling it"
@@ -173,15 +170,14 @@ def _get_options(*args: "Optional[str]", **kwargs: "Any") -> "Dict[str, Any]":
                 )
                 continue
 
-            clamped = min(max(rate, 0.4), 1000)
-            if clamped != rate:
+            if rate > 1000:
                 logger.warning(
-                    "[Metrics] metrics_target_per_second for %s must be between 0.4 and 1000. Got %s, using %s.",
+                    "[Metrics] metrics_target_per_second for %s must be at most 1000. Got %s, using 1000.",
                     name,
                     rate,
-                    clamped,
                 )
-            valid_rates[name] = clamped
+                rate = 1000
+            valid_rates[name] = rate
     elif window_sampling is not None:
         logger.warning(
             "[Metrics] metrics_target_per_second must map metric names to metrics per second. Got %s, ignoring it.",
