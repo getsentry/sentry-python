@@ -7,6 +7,7 @@ from sentry_conventions.attributes import ATTRIBUTE
 import sentry_sdk
 from sentry_sdk.consts import OP
 from sentry_sdk.integrations import DidNotEnable, Integration
+from sentry_sdk.scope import Scope, ScopeType, _current_scope, use_scope
 from sentry_sdk.transport import AsyncHttpTransport
 from sentry_sdk.utils import (
     event_from_exception,
@@ -188,6 +189,18 @@ def patch_asyncio() -> None:
                     inner_task_factory, loop, coro, **kwargs
                 )
 
+            # Use the scope from when the task is created, not when it first runs.
+            context = kwargs.get("context")
+            if context is None:
+                current_scope = sentry_sdk.get_current_scope()
+            else:
+                # Context.run() fails if the context is already entered.
+                current_scope = context.get(_current_scope)
+                if current_scope is None:
+                    current_scope = Scope(ty=ScopeType.CURRENT)
+
+            forked_current_scope = current_scope.fork()
+
             @_wrap_coroutine(coro)
             async def _task_with_sentry_span_creation() -> "Any":
                 result = None
@@ -195,7 +208,7 @@ def patch_asyncio() -> None:
                 integration = client.get_integration(AsyncioIntegration)
                 task_spans = integration.task_spans if integration else False
 
-                with sentry_sdk.isolation_scope():
+                with sentry_sdk.isolation_scope(), use_scope(forked_current_scope):
                     span_ctx = nullcontext()
                     if task_spans and sentry_sdk.get_current_span() is not None:
                         span_ctx = sentry_sdk.start_span(
