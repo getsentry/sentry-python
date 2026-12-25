@@ -168,6 +168,7 @@ class DjangoIntegration(Integration):
                     if integration
                     else DEFAULT_HTTP_METHODS_TO_CAPTURE
                 ),
+                is_streamed=lambda response: getattr(response, "streaming", False),
             )
             return middleware(environ, start_response)
 

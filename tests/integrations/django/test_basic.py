@@ -1865,6 +1865,32 @@ def test_transaction_http_method_default(
     assert spans[2]["attributes"][ATTRIBUTE.HTTP_REQUEST_METHOD] == "GET"
 
 
+@pytest.mark.forked
+@pytest_mark_django_db_decorator()
+def test_queries_in_streaming_response_are_children_of_request(
+    sentry_init, client, capture_items
+):
+    sentry_init(integrations=[DjangoIntegration()], traces_sample_rate=1.0)
+    items = capture_items("span")
+
+    content, _, _ = unpack_werkzeug_response(client.get("/streaming"))
+    assert content == b"00"
+    sentry_sdk.flush()
+
+    spans = [item.payload for item in items]
+    (segment,) = (span for span in spans if span["is_segment"])
+    assert segment["name"] == "/streaming"
+
+    queries = [
+        span for span in spans if span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.DB
+    ]
+    assert len(queries) == 2
+    for query in queries:
+        assert query["trace_id"] == segment["trace_id"]
+        assert query["parent_span_id"] == segment["span_id"]
+        assert query["end_timestamp"] <= segment["end_timestamp"]
+
+
 def test_transaction_http_method_custom(
     sentry_init,
     client,
