@@ -1,0 +1,70 @@
+name: Test GPU
+on:
+  pull_request:
+    paths:
+      - .github/workflows/test-gpu.yml
+      - sentry_sdk/integrations/pytorch.py
+      - tests/integrations/pytorch/**
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref }}
+  cancel-in-progress: true
+jobs:
+  gpu:
+    name: PyTorch on a GPU
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ vars.GPU_RUNNER || 'gpu-t4-4-core' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Show GPU and driver
+        run: nvidia-smi
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - name: Install PyTorch with CUDA
+        run: |
+          uv venv --python 3.12 "$RUNNER_TEMP/venv"
+          uv pip install --python "$RUNNER_TEMP/venv" --torch-backend=auto torch numpy
+          cat > "$RUNNER_TEMP/crash.py" <<'EOF'
+          import torch
+
+          assert not torch.cuda.is_initialized()
+          values = torch.zeros(3, device="cuda")
+          print("torch", torch.__version__, "CUDA", torch.version.cuda, flush=True)
+          print(torch.cuda.get_device_properties(torch.cuda.current_device()), flush=True)
+
+          try:
+              values[torch.tensor([10], device="cuda")]
+              torch.cuda.synchronize()
+          except RuntimeError as error:
+              print("type:", type(error).__mro__, flush=True)
+              print("error_code:", getattr(error, "error_code", None), flush=True)
+              print("message:", error, flush=True)
+              print(
+                  "device after the error:",
+                  torch.cuda.get_device_properties(torch.cuda.current_device()),
+                  flush=True,
+              )
+          else:
+              raise SystemExit("no CUDA error was raised")
+          EOF
+      - name: CUDA error without a coredump
+        run: '"$RUNNER_TEMP/venv/bin/python" "$RUNNER_TEMP/crash.py"'
+      - name: CUDA error with a coredump
+        env:
+          CUDA_ENABLE_COREDUMP_ON_EXCEPTION: "1"
+          CUDA_COREDUMP_GENERATION_FLAGS: skip_nonrelocated_elf_images,skip_global_memory,skip_shared_memory,skip_local_memory,skip_constbank_memory
+        run: |
+          export CUDA_COREDUMP_FILE="$RUNNER_TEMP/gpu.nvcudmp"
+          status=0
+          "$RUNNER_TEMP/venv/bin/python" -X faulthandler "$RUNNER_TEMP/crash.py" > "$RUNNER_TEMP/crash.log" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/crash.log"
+          echo "exit status: $status"
+          ls -l "$RUNNER_TEMP"/gpu.nvcudmp*
+          test "$status" -eq 134
+          grep "Fatal Python error: Aborted" "$RUNNER_TEMP/crash.log"
