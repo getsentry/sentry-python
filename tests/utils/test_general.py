@@ -124,6 +124,23 @@ def test_parse_dsn_paths(given, expected_envelope):
 
 
 @pytest.mark.parametrize(
+    "given,expected_envelope",
+    [
+        ("http://foobar@[::1]/123", "http://[::1]/api/123/envelope/"),
+        ("http://foobar@[::1]:8000/123", "http://[::1]:8000/api/123/envelope/"),
+        (
+            "https://foobar@[2001:db8::1]:9000/bam/123",
+            "https://[2001:db8::1]:9000/bam/api/123/envelope/",
+        ),
+    ],
+)
+def test_parse_dsn_ipv6_host(given, expected_envelope):
+    dsn = Dsn(given)
+    assert dsn.to_auth().get_api_url() == expected_envelope
+    assert str(dsn) == given
+
+
+@pytest.mark.parametrize(
     "given,expected",
     [
         ("https://foobar@sentry.io/123", None),

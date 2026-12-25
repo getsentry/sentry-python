@@ -369,7 +369,7 @@ class Dsn:
     @property
     def netloc(self) -> str:
         """The netloc part of a DSN."""
-        rv = self.host
+        rv = "[%s]" % self.host if ":" in self.host else self.host
         if (self.scheme, self.port) not in (("http", 80), ("https", 443)):
             rv = "%s:%s" % (rv, self.port)
         return rv
