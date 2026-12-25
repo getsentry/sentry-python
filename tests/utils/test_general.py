@@ -141,6 +141,18 @@ def test_parse_dsn_ipv6_host(given, expected_envelope):
 
 
 @pytest.mark.parametrize(
+    "given",
+    [
+        "https://foobar:secret@sentry.io/123",
+        "https://foobar:secret@sentry.io:9000/bam/123",
+        "http://foobar:secret@[::1]:8000/123",
+    ],
+)
+def test_dsn_with_secret_key_round_trips(given):
+    assert str(Dsn(given)) == given
+
+
+@pytest.mark.parametrize(
     "given,expected",
     [
         ("https://foobar@sentry.io/123", None),
