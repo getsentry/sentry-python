@@ -562,11 +562,53 @@ def safe_str(value: "Any") -> str:
         return safe_repr(value)
 
 
+# Per-type learning blocklist for `safe_repr`. The first time repr() on an
+# instance of a given type exceeds `_SAFE_REPR_SLOW_SECONDS`, the type is
+# cached here and subsequent calls skip the (expensive) __repr__ entirely,
+# substituting a bounded placeholder shaped as `<module.Qualname id=0x... ...>`.
+#
+# Rationale: some framework-provided classes (FastAPI's `_IncludedRouter` is
+# the motivating case — see issue #6649) implement `__repr__` by walking a
+# nested object graph that materialises hundreds of MiB per call and blocks
+# the event loop for seconds. Capping the repr OUTPUT after the fact — as a
+# prior attempt (#8016) tried — does not help: the cost is paid during the
+# walk, before the result is handed back. Preventing the walk by learning
+# from the first observation keeps subsequent errors cheap while leaving
+# well-behaved custom `__repr__` implementations untouched on the fast path.
+#
+# Cost of the learning step itself: one `time.perf_counter()` call pair per
+# repr, so sub-microsecond on normal values. The cache is unbounded by design
+# (type objects are long-lived and the set of distinct pathological types in
+# a running program is small).
+_SAFE_REPR_SLOW_SECONDS = 0.1
+_SAFE_REPR_BLOCKLIST = {}  # type: Dict[type, float]
+_SAFE_REPR_BLOCKLIST_LOCK = threading.Lock()
+
+
 def safe_repr(value: "Any") -> str:
+    t = type(value)
+    with _SAFE_REPR_BLOCKLIST_LOCK:
+        prior_cost = _SAFE_REPR_BLOCKLIST.get(t)
+    if prior_cost is not None:
+        return "<{}.{} id=0x{:x} [repr skipped; prior call took {:.2f}s]>".format(
+            t.__module__,
+            getattr(t, "__qualname__", t.__name__),
+            id(value),
+            prior_cost,
+        )
+
+    start = time.perf_counter()
     try:
-        return repr(value)
+        result = repr(value)
     except Exception:
         return "<broken repr>"
+
+    elapsed = time.perf_counter() - start
+    if elapsed > _SAFE_REPR_SLOW_SECONDS:
+        with _SAFE_REPR_BLOCKLIST_LOCK:
+            # Another thread may have beaten us; prefer the first observation.
+            _SAFE_REPR_BLOCKLIST.setdefault(t, elapsed)
+    return result
 
 
 def filename_for_module(
