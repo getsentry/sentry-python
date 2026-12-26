@@ -36,51 +36,91 @@ def test_safe_repr_regressions():
     assert "лошадь" in safe_repr("лошадь")
 
 
-def test_safe_repr_learns_slow_types_and_skips_subsequent_calls():
+def test_safe_repr_learns_slow_types_and_skips_subsequent_calls(monkeypatch):
     """Regression for #6649.
 
     `safe_repr` records types whose `__repr__` takes longer than
     ``_SAFE_REPR_SLOW_SECONDS``, and skips the call on subsequent instances
-    of the same type. The first call still pays the full cost (we can't
-    cancel a Python call), but the second one must be fast and the
-    output must identify the skipped type.
+    of the same type. Correctness, not wall clock, is the assertion:
+    the slow `__repr__` must be called exactly once (on the first instance),
+    and the second instance must receive the skipped-placeholder output.
     """
     import time
-    from sentry_sdk.utils import _SAFE_REPR_BLOCKLIST
+    from sentry_sdk import utils as sdk_utils
+    from sentry_sdk.utils import _SAFE_REPR_BLOCKLIST, _SAFE_REPR_BLOCKLIST_LOCK
+
+    # Lower the threshold to a value comfortably below the sleep below. Using
+    # monkeypatch keeps the override local to this test even if the suite runs
+    # in parallel via pytest-xdist.
+    monkeypatch.setattr(sdk_utils, "_SAFE_REPR_SLOW_SECONDS", 0.05)
 
     class PathologicalRepr:
-        def __repr__(self):
-            time.sleep(0.2)
-            return "huge" * 1000
+        call_count = 0
 
-    _SAFE_REPR_BLOCKLIST.pop(PathologicalRepr, None)
+        def __repr__(self):
+            type(self).call_count += 1
+            time.sleep(0.15)
+            return "huge-repr-output"
+
+    with _SAFE_REPR_BLOCKLIST_LOCK:
+        _SAFE_REPR_BLOCKLIST.pop(PathologicalRepr, None)
 
     try:
-        first = PathologicalRepr()
-        t0 = time.perf_counter()
-        first_result = safe_repr(first)
-        first_cost = time.perf_counter() - t0
+        first_result = safe_repr(PathologicalRepr())
+        assert first_result == "huge-repr-output", (
+            f"first call should return the real repr, got {first_result!r}"
+        )
+        assert PathologicalRepr.call_count == 1
 
-        second = PathologicalRepr()
-        t0 = time.perf_counter()
-        second_result = safe_repr(second)
-        second_cost = time.perf_counter() - t0
-
-        assert first_cost >= 0.2, (
-            f"first call should pay the full cost, got {first_cost:.3f}s"
-        )
-        assert first_result.startswith("huge"), (
-            f"first call should return the real repr, got {first_result[:40]!r}"
-        )
-        assert second_cost < 0.05, (
-            f"second call should be fast, got {second_cost:.3f}s"
-        )
+        second_result = safe_repr(PathologicalRepr())
         assert "repr skipped" in second_result, (
             f"second call should be bounded, got {second_result[:80]!r}"
         )
         assert PathologicalRepr.__name__ in second_result
+        assert PathologicalRepr.call_count == 1, (
+            "__repr__ must not be invoked on the second call"
+        )
     finally:
-        _SAFE_REPR_BLOCKLIST.pop(PathologicalRepr, None)
+        with _SAFE_REPR_BLOCKLIST_LOCK:
+            _SAFE_REPR_BLOCKLIST.pop(PathologicalRepr, None)
+
+
+def test_safe_repr_blocklist_is_bounded(monkeypatch):
+    """A long-running process that encounters many pathological types
+    must not grow the blocklist without limit.
+    """
+    import time
+    from sentry_sdk import utils as sdk_utils
+    from sentry_sdk.utils import _SAFE_REPR_BLOCKLIST, _SAFE_REPR_BLOCKLIST_LOCK
+
+    monkeypatch.setattr(sdk_utils, "_SAFE_REPR_SLOW_SECONDS", 0.05)
+    monkeypatch.setattr(sdk_utils, "_SAFE_REPR_BLOCKLIST_MAX", 3)
+
+    added_types = []
+
+    with _SAFE_REPR_BLOCKLIST_LOCK:
+        snapshot = dict(_SAFE_REPR_BLOCKLIST)
+        _SAFE_REPR_BLOCKLIST.clear()
+
+    try:
+        for i in range(5):
+
+            class Slow:  # noqa: B903
+                def __repr__(self_inner):
+                    time.sleep(0.1)
+                    return "x"
+
+            Slow.__name__ = f"Slow{i}"
+            added_types.append(Slow)
+            safe_repr(Slow())
+
+        assert len(_SAFE_REPR_BLOCKLIST) == 3, (
+            f"blocklist must be capped at 3, got {len(_SAFE_REPR_BLOCKLIST)}"
+        )
+    finally:
+        with _SAFE_REPR_BLOCKLIST_LOCK:
+            _SAFE_REPR_BLOCKLIST.clear()
+            _SAFE_REPR_BLOCKLIST.update(snapshot)
 
 
 def test_safe_repr_broken_repr_still_handled():
