@@ -3,6 +3,7 @@ from typing import TYPE_CHECKING
 
 import sentry_sdk
 from sentry_sdk import serializer
+from sentry_sdk.data_collection import _apply_key_value_collection_filtering
 from sentry_sdk.integrations import DidNotEnable, Integration
 from sentry_sdk.scope import add_global_event_processor
 from sentry_sdk.utils import iter_stacks, walk_exception_chain
@@ -73,13 +74,23 @@ class PureEvalIntegration(Integration):
                     continue
 
                 for sentry_frame, tb in zip(sentry_frames, tbs):
-                    sentry_frame["vars"] = (
-                        pure_eval_frame(tb.tb_frame) or sentry_frame["vars"]
-                    )
+                    frame_vars = pure_eval_frame(tb.tb_frame)
+                    if frame_vars:
+                        sentry_frame["vars"] = frame_vars
             return event
 
 
 def pure_eval_frame(frame: "FrameType") -> "Dict[str, Any]":
+    client_options = sentry_sdk.get_client().options
+    dc_stack_frame_vars_config = client_options["data_collection"][
+        "stack_frame_variables"
+    ]
+    if isinstance(dc_stack_frame_vars_config, bool):
+        if not dc_stack_frame_vars_config:
+            return {}
+    elif dc_stack_frame_vars_config["mode"] == "off":
+        return {}
+
     source = Source.for_frame(frame)
     if not source.tree:
         return {}
@@ -131,4 +142,8 @@ def pure_eval_frame(frame: "FrameType") -> "Dict[str, Any]":
         atok.get_text(nodes[0]): value
         for nodes, value in expressions[: serializer.MAX_DATABAG_BREADTH]
     }
+    if not isinstance(dc_stack_frame_vars_config, bool):
+        vars = _apply_key_value_collection_filtering(
+            items=vars, behaviour=dc_stack_frame_vars_config
+        )
     return serializer.serialize(vars, is_vars=True)
