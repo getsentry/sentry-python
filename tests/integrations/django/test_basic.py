@@ -1110,6 +1110,89 @@ def test_request_body_already_read(
 
 
 @pytest.mark.parametrize(
+    "route, post_kwargs, init_kwargs, expected_body",
+    [
+        pytest.param(
+            "post_echo",
+            {"data": b'{"hey": 42}', "content_type": "application/json"},
+            {},
+            {"hey": 42},
+            id="json",
+        ),
+        pytest.param(
+            "post_echo",
+            {"data": {"foo": "bar", "file": (BytesIO(b"hello"), "hello.txt")}},
+            {"max_request_body_size": "always"},
+            {"foo": "bar", "file": "[Unparsable]"},
+            id="form_with_file",
+        ),
+        pytest.param(
+            "sensitive_post_parameters",
+            {"data": {"name": "Jane", "credit_card_number": "4111111111111111"}},
+            {},
+            {"name": "Jane", "credit_card_number": "[Filtered]"},
+            id="sensitive_post_parameters",
+        ),
+        pytest.param(
+            "rest_framework_read_body_and_exc",
+            {"data": b'{"hey": 42}', "content_type": "application/json"},
+            {},
+            {"hey": 42},
+            id="rest_framework",
+        ),
+        pytest.param(
+            "post_echo",
+            {"data": b"a" * 2000, "content_type": "text/plain"},
+            {"max_request_body_size": "small"},
+            "[Exceeds maximum size]",
+            id="too_big",
+        ),
+        pytest.param(
+            "post_echo",
+            {"data": b'{"hey": 42}', "content_type": "application/json"},
+            {"data_collection": {"http_bodies": []}},
+            None,
+            id="data_collection_http_bodies_empty",
+        ),
+        pytest.param(
+            "nomessage",
+            {"data": b'{"hey": 42}', "content_type": "application/json"},
+            {},
+            None,
+            id="body_not_read_by_view",
+        ),
+    ],
+)
+def test_request_body_on_server_span(
+    sentry_init, client, capture_items, route, post_kwargs, init_kwargs, expected_body
+):
+    if route.startswith("rest_framework"):
+        pytest.importorskip("rest_framework")
+
+    sentry_init(
+        integrations=[DjangoIntegration()],
+        traces_sample_rate=1.0,
+        **init_kwargs,
+    )
+    items = capture_items("span")
+
+    client.post(reverse(route), **post_kwargs)
+
+    sentry_sdk.flush()
+    (segment,) = (item.payload for item in items if item.payload.get("is_segment"))
+
+    if expected_body is None:
+        assert ATTRIBUTE.HTTP_REQUEST_BODY_DATA not in segment["attributes"]
+    elif isinstance(expected_body, str):
+        assert segment["attributes"][ATTRIBUTE.HTTP_REQUEST_BODY_DATA] == expected_body
+    else:
+        assert (
+            json.loads(segment["attributes"][ATTRIBUTE.HTTP_REQUEST_BODY_DATA])
+            == expected_body
+        )
+
+
+@pytest.mark.parametrize(
     "route, expected_data",
     [
         (

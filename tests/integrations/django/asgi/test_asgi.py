@@ -537,6 +537,48 @@ async def test_asgi_request_body(
 
 
 @pytest.mark.parametrize("application", APPS)
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    django.VERSION < (3, 1), reason="async views have been introduced in Django 3.1"
+)
+async def test_asgi_request_body_on_server_span(
+    sentry_init,
+    capture_items,
+    application,
+):
+    sentry_init(
+        integrations=[DjangoIntegration()],
+        traces_sample_rate=1.0,
+    )
+
+    body = b'{"username":"xyz","password":"xyz"}'
+    comm = HttpCommunicator(
+        application,
+        method="POST",
+        headers=[
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(body)).encode("utf-8")),
+        ],
+        path=reverse("post_echo_async"),
+        body=body,
+    )
+
+    items = capture_items("span")
+
+    response = await comm.get_response()
+    await comm.wait()
+
+    assert response["status"] == 200
+
+    sentry_sdk.flush()
+    (segment,) = (item.payload for item in items if item.payload.get("is_segment"))
+    assert json.loads(segment["attributes"][ATTRIBUTE.HTTP_REQUEST_BODY_DATA]) == {
+        "username": "xyz",
+        "password": "xyz",
+    }
+
+
+@pytest.mark.parametrize("application", APPS)
 @pytest.mark.parametrize(
     "data_collection, expect_body",
     [
