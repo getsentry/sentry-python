@@ -246,10 +246,11 @@ TEST_SUITE_CONFIG: dict[str, TestSuiteConfig] = {
             ">=0.26,<0.27": ["pytest-httpx==0.28.0"],
             ">=0.27,<0.28": ["pytest-httpx==0.30.0"],
             ">=0.28,<0.29": ["pytest-httpx==0.35.0"],
+            ">=0.29": ["pytest-httpx==1.0.0"],
         },
-        "include": "<0.29",
         "python": {
-            ">=0.28": ">=3.9",
+            ">=0.28,<0.29": ">=3.9",
+            ">=0.29": ">=3.11",
         },
     },
     "httpx2": {
