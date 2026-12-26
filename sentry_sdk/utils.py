@@ -562,11 +562,67 @@ def safe_str(value: "Any") -> str:
         return safe_repr(value)
 
 
+# Per-type learning blocklist for `safe_repr`. The first time `repr()` on an
+# instance of a given type exceeds `_SAFE_REPR_SLOW_SECONDS`, the type is
+# cached here and subsequent calls skip the (expensive) `__repr__` entirely,
+# substituting a bounded placeholder shaped as `<module.Qualname id=0x... ...>`.
+#
+# Rationale: some framework-provided classes (FastAPI's `_IncludedRouter` is
+# the motivating case — see issue #6649) implement `__repr__` by walking a
+# nested object graph that materialises hundreds of MiB per call and blocks
+# the event loop for seconds. Capping the repr OUTPUT after the fact — as a
+# prior attempt (#8016) tried — does not help: the cost is paid during the
+# walk, before the result is handed back. Preventing the walk by learning
+# from the first observation keeps subsequent errors cheap while leaving
+# well-behaved custom `__repr__` implementations untouched on the fast path.
+#
+# Defaults can be overridden at import time via environment variables, or at
+# runtime by mutating the module attributes directly. The cache is capped at
+# `_SAFE_REPR_BLOCKLIST_MAX` entries to bound memory in adversarial cases
+# (e.g., programs that dynamically generate many subclasses).
+#
+# The fast path reads `_SAFE_REPR_BLOCKLIST` without a lock. `dict.get` is
+# atomic on CPython under the GIL, and the worst case on PyPy / free-threaded
+# Python is a lost race on a cache miss (we pay the slow repr one extra time);
+# correctness is preserved. The lock is taken only on cache *write*.
+_SAFE_REPR_SLOW_SECONDS = float(
+    os.environ.get("SENTRY_SAFE_REPR_SLOW_SECONDS", "0.25")
+)
+_SAFE_REPR_BLOCKLIST_MAX = int(
+    os.environ.get("SENTRY_SAFE_REPR_BLOCKLIST_MAX", "256")
+)
+_SAFE_REPR_BLOCKLIST = {}  # type: Dict[type, float]
+_SAFE_REPR_BLOCKLIST_LOCK = threading.Lock()
+
+
 def safe_repr(value: "Any") -> str:
+    t = type(value)
+    # Lock-free read; see comment above for the race analysis.
+    prior_cost = _SAFE_REPR_BLOCKLIST.get(t)
+    if prior_cost is not None:
+        return "<{}.{} id=0x{:x} [repr skipped; prior call took {:.2f}s]>".format(
+            t.__module__,
+            t.__qualname__,
+            id(value),
+            prior_cost,
+        )
+
+    start = time.perf_counter()
     try:
-        return repr(value)
+        result = repr(value)
     except Exception:
         return "<broken repr>"
+
+    elapsed = time.perf_counter() - start
+    if elapsed > _SAFE_REPR_SLOW_SECONDS:
+        with _SAFE_REPR_BLOCKLIST_LOCK:
+            if len(_SAFE_REPR_BLOCKLIST) < _SAFE_REPR_BLOCKLIST_MAX:
+                # setdefault: if two threads raced on the first miss, keep
+                # the earlier observation. Both still paid the slow repr
+                # once; there is no way to deduplicate the first call
+                # without a wait-queue, which is not worth the complexity.
+                _SAFE_REPR_BLOCKLIST.setdefault(t, elapsed)
+    return result
 
 
 def filename_for_module(

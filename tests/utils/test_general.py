@@ -36,6 +36,116 @@ def test_safe_repr_regressions():
     assert "лошадь" in safe_repr("лошадь")
 
 
+def test_safe_repr_learns_slow_types_and_skips_subsequent_calls(monkeypatch):
+    """Regression for #6649.
+
+    `safe_repr` records types whose `__repr__` takes longer than
+    ``_SAFE_REPR_SLOW_SECONDS``, and skips the call on subsequent instances
+    of the same type. Correctness, not wall clock, is the assertion:
+    the slow `__repr__` must be called exactly once (on the first instance),
+    and the second instance must receive the skipped-placeholder output.
+    """
+    import time
+    from sentry_sdk import utils as sdk_utils
+    from sentry_sdk.utils import _SAFE_REPR_BLOCKLIST, _SAFE_REPR_BLOCKLIST_LOCK
+
+    # Lower the threshold to a value comfortably below the sleep below. Using
+    # monkeypatch keeps the override local to this test even if the suite runs
+    # in parallel via pytest-xdist.
+    monkeypatch.setattr(sdk_utils, "_SAFE_REPR_SLOW_SECONDS", 0.05)
+
+    class PathologicalRepr:
+        call_count = 0
+
+        def __repr__(self):
+            type(self).call_count += 1
+            time.sleep(0.15)
+            return "huge-repr-output"
+
+    with _SAFE_REPR_BLOCKLIST_LOCK:
+        _SAFE_REPR_BLOCKLIST.pop(PathologicalRepr, None)
+
+    try:
+        first_result = safe_repr(PathologicalRepr())
+        assert first_result == "huge-repr-output", (
+            f"first call should return the real repr, got {first_result!r}"
+        )
+        assert PathologicalRepr.call_count == 1
+
+        second_result = safe_repr(PathologicalRepr())
+        assert "repr skipped" in second_result, (
+            f"second call should be bounded, got {second_result[:80]!r}"
+        )
+        assert PathologicalRepr.__name__ in second_result
+        assert PathologicalRepr.call_count == 1, (
+            "__repr__ must not be invoked on the second call"
+        )
+    finally:
+        with _SAFE_REPR_BLOCKLIST_LOCK:
+            _SAFE_REPR_BLOCKLIST.pop(PathologicalRepr, None)
+
+
+def test_safe_repr_blocklist_is_bounded(monkeypatch):
+    """A long-running process that encounters many pathological types
+    must not grow the blocklist without limit.
+    """
+    import time
+    from sentry_sdk import utils as sdk_utils
+    from sentry_sdk.utils import _SAFE_REPR_BLOCKLIST, _SAFE_REPR_BLOCKLIST_LOCK
+
+    monkeypatch.setattr(sdk_utils, "_SAFE_REPR_SLOW_SECONDS", 0.05)
+    monkeypatch.setattr(sdk_utils, "_SAFE_REPR_BLOCKLIST_MAX", 3)
+
+    added_types = []
+
+    with _SAFE_REPR_BLOCKLIST_LOCK:
+        snapshot = dict(_SAFE_REPR_BLOCKLIST)
+        _SAFE_REPR_BLOCKLIST.clear()
+
+    try:
+        for i in range(5):
+
+            class Slow:  # noqa: B903
+                def __repr__(self_inner):
+                    time.sleep(0.1)
+                    return "x"
+
+            Slow.__name__ = f"Slow{i}"
+            added_types.append(Slow)
+            safe_repr(Slow())
+
+        assert len(_SAFE_REPR_BLOCKLIST) == 3, (
+            f"blocklist must be capped at 3, got {len(_SAFE_REPR_BLOCKLIST)}"
+        )
+    finally:
+        with _SAFE_REPR_BLOCKLIST_LOCK:
+            _SAFE_REPR_BLOCKLIST.clear()
+            _SAFE_REPR_BLOCKLIST.update(snapshot)
+
+
+def test_safe_repr_broken_repr_still_handled():
+    """A type whose `__repr__` raises still returns `<broken repr>`."""
+
+    class Broken:
+        def __repr__(self):
+            raise RuntimeError("boom")
+
+    assert safe_repr(Broken()) == "<broken repr>"
+
+
+def test_safe_repr_fast_types_not_blocklisted():
+    """Normal small values must not populate the blocklist."""
+    from sentry_sdk.utils import _SAFE_REPR_BLOCKLIST
+
+    before = set(_SAFE_REPR_BLOCKLIST)
+    for v in [1, "hello", [1, 2, 3], {"a": 1}, (1, 2), None, True]:
+        assert safe_repr(v) == repr(v)
+    after = set(_SAFE_REPR_BLOCKLIST)
+    assert after == before, (
+        f"blocklist grew after normal-value reprs: {after - before}"
+    )
+
+
 @pytest.mark.parametrize(
     "prefix,character",
     [
