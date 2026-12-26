@@ -118,14 +118,20 @@ def patch_django_asgi_handler_impl(cls: "Any") -> None:
         cls.create_request = sentry_patched_create_request
 
 
-def patch_get_response_async(cls: "Any", _before_get_response: "Any") -> None:
+def patch_get_response_async(
+    cls: "Any",
+    _before_get_response: "Any",
+    _set_request_body_on_server_span: "Any",
+) -> None:
     old_get_response_async = cls.get_response_async
 
     async def sentry_patched_get_response_async(
         self: "Any", request: "Any"
     ) -> "Union[HttpResponse, BaseException]":
         _before_get_response(request)
-        return await old_get_response_async(self, request)
+        rv = await old_get_response_async(self, request)
+        _set_request_body_on_server_span(request)
+        return rv
 
     cls.get_response_async = sentry_patched_get_response_async
 

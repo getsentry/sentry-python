@@ -1,5 +1,6 @@
 import functools
 import inspect
+import json
 import sys
 import threading
 import weakref
@@ -8,6 +9,7 @@ from types import MethodType
 from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
+from sentry_sdk._types import OVER_SIZE_LIMIT_SUBSTITUTE
 from sentry_sdk.consts import OP, SPANNAME
 from sentry_sdk.integrations import (
     _DEFAULT_FAILED_REQUEST_STATUS_CODES,
@@ -18,6 +20,8 @@ from sentry_sdk.integrations import (
 from sentry_sdk.integrations._wsgi_common import (
     DEFAULT_HTTP_METHODS_TO_CAPTURE,
     RequestExtractor,
+    _is_json_content_type,
+    request_body_within_bounds,
 )
 from sentry_sdk.integrations.logging import ignore_logger_for_events
 from sentry_sdk.integrations.wsgi import SentryWsgiMiddleware
@@ -41,6 +45,7 @@ try:
     from django import VERSION as DJANGO_VERSION
     from django.conf import settings
     from django.core import signals
+    from django.core.files import File
     from django.utils.functional import SimpleLazyObject
 
     # Only available in Django 3.0+
@@ -546,6 +551,7 @@ def _patch_get_response() -> None:
         _before_get_response(request)
         rv = old_get_response(self, request)
         _after_get_response(request)
+        _set_request_body_on_server_span(request)
         return rv
 
     BaseHandler.get_response = sentry_patched_get_response
@@ -553,7 +559,9 @@ def _patch_get_response() -> None:
     if hasattr(BaseHandler, "get_response_async"):
         from sentry_sdk.integrations.django.asgi import patch_get_response_async  # noqa: PLC0415
 
-        patch_get_response_async(BaseHandler, _before_get_response)
+        patch_get_response_async(
+            BaseHandler, _before_get_response, _set_request_body_on_server_span
+        )
 
 
 def _make_wsgi_request_event_processor(
@@ -718,25 +726,104 @@ class DjangoRequestExtractor(RequestExtractor):
         except Exception:
             data = RequestExtractor.parsed_body(self)
 
-        # Set by Django's `sensitive_post_parameters` decorator
-        sensitive_post_parameters = getattr(
-            self.request, "sensitive_post_parameters", None
-        )
-        if sensitive_post_parameters and isinstance(data, dict):
-            filtered_data: "Optional[Dict[str, Any]]" = None
-            with capture_internal_exceptions():
-                if sensitive_post_parameters == "__ALL__":
-                    sensitive_post_parameters = data.keys()
-                filtered_data = {
-                    k: SENSITIVE_DATA_SUBSTITUTE
-                    if k in sensitive_post_parameters
-                    else v
-                    for k, v in data.items()
-                }
-            # If filtering failed, omit the data instead of sending it unfiltered
-            data = filtered_data
+        return _filter_sensitive_post_parameters(self.request, data)
 
-        return data
+
+def _filter_sensitive_post_parameters(request: "Any", data: "Any") -> "Any":
+    # Set by Django's `sensitive_post_parameters` decorator
+    sensitive_post_parameters = getattr(request, "sensitive_post_parameters", None)
+    if sensitive_post_parameters and isinstance(data, dict):
+        filtered_data: "Optional[Dict[str, Any]]" = None
+        with capture_internal_exceptions():
+            if sensitive_post_parameters == "__ALL__":
+                sensitive_post_parameters = data.keys()
+            filtered_data = {
+                k: SENSITIVE_DATA_SUBSTITUTE if k in sensitive_post_parameters else v
+                for k, v in data.items()
+            }
+        # If filtering failed, omit the data instead of sending it unfiltered
+        data = filtered_data
+
+    return data
+
+
+def _get_cached_request_body_attribute(
+    client: "sentry_sdk.client.BaseClient", request: "WSGIRequest"
+) -> "Optional[str]":
+    """
+    Returns a stringified JSON representation of the request body if the body was
+    already read by the application and is within size bounds. Never reads the
+    request stream itself.
+    """
+    if "CONTENT_LENGTH" not in request.META:
+        return None
+
+    try:
+        content_length = int(request.META["CONTENT_LENGTH"])
+    except ValueError:
+        return None
+
+    if content_length and not request_body_within_bounds(client, content_length):
+        return OVER_SIZE_LIMIT_SUBSTITUTE
+
+    data: "Any" = None
+
+    drf_request = None
+    try:
+        drf_request = request._sentry_drf_request_backref()
+    except AttributeError:
+        pass
+
+    # Django REST framework parses the body into `request.data`
+    drf_data = getattr(drf_request, "_full_data", None)
+    if isinstance(drf_data, (dict, list)):
+        data = drf_data
+
+    # Set once `request.POST` or `request.FILES` was accessed
+    elif getattr(request, "_post", None) or getattr(request, "_files", None):
+        post = getattr(request, "_post", None)
+        data = dict(post.items()) if post else {}
+        for key in getattr(request, "_files", None) or {}:
+            data[key] = "[Unparsable]"
+
+    # Set once `request.body` was accessed
+    elif hasattr(request, "_body") and _is_json_content_type(
+        request.META.get("CONTENT_TYPE")
+    ):
+        try:
+            data = json.loads(request._body)
+        except ValueError:
+            return None
+
+    if isinstance(data, dict):
+        data = {
+            key: "[Unparsable]" if isinstance(val, File) else val
+            for key, val in data.items()
+        }
+
+    data = _filter_sensitive_post_parameters(request, data)
+    if data is None:
+        return None
+
+    return json.dumps(data)
+
+
+def _set_request_body_on_server_span(request: "WSGIRequest") -> None:
+    client = sentry_sdk.get_client()
+    if client.get_integration(DjangoIntegration) is None:
+        return
+
+    if "incoming_request" not in client.options["data_collection"]["http_bodies"]:
+        return
+
+    server_span = sentry_sdk.get_current_scope()._server_segment_span
+    if server_span is None:
+        return
+
+    with capture_internal_exceptions():
+        request_body = _get_cached_request_body_attribute(client, request)
+        if request_body:
+            server_span.set_attribute(ATTRIBUTE.HTTP_REQUEST_BODY_DATA, request_body)
 
 
 def _set_user_info(request: "WSGIRequest", event: "Event") -> None:
