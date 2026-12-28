@@ -157,7 +157,6 @@ filterwarnings = [
     "ignore:unclosed file <_io\\.BufferedReader name='.*photo\\.jpg':ResourceWarning",
     "ignore:unclosed file <_io\\.BufferedReader name='.*django/asgi/image\\.png':ResourceWarning",
     "ignore:unclosed <socket\\.socket:ResourceWarning",
-    "ignore:Implicitly cleaning up <HTTPError:ResourceWarning",
     "ignore:unclosed event loop <_UnixSelectorEventLoop:ResourceWarning",
     "ignore:unclosed Connection <fakeredis\\.aioredis\\.FakeConnection:ResourceWarning",
     "ignore:unclosed file <_io\\.TextIOWrapper name='.*celery-beat-.*\\.pid':ResourceWarning",
