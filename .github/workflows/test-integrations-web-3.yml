@@ -17,12 +17,101 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.7","3.8","3.9","3.10","3.11","3.12","3.13","3.14","3.14t","3.15","3.15t"]
+        tox-env:
+          - "py3.7-aiohttp-v3.7.4"
+          - "py3.7-asgi"
+          - "py3.7-bottle-v0.12.25"
+          - "py3.7-falcon-v3.0.1"
+          - "py3.7-falcon-v3.1.3"
+          - "py3.7-pyramid-v2.0.3"
+          - "py3.7-sanic-v22.3.2"
+          - "py3.7-sanic-v22.12.0"
+          - "py3.7-tornado-v6.0.4"
+          - "py3.8-aiohttp-v3.7.4"
+          - "py3.8-aiohttp-v3.9.5"
+          - "py3.8-bottle-v0.13.5"
+          - "py3.8-falcon-v3.0.1"
+          - "py3.8-litestar-v2.0.1"
+          - "py3.8-litestar-v2.8.3"
+          - "py3.8-litestar-v2.16.0"
+          - "py3.8-litestar-v2.25.0"
+          - "py3.8-quart-v0.19.9"
+          - "py3.8-sanic-v23.12.2"
+          - "py3.8-starlite-v1.48.1"
+          - "py3.8-starlite-v1.51.16"
+          - "py3.8-tornado-v6.0.4"
+          - "py3.9-aiohttp-v3.7.4"
+          - "py3.9-aiohttp-v3.11.18"
+          - "py3.9-falcon-v3.0.1"
+          - "py3.9-falcon-v4.4.0"
+          - "py3.9-sanic-v22.3.2"
+          - "py3.10-aiohttp-v3.14.5"
+          - "py3.10-litestar-v2.0.1"
+          - "py3.10-pyramid-v2.0.3"
+          - "py3.10-pyramid-v2.1"
+          - "py3.10-sanic-v22.3.2"
+          - "py3.10-sanic-v22.12.0"
+          - "py3.10-sanic-v23.12.2"
+          - "py3.10-sanic-v25.12.1"
+          - "py3.10-starlite-v1.48.1"
+          - "py3.10-starlite-v1.51.16"
+          - "py3.11-aiohttp-v3.9.5"
+          - "py3.11-falcon-v3.1.3"
+          - "py3.11-falcon-v4.4.0"
+          - "py3.11-litestar-v2.0.1"
+          - "py3.11-litestar-v2.8.3"
+          - "py3.11-pyramid-v2.0.3"
+          - "py3.11-pyramid-v2.2a1"
+          - "py3.11-sanic-v22.12.0"
+          - "py3.11-sanic-v23.12.2"
+          - "py3.11-starlite-v1.48.1"
+          - "py3.11-starlite-v1.51.16"
+          - "py3.11-tornado-v6.6.2"
+          - "py3.12-aiohttp-v3.9.5"
+          - "py3.12-aiohttp-v3.11.18"
+          - "py3.12-asgi"
+          - "py3.12-bottle-v0.13.5"
+          - "py3.12-falcon-v3.1.3"
+          - "py3.12-falcon-v4.4.0"
+          - "py3.12-litestar-v2.8.3"
+          - "py3.12-litestar-v2.16.0"
+          - "py3.12-quart-v0.19.9"
+          - "py3.13-aiohttp-v3.11.18"
+          - "py3.13-aiohttp-v3.14.5"
+          - "py3.13-asgi"
+          - "py3.13-bottle-v0.13.5"
+          - "py3.13-litestar-v2.16.0"
+          - "py3.13-pyramid-v2.1"
+          - "py3.13-quart-v0.19.9"
+          - "py3.13-quart-v0.23.1"
+          - "py3.13-sanic-v25.12.1"
+          - "py3.14-aiohttp-v3.14.5"
+          - "py3.14-asgi"
+          - "py3.14-litestar-v2.25.0"
+          - "py3.14-pyramid-v2.1"
+          - "py3.14-pyramid-v2.2a1"
+          - "py3.14-quart-v0.23.1"
+          - "py3.14-sanic-v25.12.1"
+          - "py3.14-tornado-v6.6.2"
+          - "py3.14t-aiohttp-v3.14.5"
+          - "py3.14t-asgi"
+          - "py3.14t-pyramid-v2.1"
+          - "py3.14t-sanic-v25.12.1"
+          - "py3.15-asgi"
+          - "py3.15-litestar-v2.25.0"
+          - "py3.15-pyramid-v2.2a1"
+          - "py3.15-quart-v0.23.1"
+          - "py3.15-tornado-v6.6.2"
+          - "py3.15t-asgi"
+          - "py3.15t-litestar-v2.25.0"
+          - "py3.15t-pyramid-v2.2a1"
+          - "py3.15t-quart-v0.23.1"
+          - "py3.15t-tornado-v6.6.2"
         os: [ubuntu-22.04]
     env:
       # 3.7 runs in the python:X.Y container; tell uv to use that system Python.
-      TOX_UV_PYTHON_PREFERENCE: ${{ (matrix.python-version == '3.7') && 'only-system' || 'managed' }}
-    container: ${{ (matrix.python-version == '3.7') && format('python:{0}', matrix.python-version) || null }}
+      TOX_UV_PYTHON_PREFERENCE: ${{ (startsWith(matrix.tox-env, 'py3.7-')) && 'only-system' || 'managed' }}
+    container: ${{ (startsWith(matrix.tox-env, 'py3.7-')) && 'python:3.7' || null }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install uv
@@ -32,57 +121,20 @@ jobs:
       - name: Mark workspace safe for git (3.7 container)
         # needed to make git rev-parse work in the containers
         # subprocesses (e.g. sentry_sdk.utils.get_git_revision) can run git.
-        if: ${{ matrix.python-version == '3.7' }}
+        if: ${{ startsWith(matrix.tox-env, 'py3.7-') }}
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Setup Test Env
         run: |
           uv sync
-      - name: Test aiohttp
+      - name: Run tests
         run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-aiohttp"
-      - name: Test asgi
-        run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-asgi"
-      - name: Test bottle
-        run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-bottle"
-      - name: Test falcon
-        run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-falcon"
-      - name: Test litestar
-        run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-litestar"
-      - name: Test pyramid
-        run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-pyramid"
-      - name: Test quart
-        run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-quart"
-      - name: Test sanic
-        run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-sanic"
-      - name: Test starlite
-        run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-starlite"
-      - name: Test tornado
-        run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-tornado"
+          uv run env "UV_PYTHON_PREFERENCE=$TOX_UV_PYTHON_PREFERENCE" tox -e "${{ matrix.tox-env }}"
       - name: Upload coverage data
         if: ${{ !cancelled() }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-web_3-${{ matrix.python-version }}
+          name: coverage-${{ matrix.tox-env }}
           # .coverage-* / .junitxml-* are dotfiles, excluded by default
           include-hidden-files: true
           path: |

@@ -24,7 +24,6 @@ from collections.abc import Iterable
 from functools import reduce
 from glob import glob
 from pathlib import Path
-from typing import overload
 
 from jinja2 import Environment, FileSystemLoader
 
@@ -197,11 +196,11 @@ def main(fail_on_changes: bool) -> None:
         old_hash = get_files_hash()
 
     print("Parsing tox.ini...")
-    py_versions = parse_tox()
+    tox_envs = parse_tox()
 
     if fail_on_changes:
         print("Checking if all frameworks belong in a group...")
-        missing_frameworks = find_frameworks_missing_from_groups(py_versions)
+        missing_frameworks = find_frameworks_missing_from_groups(tox_envs)
         if missing_frameworks:
             raise RuntimeError(
                 "Please add the following frameworks to the corresponding group "
@@ -211,7 +210,7 @@ def main(fail_on_changes: bool) -> None:
 
     print("Rendering templates...")
     for group, frameworks in GROUPS.items():
-        contents = render_template(group, frameworks, py_versions)
+        contents = render_template(group, frameworks, tox_envs)
         filename = write_file(contents, group)
         print(f"Created {filename}")
 
@@ -243,7 +242,7 @@ def parse_tox() -> dict[str, list[str]]:
         if line.strip() and not line.strip().startswith("#")
     ]
 
-    py_versions: defaultdict[str, set[str]] = defaultdict(set)
+    tox_envs: defaultdict[str, list[str]] = defaultdict(list)
 
     parsed_correctly = True
 
@@ -263,13 +262,15 @@ def parse_tox() -> dict[str, list[str]]:
             framework = groups["framework"]
 
             # The -latest env is an alias for the highest version of the
-            # same framework, so merge it with the base framework.
-            if framework.endswith("-latest"):
-                framework = framework[: -len("-latest")]
+            # same framework, so it doesn't need its own job.
+            if line.endswith("-latest"):
+                continue
 
-            # collect python versions to test the framework in
-            raw_python_versions = set(raw_python_versions.split(","))
-            py_versions[framework] |= raw_python_versions
+            _, _, env_suffix = line.partition("-")
+            tox_envs[framework] += [
+                f"{py_version}-{env_suffix}"
+                for py_version in raw_python_versions.split(",")
+            ]
 
         except Exception:
             print(f"ERROR reading line {line}")
@@ -278,50 +279,19 @@ def parse_tox() -> dict[str, list[str]]:
     if not parsed_correctly:
         raise RuntimeError("Failed to parse tox.ini")
 
-    return _normalize_py_versions(py_versions)
+    return tox_envs
 
 
-def find_frameworks_missing_from_groups(py_versions: dict[str, list[str]]) -> set[str]:
+def find_frameworks_missing_from_groups(tox_envs: dict[str, list[str]]) -> set[str]:
     frameworks_in_a_group = _union(GROUPS.values())
-    all_frameworks = set(py_versions)
+    all_frameworks = set(tox_envs)
     return all_frameworks - frameworks_in_a_group
 
 
-def _version_key(v: str) -> tuple[int, int, int]:
-    major_version, minor_version_and_suffix = v.split(".")
-    if minor_version_and_suffix.endswith("t"):
-        return int(major_version), int(minor_version_and_suffix.rstrip("t")), 1
-
-    return int(major_version), int(minor_version_and_suffix), 0
-
-
-@overload
-def _normalize_py_versions(
-    py_versions: dict[str, set[str]],
-) -> dict[str, list[str]]: ...
-@overload
-def _normalize_py_versions(py_versions: set[str]) -> list[str]: ...
-def _normalize_py_versions(
-    py_versions: dict[str, set[str]] | set[str],
-) -> dict[str, list[str]] | list[str]:
-    def replace_and_sort(versions: set[str]) -> list[str]:
-        return sorted(
-            [py.replace("py", "") for py in versions],
-            key=_version_key,
-        )
-
-    normalized: dict[str, list[str]] | list[str]
-    if isinstance(py_versions, dict):
-        normalized = defaultdict(list)
-        normalized |= {
-            framework: replace_and_sort(versions)
-            for framework, versions in py_versions.items()
-        }
-
-    elif isinstance(py_versions, set):
-        normalized = replace_and_sort(py_versions)
-
-    return normalized
+def _python_version_key(tox_env: str) -> tuple[int, int, bool]:
+    py_version = tox_env.split("-")[0].removeprefix("py")
+    major, minor = py_version.rstrip("t").split(".")
+    return int(major), int(minor), py_version.endswith("t")
 
 
 def get_files_hash() -> str:
@@ -342,27 +312,22 @@ def _union(seq: Iterable[list[str]]) -> set[str]:
 
 
 def render_template(
-    group: str, frameworks: list[str], py_versions: dict[str, list[str]]
+    group: str, frameworks: list[str], tox_envs: dict[str, list[str]]
 ) -> str:
     template = ENV.get_template("base.jinja")
 
-    py_versions_final: set[str] = set()
-    for framework in frameworks:
-        py_versions_final |= set(py_versions[framework])
+    group_envs = [env for framework in frameworks for env in tox_envs[framework]]
 
     context = {
         "group": group,
-        "frameworks": frameworks,
-        "needs_clickhouse": bool(set(frameworks) & FRAMEWORKS_NEEDING_CLICKHOUSE),
-        "needs_es": bool(set(frameworks) & FRAMEWORKS_NEEDING_ES),
-        "needs_docker": bool(set(frameworks) & FRAMEWORKS_NEEDING_DOCKER),
-        "needs_mysql": bool(set(frameworks) & FRAMEWORKS_NEEDING_MYSQL),
-        "needs_postgres": bool(set(frameworks) & FRAMEWORKS_NEEDING_POSTGRES),
-        "needs_redis": bool(set(frameworks) & FRAMEWORKS_NEEDING_REDIS),
-        "needs_java": bool(set(frameworks) & FRAMEWORKS_NEEDING_JAVA),
-        "py_versions": [
-            f'"{version}"' for version in _normalize_py_versions(py_versions_final)
-        ],
+        "needs_clickhouse": sorted(set(frameworks) & FRAMEWORKS_NEEDING_CLICKHOUSE),
+        "needs_es": sorted(set(frameworks) & FRAMEWORKS_NEEDING_ES),
+        "needs_docker": sorted(set(frameworks) & FRAMEWORKS_NEEDING_DOCKER),
+        "needs_mysql": sorted(set(frameworks) & FRAMEWORKS_NEEDING_MYSQL),
+        "needs_postgres": sorted(set(frameworks) & FRAMEWORKS_NEEDING_POSTGRES),
+        "needs_redis": sorted(set(frameworks) & FRAMEWORKS_NEEDING_REDIS),
+        "needs_java": sorted(set(frameworks) & FRAMEWORKS_NEEDING_JAVA),
+        "tox_envs": sorted(group_envs, key=_python_version_key),
     }
 
     rendered = template.render(context)

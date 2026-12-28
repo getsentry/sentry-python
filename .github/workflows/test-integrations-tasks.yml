@@ -17,11 +17,77 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.7","3.8","3.9","3.10","3.11","3.12","3.13","3.14","3.14t","3.15","3.15t"]
+        tox-env:
+          - "py3.7-apscheduler-v3.6.3"
+          - "py3.7-arq-v0.23"
+          - "py3.7-beam-v2.14.0"
+          - "py3.7-celery-v5.2.7"
+          - "py3.7-dramatiq-v1.9.0"
+          - "py3.7-rq-v1.0"
+          - "py3.7-rq-v1.16.2"
+          - "py3.8-apscheduler-v3.11.4"
+          - "py3.8-celery-v5.4.0"
+          - "py3.8-huey-v3.5.5"
+          - "py3.8-spark-v3.0.3"
+          - "py3.8-spark-v3.5.10"
+          - "py3.9-arq-v0.23"
+          - "py3.9-arq-v0.28.0"
+          - "py3.9-celery-v5.2.7"
+          - "py3.9-celery-v5.6.3"
+          - "py3.9-ray-v2.7.2"
+          - "py3.9-spark-v3.0.3"
+          - "py3.10-arq-v0.23"
+          - "py3.10-celery-v5.2.7"
+          - "py3.10-celery-v5.7.0"
+          - "py3.10-dramatiq-v2.2.1"
+          - "py3.10-ray-v2.7.2"
+          - "py3.10-rq-v2.12.0"
+          - "py3.10-rq-v3.1.0"
+          - "py3.10-spark-v3.5.10"
+          - "py3.11-beam-v2.78.0"
+          - "py3.11-beam-v2.79.0rc2"
+          - "py3.11-celery-v5.4.0"
+          - "py3.11-ray-v2.61.0"
+          - "py3.11-rq-v1.16.2"
+          - "py3.11-spark-v3.5.10"
+          - "py3.11-spark-v4.3.0"
+          - "py3.12-celery-v5.4.0"
+          - "py3.12-celery-v5.6.3"
+          - "py3.12-rq-v1.16.2"
+          - "py3.13-apscheduler-v3.11.4"
+          - "py3.13-arq-v0.28.0"
+          - "py3.13-beam-v2.78.0"
+          - "py3.13-beam-v2.79.0rc2"
+          - "py3.13-celery-v5.6.3"
+          - "py3.13-celery-v5.7.0"
+          - "py3.13-dramatiq-v2.2.1"
+          - "py3.13-ray-v2.61.0"
+          - "py3.13-rq-v2.12.0"
+          - "py3.13-spark-v4.3.0"
+          - "py3.14-apscheduler-v3.11.4"
+          - "py3.14-arq-v0.28.0"
+          - "py3.14-beam-v2.78.0"
+          - "py3.14-beam-v2.79.0rc2"
+          - "py3.14-celery-v5.7.0"
+          - "py3.14-dramatiq-v2.2.1"
+          - "py3.14-huey-v3.5.5"
+          - "py3.14-ray-v2.61.0"
+          - "py3.14-rq-v2.12.0"
+          - "py3.14-rq-v3.1.0"
+          - "py3.14-spark-v4.3.0"
+          - "py3.14t-apscheduler-v3.11.4"
+          - "py3.14t-arq-v0.28.0"
+          - "py3.14t-celery-v5.7.0"
+          - "py3.14t-dramatiq-v2.2.1"
+          - "py3.14t-rq-v2.12.0"
+          - "py3.15-huey-v3.5.5"
+          - "py3.15-rq-v3.1.0"
+          - "py3.15t-huey-v3.5.5"
+          - "py3.15t-rq-v3.1.0"
         os: [ubuntu-22.04]
     services:
       redis:
-        image: ghcr.io/getsentry/image-mirror-library-redis:7.0.8-bullseye
+        image: ${{ (contains(matrix.tox-env, '-celery')) && 'ghcr.io/getsentry/image-mirror-library-redis:7.0.8-bullseye' || '' }}
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 10s
@@ -31,9 +97,9 @@ jobs:
           - 6379:6379
     env:
       # 3.7 runs in the python:X.Y container; tell uv to use that system Python.
-      TOX_UV_PYTHON_PREFERENCE: ${{ (matrix.python-version == '3.7') && 'only-system' || 'managed' }}
-      SENTRY_PYTHON_TEST_REDIS_HOST: ${{ (matrix.python-version == '3.7') && 'redis' || 'localhost' }}
-    container: ${{ (matrix.python-version == '3.7') && format('python:{0}', matrix.python-version) || null }}
+      TOX_UV_PYTHON_PREFERENCE: ${{ (startsWith(matrix.tox-env, 'py3.7-')) && 'only-system' || 'managed' }}
+      SENTRY_PYTHON_TEST_REDIS_HOST: ${{ (startsWith(matrix.tox-env, 'py3.7-')) && 'redis' || 'localhost' }}
+    container: ${{ (startsWith(matrix.tox-env, 'py3.7-')) && 'python:3.7' || null }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install uv
@@ -41,6 +107,7 @@ jobs:
         with:
           enable-cache: false
       - name: Install Java
+        if: ${{ contains(matrix.tox-env, '-spark') }}
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: 'temurin'
@@ -48,53 +115,20 @@ jobs:
       - name: Mark workspace safe for git (3.7 container)
         # needed to make git rev-parse work in the containers
         # subprocesses (e.g. sentry_sdk.utils.get_git_revision) can run git.
-        if: ${{ matrix.python-version == '3.7' }}
+        if: ${{ startsWith(matrix.tox-env, 'py3.7-') }}
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Setup Test Env
         run: |
           uv sync
-      - name: Test apscheduler
+      - name: Run tests
         run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-apscheduler"
-      - name: Test arq
-        run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-arq"
-      - name: Test beam
-        run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-beam"
-      - name: Test celery
-        run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-celery"
-      - name: Test dramatiq
-        run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-dramatiq"
-      - name: Test huey
-        run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-huey"
-      - name: Test ray
-        run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-ray"
-      - name: Test rq
-        run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-rq"
-      - name: Test spark
-        run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-spark"
+          uv run env "UV_PYTHON_PREFERENCE=$TOX_UV_PYTHON_PREFERENCE" tox -e "${{ matrix.tox-env }}"
       - name: Upload coverage data
         if: ${{ !cancelled() }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-tasks-${{ matrix.python-version }}
+          name: coverage-${{ matrix.tox-env }}
           # .coverage-* / .junitxml-* are dotfiles, excluded by default
           include-hidden-files: true
           path: |

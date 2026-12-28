@@ -17,12 +17,74 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.7","3.8","3.9","3.10","3.11","3.12","3.13","3.14","3.14t","3.15","3.15t"]
+        tox-env:
+          - "py3.7-loguru-v0.7.3"
+          - "py3.7-loguru-v0.8.0"
+          - "py3.7-otlp"
+          - "py3.7-pure_eval-v0.0.3"
+          - "py3.7-trytond_wsgi-v5.4.20"
+          - "py3.7-trytond_wsgi-v5.8.16"
+          - "py3.7-typer-v0.15.4"
+          - "py3.8-pure_eval-v0.0.3"
+          - "py3.8-pure_eval-v0.2.4"
+          - "py3.8-pytorch-v2.0.1"
+          - "py3.8-trytond_wsgi-v5.8.16"
+          - "py3.8-trytond_wsgi-v6.8.17"
+          - "py3.8-shadowed_module"
+          - "py3.9-otlp"
+          - "py3.9-pytorch-v2.5.1"
+          - "py3.9-trytond_wsgi-v7.8.22"
+          - "py3.9-shadowed_module"
+          - "py3.10-pytorch-v2.0.1"
+          - "py3.10-pytorch-v2.10.0"
+          - "py3.10-trytond_wsgi-v6.8.17"
+          - "py3.10-trytond_wsgi-v8.2.6"
+          - "py3.10-shadowed_module"
+          - "py3.11-pytorch-v2.0.1"
+          - "py3.11-pytorch-v2.5.1"
+          - "py3.11-pytorch-v2.16.0"
+          - "py3.11-trytond_wsgi-v6.8.17"
+          - "py3.11-typer-v0.29.5"
+          - "py3.11-shadowed_module"
+          - "py3.12-loguru-v0.7.3"
+          - "py3.12-otlp"
+          - "py3.12-pytorch-v2.5.1"
+          - "py3.12-trytond_wsgi-v7.8.22"
+          - "py3.12-typer-v0.15.4"
+          - "py3.12-shadowed_module"
+          - "py3.13-loguru-v0.7.3"
+          - "py3.13-otlp"
+          - "py3.13-pytorch-v2.10.0"
+          - "py3.13-trytond_wsgi-v7.8.22"
+          - "py3.13-typer-v0.15.4"
+          - "py3.13-shadowed_module"
+          - "py3.14-loguru-v0.8.0"
+          - "py3.14-otlp"
+          - "py3.14-pure_eval-v0.2.4"
+          - "py3.14-pytorch-v2.10.0"
+          - "py3.14-pytorch-v2.16.0"
+          - "py3.14-trytond_wsgi-v8.2.6"
+          - "py3.14-typer-v0.29.5"
+          - "py3.14-shadowed_module"
+          - "py3.14t-pytorch-v2.10.0"
+          - "py3.14t-shadowed_module"
+          - "py3.15-loguru-v0.8.0"
+          - "py3.15-pure_eval-v0.2.4"
+          - "py3.15-pytorch-v2.16.0"
+          - "py3.15-trytond_wsgi-v8.2.6"
+          - "py3.15-typer-v0.29.5"
+          - "py3.15-shadowed_module"
+          - "py3.15t-loguru-v0.8.0"
+          - "py3.15t-pure_eval-v0.2.4"
+          - "py3.15t-pytorch-v2.16.0"
+          - "py3.15t-trytond_wsgi-v8.2.6"
+          - "py3.15t-typer-v0.29.5"
+          - "py3.15t-shadowed_module"
         os: [ubuntu-22.04]
     env:
       # 3.7 runs in the python:X.Y container; tell uv to use that system Python.
-      TOX_UV_PYTHON_PREFERENCE: ${{ (matrix.python-version == '3.7') && 'only-system' || 'managed' }}
-    container: ${{ (matrix.python-version == '3.7') && format('python:{0}', matrix.python-version) || null }}
+      TOX_UV_PYTHON_PREFERENCE: ${{ (startsWith(matrix.tox-env, 'py3.7-')) && 'only-system' || 'managed' }}
+    container: ${{ (startsWith(matrix.tox-env, 'py3.7-')) && 'python:3.7' || null }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install uv
@@ -32,45 +94,20 @@ jobs:
       - name: Mark workspace safe for git (3.7 container)
         # needed to make git rev-parse work in the containers
         # subprocesses (e.g. sentry_sdk.utils.get_git_revision) can run git.
-        if: ${{ matrix.python-version == '3.7' }}
+        if: ${{ startsWith(matrix.tox-env, 'py3.7-') }}
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Setup Test Env
         run: |
           uv sync
-      - name: Test loguru
+      - name: Run tests
         run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-loguru"
-      - name: Test otlp
-        run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-otlp"
-      - name: Test pure_eval
-        run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-pure_eval"
-      - name: Test pytorch
-        run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-pytorch"
-      - name: Test trytond_wsgi
-        run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-trytond_wsgi"
-      - name: Test typer
-        run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-typer"
-      - name: Test shadowed_module
-        run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-shadowed_module"
+          uv run env "UV_PYTHON_PREFERENCE=$TOX_UV_PYTHON_PREFERENCE" tox -e "${{ matrix.tox-env }}"
       - name: Upload coverage data
         if: ${{ !cancelled() }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-misc-${{ matrix.python-version }}
+          name: coverage-${{ matrix.tox-env }}
           # .coverage-* / .junitxml-* are dotfiles, excluded by default
           include-hidden-files: true
           path: |

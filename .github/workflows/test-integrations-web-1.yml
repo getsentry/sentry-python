@@ -17,11 +17,29 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.7","3.8","3.9","3.10","3.11","3.12","3.13","3.14","3.14t","3.15","3.15t"]
+        tox-env:
+          - "py3.7-django-v2.0.13"
+          - "py3.7-django-v2.2.28"
+          - "py3.7-django-v3.2.25"
+          - "py3.8-django-v2.2.28"
+          - "py3.8-django-v4.2.30"
+          - "py3.9-django-v2.2.28"
+          - "py3.9-django-v3.2.25"
+          - "py3.10-django-v3.2.25"
+          - "py3.10-django-v5.2.20"
+          - "py3.11-django-v4.2.30"
+          - "py3.12-django-v4.2.30"
+          - "py3.12-django-v6.1.4"
+          - "py3.13-django-v5.2.20"
+          - "py3.14-django-v5.2.20"
+          - "py3.14-django-v6.1.4"
+          - "py3.14t-django-v5.2.20"
+          - "py3.15-django-v6.1.4"
+          - "py3.15t-django-v6.1.4"
         os: [ubuntu-22.04]
     services:
       postgres:
-        image: ghcr.io/getsentry/image-mirror-library-postgres:18-alpine
+        image: ${{ (contains(matrix.tox-env, '-django')) && 'ghcr.io/getsentry/image-mirror-library-postgres:18-alpine' || '' }}
         env:
           POSTGRES_PASSWORD: sentry
         # Set health checks to wait until postgres has started
@@ -35,11 +53,11 @@ jobs:
           - 5432:5432
     env:
       # 3.7 runs in the python:X.Y container; tell uv to use that system Python.
-      TOX_UV_PYTHON_PREFERENCE: ${{ (matrix.python-version == '3.7') && 'only-system' || 'managed' }}
-      SENTRY_PYTHON_TEST_POSTGRES_HOST: ${{ (matrix.python-version == '3.7') && 'postgres' || 'localhost' }}
+      TOX_UV_PYTHON_PREFERENCE: ${{ (startsWith(matrix.tox-env, 'py3.7-')) && 'only-system' || 'managed' }}
+      SENTRY_PYTHON_TEST_POSTGRES_HOST: ${{ (startsWith(matrix.tox-env, 'py3.7-')) && 'postgres' || 'localhost' }}
       SENTRY_PYTHON_TEST_POSTGRES_USER: postgres
       SENTRY_PYTHON_TEST_POSTGRES_PASSWORD: sentry
-    container: ${{ (matrix.python-version == '3.7') && format('python:{0}', matrix.python-version) || null }}
+    container: ${{ (startsWith(matrix.tox-env, 'py3.7-')) && 'python:3.7' || null }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install uv
@@ -49,21 +67,20 @@ jobs:
       - name: Mark workspace safe for git (3.7 container)
         # needed to make git rev-parse work in the containers
         # subprocesses (e.g. sentry_sdk.utils.get_git_revision) can run git.
-        if: ${{ matrix.python-version == '3.7' }}
+        if: ${{ startsWith(matrix.tox-env, 'py3.7-') }}
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Setup Test Env
         run: |
           uv sync
-      - name: Test django
+      - name: Run tests
         run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-django"
+          uv run env "UV_PYTHON_PREFERENCE=$TOX_UV_PYTHON_PREFERENCE" tox -e "${{ matrix.tox-env }}"
       - name: Upload coverage data
         if: ${{ !cancelled() }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-web_1-${{ matrix.python-version }}
+          name: coverage-${{ matrix.tox-env }}
           # .coverage-* / .junitxml-* are dotfiles, excluded by default
           include-hidden-files: true
           path: |

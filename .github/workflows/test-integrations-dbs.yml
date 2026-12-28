@@ -17,11 +17,82 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.7","3.8","3.9","3.10","3.11","3.12","3.13","3.14","3.14t","3.15","3.15t"]
+        tox-env:
+          - "py3.7-asyncpg-v0.23.0"
+          - "py3.7-asyncpg-v0.26.0"
+          - "py3.7-pymongo-v3.7.2"
+          - "py3.7-pymongo-v3.13.0"
+          - "py3.7-redis-v3.4.1"
+          - "py3.7-redis-v3.5.3"
+          - "py3.7-redis-v4.6.0"
+          - "py3.7-redis_py_cluster_legacy-v2.1.3"
+          - "py3.7-sqlalchemy-v1.4.54"
+          - "py3.8-asyncpg-v0.23.0"
+          - "py3.8-asyncpg-v0.29.0"
+          - "py3.8-elasticsearch-v8.13.2"
+          - "py3.8-elasticsearch-v8.19.3"
+          - "py3.8-redis-v3.4.1"
+          - "py3.8-redis-v3.5.3"
+          - "py3.8-redis-v5.3.1"
+          - "py3.8-redis_py_cluster_legacy-v2.1.3"
+          - "py3.9-aiomysql-v0.3.2"
+          - "py3.9-asyncpg-v0.23.0"
+          - "py3.9-asyncpg-v0.26.0"
+          - "py3.9-asyncpg-v0.32.0"
+          - "py3.9-clickhouse_driver-v0.2.11"
+          - "py3.9-redis-v6.4.0"
+          - "py3.10-asyncpg-v0.26.0"
+          - "py3.10-elasticsearch-v9.6.2"
+          - "py3.10-pymongo-v3.13.0"
+          - "py3.10-redis-v4.6.0"
+          - "py3.10-redis-v7.4.1"
+          - "py3.11-asyncpg-v0.29.0"
+          - "py3.11-elasticsearch-v8.13.2"
+          - "py3.11-pymongo-v3.13.0"
+          - "py3.11-pymongo-v4.20.3"
+          - "py3.11-redis-v4.6.0"
+          - "py3.11-redis-v5.3.1"
+          - "py3.11-redis-v8.2.1"
+          - "py3.11-redis-v8.3.0b1"
+          - "py3.11-sqlalchemy-v1.4.54"
+          - "py3.11-sqlalchemy-v2.1.10"
+          - "py3.12-aiomysql-v0.3.2"
+          - "py3.12-asyncpg-v0.29.0"
+          - "py3.12-elasticsearch-v8.13.2"
+          - "py3.12-elasticsearch-v8.19.3"
+          - "py3.12-redis-v5.3.1"
+          - "py3.12-redis-v6.4.0"
+          - "py3.12-sqlalchemy-v1.4.54"
+          - "py3.13-aiomysql-v0.3.2"
+          - "py3.13-asyncpg-v0.32.0"
+          - "py3.13-clickhouse_driver-v0.2.11"
+          - "py3.13-elasticsearch-v8.19.3"
+          - "py3.13-elasticsearch-v9.6.2"
+          - "py3.13-redis-v6.4.0"
+          - "py3.13-redis-v7.4.1"
+          - "py3.14-asyncpg-v0.32.0"
+          - "py3.14-clickhouse_driver-v0.2.11"
+          - "py3.14-elasticsearch-v9.6.2"
+          - "py3.14-pymongo-v4.20.3"
+          - "py3.14-redis-v7.4.1"
+          - "py3.14-redis-v8.2.1"
+          - "py3.14-redis-v8.3.0b1"
+          - "py3.14-sqlalchemy-v2.1.10"
+          - "py3.14t-asyncpg-v0.32.0"
+          - "py3.14t-elasticsearch-v9.6.2"
+          - "py3.14t-redis-v7.4.1"
+          - "py3.15-pymongo-v4.20.3"
+          - "py3.15-redis-v8.2.1"
+          - "py3.15-redis-v8.3.0b1"
+          - "py3.15-sqlalchemy-v2.1.10"
+          - "py3.15t-pymongo-v4.20.3"
+          - "py3.15t-redis-v8.2.1"
+          - "py3.15t-redis-v8.3.0b1"
+          - "py3.15t-sqlalchemy-v2.1.10"
         os: [ubuntu-22.04]
     services:
       postgres:
-        image: ghcr.io/getsentry/image-mirror-library-postgres:18-alpine
+        image: ${{ (contains(matrix.tox-env, '-asyncpg')) && 'ghcr.io/getsentry/image-mirror-library-postgres:18-alpine' || '' }}
         env:
           POSTGRES_PASSWORD: sentry
         # Set health checks to wait until postgres has started
@@ -34,7 +105,7 @@ jobs:
         ports:
           - 5432:5432
       mysql:
-        image: mysql
+        image: ${{ (contains(matrix.tox-env, '-aiomysql')) && 'mysql' || '' }}
         env:
           MYSQL_ROOT_PASSWORD: sentry
         options: >-
@@ -45,7 +116,7 @@ jobs:
         ports:
           - 3306:3306
       elasticsearch:
-        image: docker.elastic.co/elasticsearch/elasticsearch:9.6.0
+        image: ${{ (contains(matrix.tox-env, '-elasticsearch')) && 'docker.elastic.co/elasticsearch/elasticsearch:9.6.0' || '' }}
         env:
           discovery.type: single-node
           xpack.security.enabled: false
@@ -59,14 +130,14 @@ jobs:
           - 9200:9200
     env:
       # 3.7 runs in the python:X.Y container; tell uv to use that system Python.
-      TOX_UV_PYTHON_PREFERENCE: ${{ (matrix.python-version == '3.7') && 'only-system' || 'managed' }}
-      SENTRY_PYTHON_TEST_POSTGRES_HOST: ${{ (matrix.python-version == '3.7') && 'postgres' || 'localhost' }}
+      TOX_UV_PYTHON_PREFERENCE: ${{ (startsWith(matrix.tox-env, 'py3.7-')) && 'only-system' || 'managed' }}
+      SENTRY_PYTHON_TEST_POSTGRES_HOST: ${{ (startsWith(matrix.tox-env, 'py3.7-')) && 'postgres' || 'localhost' }}
       SENTRY_PYTHON_TEST_POSTGRES_USER: postgres
       SENTRY_PYTHON_TEST_POSTGRES_PASSWORD: sentry
       SENTRY_PYTHON_TEST_MYSQL_USER: root
       SENTRY_PYTHON_TEST_MYSQL_PASSWORD: sentry
-      SENTRY_PYTHON_TEST_ES_HOST: ${{ (matrix.python-version == '3.7') && 'elasticsearch' || 'localhost' }}
-    container: ${{ (matrix.python-version == '3.7') && format('python:{0}', matrix.python-version) || null }}
+      SENTRY_PYTHON_TEST_ES_HOST: ${{ (startsWith(matrix.tox-env, 'py3.7-')) && 'elasticsearch' || 'localhost' }}
+    container: ${{ (startsWith(matrix.tox-env, 'py3.7-')) && 'python:3.7' || null }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install uv
@@ -74,53 +145,25 @@ jobs:
         with:
           enable-cache: false
       - name: "Setup ClickHouse Server"
+        if: ${{ contains(matrix.tox-env, '-clickhouse_driver') }}
         uses: getsentry/action-clickhouse-in-ci@5dc8a6a50d689bd6051db0241f34849e5a36490b # v1.7
       - name: Mark workspace safe for git (3.7 container)
         # needed to make git rev-parse work in the containers
         # subprocesses (e.g. sentry_sdk.utils.get_git_revision) can run git.
-        if: ${{ matrix.python-version == '3.7' }}
+        if: ${{ startsWith(matrix.tox-env, 'py3.7-') }}
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Setup Test Env
         run: |
           uv sync
-      - name: Test aiomysql
+      - name: Run tests
         run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-aiomysql"
-      - name: Test asyncpg
-        run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-asyncpg"
-      - name: Test clickhouse_driver
-        run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-clickhouse_driver"
-      - name: Test elasticsearch
-        run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-elasticsearch"
-      - name: Test pymongo
-        run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-pymongo"
-      - name: Test redis
-        run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-redis"
-      - name: Test redis_py_cluster_legacy
-        run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-redis_py_cluster_legacy"
-      - name: Test sqlalchemy
-        run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-sqlalchemy"
+          uv run env "UV_PYTHON_PREFERENCE=$TOX_UV_PYTHON_PREFERENCE" tox -e "${{ matrix.tox-env }}"
       - name: Upload coverage data
         if: ${{ !cancelled() }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-dbs-${{ matrix.python-version }}
+          name: coverage-${{ matrix.tox-env }}
           # .coverage-* / .junitxml-* are dotfiles, excluded by default
           include-hidden-files: true
           path: |
