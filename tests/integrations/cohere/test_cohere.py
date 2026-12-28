@@ -841,7 +841,7 @@ def test_bad_call_v2(sentry_init, capture_items, method, kwargs):
         integrations=[CohereIntegration()],
         traces_sample_rate=1.0,
     )
-    items = capture_items("event", "span")
+    items = capture_items("span")
 
     call = getattr(ClientV2(api_key="z"), method)
     fail = mock.Mock(side_effect=httpx.HTTPError("API rate limit reached"))
@@ -849,11 +849,8 @@ def test_bad_call_v2(sentry_init, capture_items, method, kwargs):
         with pytest.raises(httpx.HTTPError):
             list(call(model="some-model", **kwargs))
 
-    (event,) = (item.payload for item in items if item.type == "event")
-    assert event["level"] == "error"
-
     sentry_sdk.flush()
-    (span,) = (item.payload for item in items if item.type == "span")
+    (span,) = (item.payload for item in items)
     assert span["status"] == "error"
 
 

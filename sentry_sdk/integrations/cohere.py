@@ -379,32 +379,30 @@ def _start_chat_span(kwargs: "dict[str, Any]", streaming: bool) -> "Span":
         },
     )
 
-    with capture_internal_exceptions():
-        for kwarg, attribute in _REQUEST_PARAMS.items():
-            value = kwargs.get(kwarg)
-            if value is not None:
-                span.set_attribute(attribute, value)
+    for kwarg, attribute in _REQUEST_PARAMS.items():
+        value = kwargs.get(kwarg)
+        if value is not None:
+            span.set_attribute(attribute, value)
 
-        input_messages = kwargs.get("messages")
-        if (
-            isinstance(input_messages, (list, tuple))
-            and sentry_sdk.get_client().options["data_collection"]["gen_ai"]["inputs"]
-        ):
-            system_instructions: "list[TextPart]" = []
-            messages: "list[ChatMessage]" = []
-            for message in input_messages:
-                role = _get_value(message, "role")
-                parts = _text_parts(_get_value(message, "content"))
-                if role == "system":
-                    system_instructions.extend(parts)
-                elif isinstance(role, str):
-                    messages.append({"role": role, "parts": [*parts]})
-            if system_instructions:
-                span.set_attribute(
-                    ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS,
-                    json.dumps(system_instructions),
-                )
-            span.set_attribute(ATTRIBUTE.GEN_AI_INPUT_MESSAGES, json.dumps(messages))
+    input_messages = kwargs.get("messages")
+    if (
+        isinstance(input_messages, (list, tuple))
+        and sentry_sdk.get_client().options["data_collection"]["gen_ai"]["inputs"]
+    ):
+        system_instructions: "list[TextPart]" = []
+        messages: "list[ChatMessage]" = []
+        for message in input_messages:
+            role = _get_value(message, "role")
+            parts = _text_parts(_get_value(message, "content"))
+            if role == "system":
+                system_instructions.extend(parts)
+            elif isinstance(role, str):
+                messages.append({"role": role, "parts": [*parts]})
+        if system_instructions:
+            span.set_attribute(
+                ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS, json.dumps(system_instructions)
+            )
+        span.set_attribute(ATTRIBUTE.GEN_AI_INPUT_MESSAGES, json.dumps(messages))
 
     return span
 
@@ -451,17 +449,10 @@ def _wrap_chat_v2(f: "Callable[..., Any]", streaming: bool) -> "Callable[..., An
             return _iterate_v2_stream(f(*args, **kwargs), kwargs)
 
         with _start_chat_span(kwargs, streaming=False) as span:
-            try:
-                res = f(*args, **kwargs)
-            except Exception as e:
-                with capture_internal_exceptions():
-                    _capture_exception(e)
-                raise
-
-            with capture_internal_exceptions():
-                _set_response_data(
-                    span, res.usage, res.id, res.finish_reason, res.message.content
-                )
+            res = f(*args, **kwargs)
+            _set_response_data(
+                span, res.usage, res.id, res.finish_reason, res.message.content
+            )
             return res
 
     return new_chat
@@ -476,23 +467,19 @@ def _iterate_v2_stream(
 
     try:
         for event in stream:
-            with capture_internal_exceptions():
-                if event.type == "message-start":
-                    response_id = event.id
-                elif event.type == "content-delta":
-                    text += event.delta.message.content.text or ""
-                elif event.type == "message-end":
-                    finish_reason = event.delta.finish_reason
-                    usage = event.delta.usage
+            if event.type == "message-start":
+                response_id = event.id
+            elif event.type == "content-delta":
+                text += event.delta.message.content.text or ""
+            elif event.type == "message-end":
+                finish_reason = event.delta.finish_reason
+                usage = event.delta.usage
             yield event
-    except Exception as e:
-        with capture_internal_exceptions():
-            _capture_exception(e)
+    except Exception:
         span.status = SpanStatus.ERROR
         raise
     finally:
-        with capture_internal_exceptions():
-            _set_response_data(span, usage, response_id, finish_reason, text)
+        _set_response_data(span, usage, response_id, finish_reason, text)
         span.end()
 
 
