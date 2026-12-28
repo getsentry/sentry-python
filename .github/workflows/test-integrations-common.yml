@@ -11,7 +11,7 @@ permissions:
   actions: read
 jobs:
   test-common:
-    name: Common
+    name: Common (${{ matrix.tox-env }}, ${{ matrix.shard }})
     timeout-minutes: 30
     runs-on: ${{ matrix.os }}
     strategy:
@@ -29,7 +29,15 @@ jobs:
           - "py3.14t-common"
           - "py3.15-common"
           - "py3.15t-common"
+        shard: [integrations, client-tracing, rest]
         os: [ubuntu-22.04]
+        include:
+          - shard: integrations
+            test-path: "tests/integrations"
+          - shard: client-tracing
+            test-path: "tests/test_client.py tests/tracing"
+          - shard: rest
+            test-path: "tests --ignore=tests/integrations --ignore=tests/test_client.py --ignore=tests/tracing"
     env:
       # 3.7 runs in the python:X.Y container; tell uv to use that system Python.
       TOX_UV_PYTHON_PREFERENCE: ${{ (startsWith(matrix.tox-env, 'py3.7-')) && 'only-system' || 'managed' }}
@@ -49,14 +57,20 @@ jobs:
         run: |
           uv sync
       - name: Run tests
+        env:
+          TESTPATH: ${{ matrix.test-path }}
         run: |
           uv run env "UV_PYTHON_PREFERENCE=$TOX_UV_PYTHON_PREFERENCE" tox -e "${{ matrix.tox-env }}"
+      - name: Make result files unique per shard
+        if: ${{ !cancelled() }}
+        run: |
+          find . -maxdepth 1 \( -name '.coverage-sentry-*' -o -name '.junitxml-*' \) -exec mv {} "{}-${{ matrix.shard }}" \;
       - name: Upload coverage data
         if: ${{ !cancelled() }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-${{ matrix.tox-env }}
+          name: coverage-${{ matrix.tox-env }}-${{ matrix.shard }}
           # .coverage-* / .junitxml-* are dotfiles, excluded by default
           include-hidden-files: true
           path: |

@@ -2,7 +2,8 @@
 {% for framework in frameworks %}contains(matrix.tox-env, '-{{ framework }}'){{ " || " if not loop.last }}{% endfor %}
 {%- endmacro %}
   test-{{ lowercase_group }}:
-    name: {{ group }}
+    name: {{ group }}{% if shards %} ({% raw %}${{ matrix.tox-env }}, ${{ matrix.shard }}{% endraw %}){% endif %}
+
     timeout-minutes: 30
     runs-on: {% raw %}${{ matrix.os }}{% endraw %}
     strategy:
@@ -12,7 +13,17 @@
           {% for tox_env in tox_envs %}
           - "{{ tox_env }}"
           {% endfor %}
+        {% if shards %}
+        shard: [{{ shards|join(", ") }}]
+        {% endif %}
         os: [ubuntu-22.04]
+        {% if shards %}
+        include:
+          {% for shard, test_path in shards.items() %}
+          - shard: {{ shard }}
+            test-path: "{{ test_path }}"
+          {% endfor %}
+        {% endif %}
 
     {% if needs_docker or needs_postgres or needs_redis or needs_mysql or needs_es %}
     services:
@@ -128,15 +139,27 @@
           uv sync
 
       - name: Run tests
+        {% if shards %}
+        env:
+          TESTPATH: {% raw %}${{ matrix.test-path }}{% endraw %}
+        {% endif %}
         run: |
           uv run env "UV_PYTHON_PREFERENCE=$TOX_UV_PYTHON_PREFERENCE" tox -e "{% raw %}${{ matrix.tox-env }}{% endraw %}"
+
+      {% if shards %}
+      - name: Make result files unique per shard
+        if: {% raw %}${{ !cancelled() }}{% endraw %}
+        run: |
+          find . -maxdepth 1 \( -name '.coverage-sentry-*' -o -name '.junitxml-*' \) -exec mv {} "{}-{% raw %}${{ matrix.shard }}{% endraw %}" \;
+      {% endif %}
 
       - name: Upload coverage data
         if: {% raw %}${{ !cancelled() }}{% endraw %}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-{% raw %}${{ matrix.tox-env }}{% endraw %}
+          name: coverage-{% raw %}${{ matrix.tox-env }}{% endraw %}{% if shards %}-{% raw %}${{ matrix.shard }}{% endraw %}{% endif %}
+
           # .coverage-* / .junitxml-* are dotfiles, excluded by default
           include-hidden-files: true
           path: |

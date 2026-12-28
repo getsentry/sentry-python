@@ -71,6 +71,14 @@ FRAMEWORKS_NEEDING_JAVA = {
     "spark",
 }
 
+# The common test suite is split across multiple jobs, by pytest arguments. The
+# last shard runs everything that's not in the others, including new test files.
+COMMON_SHARDS = {
+    "integrations": "tests/integrations",
+    "client-tracing": "tests/test_client.py tests/tracing",
+    "rest": "tests --ignore=tests/integrations --ignore=tests/test_client.py --ignore=tests/tracing",
+}
+
 # Frameworks grouped here will be tested together to not hog all GitHub runners.
 # If you add or remove a group, make sure to git rm the generated YAML file as
 # well.
@@ -320,6 +328,7 @@ def render_template(
 
     context = {
         "group": group,
+        "shards": COMMON_SHARDS if group == "Common" else {},
         "needs_clickhouse": sorted(set(frameworks) & FRAMEWORKS_NEEDING_CLICKHOUSE),
         "needs_es": sorted(set(frameworks) & FRAMEWORKS_NEEDING_ES),
         "needs_docker": sorted(set(frameworks) & FRAMEWORKS_NEEDING_DOCKER),
