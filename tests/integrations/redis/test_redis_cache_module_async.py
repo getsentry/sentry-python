@@ -33,6 +33,7 @@ async def test_no_cache_basic(sentry_init, capture_items):
     items = capture_items("span")
     with sentry_sdk.start_span(name="custom parent"):
         await connection.get("myasynccachekey")
+    await connection.connection_pool.disconnect()
     sentry_sdk.flush()
 
     assert len(items) == 2
@@ -57,6 +58,7 @@ async def test_cache_basic(sentry_init, capture_items):
     items = capture_items("span")
     with sentry_sdk.start_span(name="custom parent"):
         await connection.get("myasynccachekey")
+    await connection.connection_pool.disconnect()
     sentry_sdk.flush()
 
     assert len(items) == 3
@@ -86,6 +88,7 @@ async def test_cache_keys(sentry_init, capture_items):
         await connection.get("ablub")
         await connection.get("ablubkeything")
         await connection.get("abl")
+    await connection.connection_pool.disconnect()
     sentry_sdk.flush()
 
     assert len(items) == 7
@@ -137,6 +140,7 @@ async def test_cache_data(sentry_init, capture_items):
         await connection.get("myasynccachekey")
         await connection.set("myasynccachekey", "事实胜于雄辩")
         await connection.get("myasynccachekey")
+    await connection.connection_pool.disconnect()
     sentry_sdk.flush()
 
     assert len(items) == 7
