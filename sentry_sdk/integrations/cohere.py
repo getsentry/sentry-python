@@ -499,29 +499,19 @@ def _wrap_embed_v2(f: "Callable[..., Any]") -> "Callable[..., Any]":
                 ATTRIBUTE.GEN_AI_OPERATION_NAME: "embeddings",
             },
         ) as span:
-            with capture_internal_exceptions():
-                if model is not None:
-                    span.set_attribute(ATTRIBUTE.GEN_AI_REQUEST_MODEL, model)
-                texts = kwargs.get("texts")
-                if (
-                    texts
-                    and sentry_sdk.get_client().options["data_collection"]["gen_ai"][
-                        "inputs"
-                    ]
-                ):
-                    span.set_attribute(
-                        ATTRIBUTE.GEN_AI_EMBEDDINGS_INPUT, json.dumps(texts)
-                    )
+            if model is not None:
+                span.set_attribute(ATTRIBUTE.GEN_AI_REQUEST_MODEL, model)
+            texts = kwargs.get("texts")
+            if (
+                isinstance(texts, (list, tuple))
+                and sentry_sdk.get_client().options["data_collection"]["gen_ai"][
+                    "inputs"
+                ]
+            ):
+                span.set_attribute(ATTRIBUTE.GEN_AI_EMBEDDINGS_INPUT, json.dumps(texts))
 
-            try:
-                res = f(*args, **kwargs)
-            except Exception as e:
-                with capture_internal_exceptions():
-                    _capture_exception(e)
-                raise
-
-            with capture_internal_exceptions():
-                _set_response_data(span, res.meta)
+            res = f(*args, **kwargs)
+            _set_response_data(span, res.meta)
             return res
 
     return new_embed
