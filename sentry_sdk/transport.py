@@ -434,7 +434,16 @@ class HttpTransportCore(Transport):
             ts = self._disabled_until.get(bucket)
             return ts is not None and ts > datetime.now(timezone.utc)
 
-        return _disabled(category) or _disabled(None)
+        if _disabled(category) or _disabled(None):
+            return True
+
+        if category == "log_item":
+            return _disabled("log_byte")
+
+        if category == "trace_metric":
+            return _disabled("trace_metric_byte")
+
+        return False
 
     def _is_rate_limited(self: "Self") -> bool:
         return any(
