@@ -2225,7 +2225,7 @@ wheels = [
 
 [[package]]
 name = "openai-agents"
-version = "0.28.0"
+version = "0.30.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
@@ -2242,9 +2242,9 @@ dependencies = [
     { name = "urllib3" },
     { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ef/ef/71558e24857a97d43803abdbb9ac1b99118494eeec8d9c9d02c8446eb3a8/openai_agents-0.28.0.tar.gz", hash = "sha256:926307da412151c7eaaa265c52c85b981b692eeef93c832bf1bc42a95bfc222d", size = 7448554, upload-time = "2026-12-18T17:10:24.461Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ad/2d/80b705d2e932e3b66d83c829e0e05aa9e6484366fc01aeea619f9b4cdbb7/openai_agents-0.30.0.tar.gz", hash = "sha256:9070b0b252d378b6eabb878919dce19c544f2b51df22b11e7986d9bbc9840dde", size = 7987236, upload-time = "2026-12-24T08:37:04.805Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/43/ab/505319f79626e644816458806fe8157c50a4090c021726eab8536a4119b7/openai_agents-0.28.0-py3-none-any.whl", hash = "sha256:5889af1399ebde27968b377fc46651f10431a6fe1a6e4ec539c7927e21802bf0", size = 1299877, upload-time = "2026-12-18T17:10:22.742Z" },
+    { url = "https://files.pythonhosted.org/packages/4f/e7/c6854f1c58ae95c521bb403c62a97e511c0a2e2db0fdd1a06fa859e63235/openai_agents-0.30.0-py3-none-any.whl", hash = "sha256:2f4fdc86959b1ead3ab3e01c5d7213c6067f883d3fad9da39ba8294c407f6d23", size = 1425227, upload-time = "2026-12-24T08:37:02.846Z" },
 ]
 
 [[package]]

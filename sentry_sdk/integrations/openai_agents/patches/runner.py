@@ -26,9 +26,9 @@ except ImportError:
 from typing import TYPE_CHECKING, TypeVar
 
 if TYPE_CHECKING:
-    from typing import Any, Callable
+    from typing import Any, Callable, Coroutine
 
-    from agents import Agent, Tool, ToolContext
+    from agents import Agent, RunResult, RunResultStreaming, Tool, ToolContext
 
 
 TContext = TypeVar("TContext")
@@ -117,8 +117,8 @@ def _patch_run_hooks(hooks: "RunHooks[TContext]") -> None:
 
 
 def _create_run_wrapper(
-    original_func: "Callable[..., Any]",
-) -> "Callable[..., Any]":
+    original_func: "Callable[..., Coroutine[Any, Any, RunResult]]",
+) -> "Callable[..., Coroutine[Any, Any, RunResult]]":
     """
     Wraps the agents.Runner.run methods to
     - end the agent invocation span if an `AgentsException` is raised in `run()`.
@@ -128,7 +128,7 @@ def _create_run_wrapper(
     """
 
     @wraps(original_func)
-    async def wrapper(*args: "Any", **kwargs: "Any") -> "Any":
+    async def wrapper(*args: "Any", **kwargs: "Any") -> "RunResult":
         hooks = kwargs.get("hooks")
         if hooks is not None:
             _patch_run_hooks(hooks=hooks)
@@ -207,14 +207,14 @@ def _create_run_wrapper(
 
 
 def _create_run_streamed_wrapper(
-    original_func: "Callable[..., Any]",
-) -> "Callable[..., Any]":
+    original_func: "Callable[..., RunResultStreaming]",
+) -> "Callable[..., RunResultStreaming]":
     """
     Wraps the agents.Runner.run_streamed method to inject run hooks.
     """
 
     @wraps(original_func)
-    def wrapper(*args: "Any", **kwargs: "Any") -> "Any":
+    def wrapper(*args: "Any", **kwargs: "Any") -> "RunResultStreaming":
         # Clone agent because agent invocation spans are attached per run.
         if "starting_agent" in kwargs:
             agent = kwargs["starting_agent"].clone()
