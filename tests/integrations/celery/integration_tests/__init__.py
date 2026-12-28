@@ -30,7 +30,8 @@ def kill_beat(beat_pid_file, delay_seconds=1):
     """
     logger.info("Starting Celery Beat killer...")
     time.sleep(delay_seconds)
-    pid = int(open(beat_pid_file, "r").read())
+    with open(beat_pid_file, "r") as file:
+        pid = int(file.read())
     logger.info("Terminating Celery Beat...")
     os.kill(pid, signal.SIGTERM)
 
