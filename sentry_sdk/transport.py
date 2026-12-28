@@ -155,6 +155,9 @@ class Transport(ABC):
         """
         return None
 
+    def _reset_thread_state(self: "Self") -> None:
+        return None
+
     def record_lost_event(
         self,
         reason: str,
@@ -619,6 +622,9 @@ class HttpTransportCore(Transport):
     def kill(self: "Self") -> None:
         logger.debug("Killing HTTP transport")
         self._worker.kill()
+
+    def _reset_thread_state(self: "Self") -> None:
+        self._worker._reset_thread_state()
 
 
 # Keep BaseHttpTransport as an alias for backwards compatibility
