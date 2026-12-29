@@ -47,12 +47,12 @@ if TYPE_CHECKING:
     WsgiExcInfo = TypeVar("WsgiExcInfo")
 
     class StartResponse(Protocol):
-        def __call__(
+        def __call__(  # type: ignore[type-var]
             self,
             status: str,
             response_headers: "WsgiResponseHeaders",
             exc_info: "Optional[WsgiExcInfo]" = None,
-        ) -> "WsgiResponseIter":  # type: ignore
+        ) -> "WsgiResponseIter":
             pass
 
 
@@ -213,13 +213,13 @@ class SentryWsgiMiddleware:
         return _ScopedResponse(scope, response)
 
 
-def _sentry_start_response(
+def _sentry_start_response(  # type: ignore[type-var]
     old_start_response: "StartResponse",
     span: "Optional[Union[Span]]",
     status: str,
     response_headers: "WsgiResponseHeaders",
     exc_info: "Optional[WsgiExcInfo]" = None,
-) -> "WsgiResponseIter":  # type: ignore[type-var]
+) -> "WsgiResponseIter":
     with capture_internal_exceptions():
         status_int = int(status.split(" ", 1)[0])
         if span is not None:

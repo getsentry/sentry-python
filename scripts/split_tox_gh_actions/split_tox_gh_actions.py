@@ -10,21 +10,21 @@ Whenever tox.ini is changed, this script needs to be run.
 Usage:
     python split_tox_gh_actions.py [--fail-on-changes]
 
-If the parameter `--fail-on-changes` is set, the script will raise a RuntimeError in case the yaml
-files have been changed by the scripts execution. This is used in CI to check if the yaml files
+If the parameter `--fail-on-changes` is set, the script will raise a RuntimeError in case the generated
+files have been changed by the scripts execution. This is used in CI to check if the generated files
 represent the current tox.ini file. (And if not the CI run fails.)
 """
 
 import configparser
 import hashlib
+import json
 import re
 import sys
 from collections import defaultdict
 from collections.abc import Iterable
 from functools import reduce
-from glob import glob
 from pathlib import Path
-from typing import overload
+from typing import TypedDict
 
 from jinja2 import Environment, FileSystemLoader
 
@@ -177,6 +177,7 @@ GROUPS = {
         "loguru",
         "otlp",
         "pure_eval",
+        "pytorch",
         "trytond_wsgi",
         "typer",
         "shadowed_module",
@@ -189,6 +190,12 @@ ENV = Environment(
 )
 
 
+class ToxEnv(TypedDict):
+    env: str
+    python: str
+    services: list[str]
+
+
 def main(fail_on_changes: bool) -> None:
     """Create one CI workflow for each framework defined in tox.ini."""
     old_hash = None
@@ -196,11 +203,11 @@ def main(fail_on_changes: bool) -> None:
         old_hash = get_files_hash()
 
     print("Parsing tox.ini...")
-    py_versions = parse_tox()
+    tox_envs = parse_tox()
 
     if fail_on_changes:
         print("Checking if all frameworks belong in a group...")
-        missing_frameworks = find_frameworks_missing_from_groups(py_versions)
+        missing_frameworks = find_frameworks_missing_from_groups(tox_envs)
         if missing_frameworks:
             raise RuntimeError(
                 "Please add the following frameworks to the corresponding group "
@@ -210,9 +217,21 @@ def main(fail_on_changes: bool) -> None:
 
     print("Rendering templates...")
     for group, frameworks in GROUPS.items():
-        contents = render_template(group, frameworks, py_versions)
+        contents = render_template(group, frameworks)
         filename = write_file(contents, group)
         print(f"Created {filename}")
+
+    group_envs = {
+        group.lower().replace(" ", "_"): sorted(
+            [env for framework in frameworks for env in tox_envs[framework]],
+            key=_python_version_key,
+        )
+        for group, frameworks in GROUPS.items()
+    }
+    tox_envs_file = Path(__file__).resolve().parent / "tox_envs.json"
+    with open(tox_envs_file, "w") as file:
+        file.write(json.dumps(group_envs, indent=2) + "\n")
+    print(f"Created {tox_envs_file}")
 
     orchestrator = render_orchestrator()
     orchestrator_file = write_orchestrator(orchestrator)
@@ -223,17 +242,17 @@ def main(fail_on_changes: bool) -> None:
 
         if old_hash != new_hash:
             raise RuntimeError(
-                "The yaml configuration files have changed. This means that either `tox.ini` "
+                "The generated configuration files have changed. This means that either `tox.ini` "
                 "or one of the constants in `split_tox_gh_actions.py` has changed "
                 "but the changes have not been propagated to the GitHub actions config files. "
                 "Please run `python scripts/split_tox_gh_actions/split_tox_gh_actions.py` "
-                "locally and commit the changes of the yaml configuration files to continue. "
+                "locally and commit the changes of the generated files to continue. "
             )
 
     print("All done. Have a nice day!")
 
 
-def parse_tox() -> dict[str, list[str]]:
+def parse_tox() -> dict[str, list[ToxEnv]]:
     config = configparser.ConfigParser()
     config.read(TOX_FILE)
     lines = [
@@ -242,7 +261,7 @@ def parse_tox() -> dict[str, list[str]]:
         if line.strip() and not line.strip().startswith("#")
     ]
 
-    py_versions: defaultdict[str, set[str]] = defaultdict(set)
+    tox_envs: defaultdict[str, list[ToxEnv]] = defaultdict(list)
 
     parsed_correctly = True
 
@@ -262,13 +281,35 @@ def parse_tox() -> dict[str, list[str]]:
             framework = groups["framework"]
 
             # The -latest env is an alias for the highest version of the
-            # same framework, so merge it with the base framework.
-            if framework.endswith("-latest"):
-                framework = framework[: -len("-latest")]
+            # same framework, so it doesn't need its own job.
+            if line.endswith("-latest"):
+                continue
 
-            # collect python versions to test the framework in
-            raw_python_versions = set(raw_python_versions.split(","))
-            py_versions[framework] |= raw_python_versions
+            services = []
+            if framework in FRAMEWORKS_NEEDING_CLICKHOUSE:
+                services.append("clickhouse")
+            if framework in FRAMEWORKS_NEEDING_DOCKER:
+                services.append("docker")
+            if framework in FRAMEWORKS_NEEDING_ES:
+                services.append("es")
+            if framework in FRAMEWORKS_NEEDING_JAVA:
+                services.append("java")
+            if framework in FRAMEWORKS_NEEDING_MYSQL:
+                services.append("mysql")
+            if framework in FRAMEWORKS_NEEDING_POSTGRES:
+                services.append("postgres")
+            if framework in FRAMEWORKS_NEEDING_REDIS:
+                services.append("redis")
+
+            _, _, env_suffix = line.partition("-")
+            tox_envs[framework] += [
+                {
+                    "env": f"{py_version}-{env_suffix}",
+                    "python": py_version.removeprefix("py"),
+                    "services": services,
+                }
+                for py_version in raw_python_versions.split(",")
+            ]
 
         except Exception:
             print(f"ERROR reading line {line}")
@@ -277,57 +318,28 @@ def parse_tox() -> dict[str, list[str]]:
     if not parsed_correctly:
         raise RuntimeError("Failed to parse tox.ini")
 
-    return _normalize_py_versions(py_versions)
+    return tox_envs
 
 
-def find_frameworks_missing_from_groups(py_versions: dict[str, list[str]]) -> set[str]:
+def find_frameworks_missing_from_groups(
+    tox_envs: dict[str, list[ToxEnv]],
+) -> set[str]:
     frameworks_in_a_group = _union(GROUPS.values())
-    all_frameworks = set(py_versions)
+    all_frameworks = set(tox_envs)
     return all_frameworks - frameworks_in_a_group
 
 
-def _version_key(v: str) -> tuple[int, int, int]:
-    major_version, minor_version_and_suffix = v.split(".")
-    if minor_version_and_suffix.endswith("t"):
-        return int(major_version), int(minor_version_and_suffix.rstrip("t")), 1
-
-    return int(major_version), int(minor_version_and_suffix), 0
-
-
-@overload
-def _normalize_py_versions(
-    py_versions: dict[str, set[str]],
-) -> dict[str, list[str]]: ...
-@overload
-def _normalize_py_versions(py_versions: set[str]) -> list[str]: ...
-def _normalize_py_versions(
-    py_versions: dict[str, set[str]] | set[str],
-) -> dict[str, list[str]] | list[str]:
-    def replace_and_sort(versions: set[str]) -> list[str]:
-        return sorted(
-            [py.replace("py", "") for py in versions],
-            key=_version_key,
-        )
-
-    normalized: dict[str, list[str]] | list[str]
-    if isinstance(py_versions, dict):
-        normalized = defaultdict(list)
-        normalized |= {
-            framework: replace_and_sort(versions)
-            for framework, versions in py_versions.items()
-        }
-
-    elif isinstance(py_versions, set):
-        normalized = replace_and_sort(py_versions)
-
-    return normalized
+def _python_version_key(tox_env: ToxEnv) -> tuple[int, int, bool]:
+    major, minor = tox_env["python"].rstrip("t").split(".")
+    return int(major), int(minor), tox_env["python"].endswith("t")
 
 
 def get_files_hash() -> str:
-    """Calculate a hash of all the yaml configuration files"""
+    """Calculate a hash of all the generated configuration files"""
     hasher = hashlib.md5()
-    files = sorted(glob((OUT_DIR / "test-integrations-*.yml").as_posix()))
-    files.append((OUT_DIR / "test.yml").as_posix())
+    files = sorted(OUT_DIR.glob("test-integrations-*.yml"))
+    files.append(OUT_DIR / "test.yml")
+    files.append(Path(__file__).resolve().parent / "tox_envs.json")
     for file in files:
         with open(file, "rb") as f:
             buf = f.read()
@@ -340,18 +352,21 @@ def _union(seq: Iterable[list[str]]) -> set[str]:
     return reduce(lambda x, y: set(x) | set(y), seq, set())
 
 
-def render_template(
-    group: str, frameworks: list[str], py_versions: dict[str, list[str]]
-) -> str:
+def render_template(group: str, frameworks: list[str]) -> str:
     template = ENV.get_template("base.jinja")
-
-    py_versions_final: set[str] = set()
-    for framework in frameworks:
-        py_versions_final |= set(py_versions[framework])
 
     context = {
         "group": group,
-        "frameworks": frameworks,
+        "shards": {
+            "integrations": {"test-path": "tests/integrations"},
+            "tracing": {"test-path": "tests/tracing"},
+            "rest": {
+                "test-path": "tests",
+                "pytest-args": "--ignore=tests/integrations --ignore=tests/tracing",
+            },
+        }
+        if group == "Common"
+        else {},
         "needs_clickhouse": bool(set(frameworks) & FRAMEWORKS_NEEDING_CLICKHOUSE),
         "needs_es": bool(set(frameworks) & FRAMEWORKS_NEEDING_ES),
         "needs_docker": bool(set(frameworks) & FRAMEWORKS_NEEDING_DOCKER),
@@ -359,9 +374,6 @@ def render_template(
         "needs_postgres": bool(set(frameworks) & FRAMEWORKS_NEEDING_POSTGRES),
         "needs_redis": bool(set(frameworks) & FRAMEWORKS_NEEDING_REDIS),
         "needs_java": bool(set(frameworks) & FRAMEWORKS_NEEDING_JAVA),
-        "py_versions": [
-            f'"{version}"' for version in _normalize_py_versions(py_versions_final)
-        ],
     }
 
     rendered = template.render(context)

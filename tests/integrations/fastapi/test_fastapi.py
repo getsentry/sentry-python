@@ -11,6 +11,7 @@ import starlette
 from fastapi import (
     APIRouter,
     Body,
+    Depends,
     FastAPI,
     File,
     Form,
@@ -112,6 +113,12 @@ def fastapi_app_factory():
         capture_message("hi")
         return {"status": "ok"}
 
+    @app.post("/body/raw_json")
+    async def body_raw_json(request: Request):
+        await request.json()
+        capture_message("hi")
+        return {"status": "ok"}
+
     @app.post("/body/form")
     async def body_form(
         username: str = Form(...),
@@ -127,7 +134,8 @@ def fastapi_app_factory():
 
 
 @pytest.mark.asyncio
-async def test_request_info_json_body(sentry_init, capture_items):
+@pytest.mark.parametrize("endpoint", ["/body/json", "/body/raw_json"])
+async def test_request_info_json_body(sentry_init, capture_items, endpoint):
     sentry_init(
         traces_sample_rate=1.0,
         integrations=[StarletteIntegration()],
@@ -139,7 +147,7 @@ async def test_request_info_json_body(sentry_init, capture_items):
     items = capture_items("event", "span")
 
     client.post(
-        "/body/json",
+        endpoint,
         json=BODY_JSON,
         headers={
             "cookie": "yummy_cookie=choco; tasty_cookie=strawberry",
@@ -570,6 +578,31 @@ def test_http_route_with_prefix(
     assert segment["name"] == "/api/users/{user_id}"
     assert segment["attributes"][ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE] == "route"
     assert segment["attributes"][ATTRIBUTE.HTTP_ROUTE] == "/api/users/{user_id}"
+
+
+def test_app_dependencies_run_after_sentry_dependency(sentry_init, capture_items):
+    sentry_init(
+        auto_enabling_integrations=False,
+        integrations=[StarletteIntegration(), FastApiIntegration()],
+    )
+
+    def failing_dependency():
+        1 / 0
+
+    app = FastAPI(dependencies=[Depends(failing_dependency)])
+
+    @app.get("/")
+    async def _root():
+        return {}
+
+    items = capture_items("event")
+
+    client = TestClient(app, raise_server_exceptions=False)
+    client.get("/", headers={"cookie": "yummy_cookie=choco"})
+
+    (event,) = (item.payload for item in items if item.type == "event")
+    assert event["exception"]["values"][0]["type"] == "ZeroDivisionError"
+    assert event["request"]["cookies"] == {"yummy_cookie": "choco"}
 
 
 def test_route_endpoint_equal_dependant_call(sentry_init):

@@ -221,8 +221,8 @@ class Span:
         }
 
         if attributes:
-            for attribute, value in attributes.items():
-                self.set_attribute(attribute, value)
+            # Attributes have already been formatted in start_span()
+            self._attributes.update(attributes)
 
         self._links: "list[SpanLink]" = []
         if links:
@@ -625,10 +625,10 @@ class NoOpSpan(Span):
             attributes is not None
             and ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE in attributes
         ):
-            self.set_attribute(
-                ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE,
-                attributes[ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE],
-            )
+            # Attributes have already been formatted in start_span()
+            self._attributes[ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE] = attributes[
+                ATTRIBUTE.SENTRY_SEGMENT_NAME_SOURCE
+            ]
 
         self._span_id: "Optional[str]" = None
 
