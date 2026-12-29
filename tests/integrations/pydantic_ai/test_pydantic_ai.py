@@ -253,15 +253,15 @@ async def test_agent_run_outputs(
     ) -> ModelResponse:
         return ModelResponse(
             parts=[
-                ThinkingPart(content="5 times 3 is 15."),
-                TextPart(content="The answer is 15."),
+                ThinkingPart(content="Let me reason step by step..."),
+                TextPart(content="the model response"),
             ]
         )
 
     test_agent = get_test_agent()
     items = capture_items("span")
 
-    await test_agent.run("What is 5 times 3?", model=FunctionModel(response_model))
+    await test_agent.run("Test input", model=FunctionModel(response_model))
 
     sentry_sdk.flush()
     spans = [item.payload for item in items]
@@ -284,8 +284,8 @@ async def test_agent_run_outputs(
         {
             "role": "assistant",
             "parts": [
-                {"type": "reasoning", "content": "5 times 3 is 15."},
-                {"type": "text", "content": "The answer is 15."},
+                {"type": "reasoning", "content": "Let me reason step by step..."},
+                {"type": "text", "content": "the model response"},
             ],
         },
     ]
@@ -2088,6 +2088,11 @@ async def test_agent_with_tools_outputs(
     sentry_sdk.flush()
     spans = [item.payload for item in items]
 
+    invoke_agent_spans = [
+        s
+        for s in spans
+        if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.invoke_agent"
+    ]
     chat_spans = [
         s
         for s in spans
@@ -2113,6 +2118,13 @@ async def test_agent_with_tools_outputs(
     assert len(tool_calls) >= 1
     assert tool_calls[0]["name"] == "add_numbers"
     assert tool_calls[0]["arguments"]
+
+    assert len(invoke_agent_spans) == 1
+    assert json.loads(
+        invoke_agent_spans[0]["attributes"][ATTRIBUTE.GEN_AI_OUTPUT_MESSAGES]
+    ) == [
+        {"role": "assistant", "parts": [{"type": "text", "content": result.output}]},
+    ]
 
 
 @pytest.mark.asyncio
