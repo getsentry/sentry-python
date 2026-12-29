@@ -111,7 +111,7 @@ def record_sql_queries(
     span_origin: str = "manual",
     span_op_override_value: "Optional[str]" = None,
     attributes: "Optional[Attributes]" = None,
-) -> "Generator[sentry_sdk.traces.Span, None, None]":
+) -> "Generator[Optional[sentry_sdk.traces.Span], None, None]":
     client = sentry_sdk.get_client()
     if client.options["data_collection"]["database_query_data"]:
         if not params_list or params_list == [None]:
@@ -137,6 +137,10 @@ def record_sql_queries(
 
     with capture_internal_exceptions():
         sentry_sdk.add_breadcrumb(message=query, category="query", data=data)
+
+    if sentry_sdk.get_current_span() is None:
+        yield None
+        return
 
     additional_attributes = {}
     if query is not None:

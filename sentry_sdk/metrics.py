@@ -41,6 +41,14 @@ def count(
     unit: "Optional[str]" = None,
     attributes: "Optional[dict[str, Any]]" = None,
 ) -> None:
+    """
+    Emit a counter metric.
+
+    :param name: The metric name.
+    :param value: The amount to increment the counter by.
+    :param unit: The unit of the value, for example ``"millisecond"``.
+    :param attributes: Attributes to attach to the metric.
+    """
     _capture_metric(name, "counter", value, unit, attributes)
 
 
@@ -50,6 +58,14 @@ def gauge(
     unit: "Optional[str]" = None,
     attributes: "Optional[dict[str, Any]]" = None,
 ) -> None:
+    """
+    Emit a gauge metric.
+
+    :param name: The metric name.
+    :param value: The current value of the gauge.
+    :param unit: The unit of the value, for example ``"millisecond"``.
+    :param attributes: Attributes to attach to the metric.
+    """
     _capture_metric(name, "gauge", value, unit, attributes)
 
 
@@ -59,4 +75,12 @@ def distribution(
     unit: "Optional[str]" = None,
     attributes: "Optional[dict[str, Any]]" = None,
 ) -> None:
+    """
+    Emit a distribution metric.
+
+    :param name: The metric name.
+    :param value: The observed value.
+    :param unit: The unit of the value, for example ``"millisecond"``.
+    :param attributes: Attributes to attach to the metric.
+    """
     _capture_metric(name, "distribution", value, unit, attributes)

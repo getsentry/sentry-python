@@ -16,7 +16,7 @@ from sentry_sdk.utils import (
 )
 
 if TYPE_CHECKING:
-    from typing import Any, Awaitable, Callable, Dict
+    from typing import Any, AsyncGenerator, Callable, Dict
 
     from sentry_sdk._types import Event
 
@@ -33,6 +33,7 @@ except DidNotEnable:
 try:
     import fastapi  # type: ignore
     from fastapi import __version__ as FASTAPI_VERSION
+    from starlette.requests import HTTPConnection, Request
 except ImportError:
     raise DidNotEnable("FastAPI is not installed or incompatible")
 
@@ -55,23 +56,26 @@ class FastApiIntegration(StarletteIntegration):
         version = parse_version(FASTAPI_VERSION)
         _check_minimum_version(FastApiIntegration, version)
 
+        patch_fastapi_init()
         patch_get_request_handler()
 
 
-async def _wrap_async_handler(
-    handler: "Callable[..., Awaitable[Any]]", *args: "Any", **kwargs: "Any"
-) -> "Any":
+async def _sentry_dependency(conn: HTTPConnection) -> "AsyncGenerator[None, None]":
     """
-    Wraps an asynchronous handler function to attach request info to errors and the server segment span.
-    The request body cached on the Starlette Request object is attached to streamed spans, but consuming the request body in the event
-    processor can still cause application hangs.
+    Global dependency, added to every FastAPI app, that attaches request info to
+    errors and the server segment span.
+
+    It yields so that the request body can be attached after the endpoint has run,
+    since endpoints that take a raw Request only read (and cache) the body
+    themselves.
     """
     client = sentry_sdk.get_client()
     integration = client.get_integration(FastApiIntegration)
-    if integration is None:
-        return await handler(*args, **kwargs)
+    if integration is None or not isinstance(conn, Request):
+        yield
+        return
 
-    request = args[0]
+    request = conn
 
     route = request.scope.get("route")
 
@@ -135,10 +139,9 @@ async def _wrap_async_handler(
     )
 
     try:
-        return await handler(*args, **kwargs)
+        yield
     finally:
         current_span = get_current_span()
-
         if type(current_span) is Span:
             attach_request_data = (
                 "incoming_request" in client.options["data_collection"]["http_bodies"]
@@ -155,6 +158,19 @@ async def _wrap_async_handler(
                     )
 
 
+def patch_fastapi_init() -> None:
+    old_init = fastapi.FastAPI.__init__
+
+    def _sentry_init(self: "Any", *args: "Any", **kwargs: "Any") -> None:
+        kwargs["dependencies"] = [
+            fastapi.Depends(_sentry_dependency),
+            *(kwargs.get("dependencies") or []),
+        ]
+        old_init(self, *args, **kwargs)
+
+    fastapi.FastAPI.__init__ = _sentry_init
+
+
 def patch_get_request_handler() -> None:
     old_get_request_handler = fastapi.routing.get_request_handler
 
@@ -167,11 +183,6 @@ def patch_get_request_handler() -> None:
         ):
             dependant.call = _wrap_sync_handler(dependant.call)
 
-        old_app = old_get_request_handler(*args, **kwargs)
-
-        async def _sentry_app(*args: "Any", **kwargs: "Any") -> "Any":
-            return await _wrap_async_handler(old_app, *args, **kwargs)
-
-        return _sentry_app
+        return old_get_request_handler(*args, **kwargs)
 
     fastapi.routing.get_request_handler = _sentry_get_request_handler

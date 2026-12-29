@@ -7,6 +7,7 @@ import sentry_sdk
 from sentry_sdk.consts import OP
 from sentry_sdk.integrations import DidNotEnable
 from sentry_sdk.traces import Span, _AgentFrameworkChatGenerationContext
+from sentry_sdk.utils import capture_internal_exceptions
 
 from ..consts import OTEL_INSTRUMENTATION_SETTINGS, SPAN_ORIGIN
 from ..utils import (
@@ -26,28 +27,45 @@ if TYPE_CHECKING:
     from pydantic_ai.models import Model, ModelRequestParameters
     from pydantic_ai.settings import ModelSettings
 
-
 try:
     from pydantic_ai import ModelRequest, ModelResponse
+    from pydantic_ai.messages import RetryPromptPart, ToolReturnPart
 except ImportError:
     raise DidNotEnable("pydantic-ai not installed")
+
+try:
+    from pydantic_ai.messages import RetryFeedbackPart
+except ImportError:
+    RetryFeedbackPart = None  # type: ignore[misc,assignment]
 
 
 def _get_system_instructions(
     messages: "list[ModelMessage]",
 ) -> "Optional[str]":
     """
-    Mirrors pydantic-ai's lookup of the instructions in the current request:
-    https://github.com/pydantic/pydantic-ai/blob/5750cd69b8eab08a4b818dbf7e908ae4d069ef34/pydantic_ai_slim/pydantic_ai/_instrumentation.py#L1509-L1520
+    Mirrors pydantic-ai's lookup of the instructions in the message history:
+    https://github.com/pydantic/pydantic-ai/blob/3431bf6e615cc7571bb97a272081df311612839b/pydantic_ai_slim/pydantic_ai/_instrumentation.py#L1936-L1990
     """
-    requests_seen = 0
-    for msg in reversed(messages):
-        if isinstance(msg, ModelRequest):
-            if msg.instructions is not None:
-                return msg.instructions
-            requests_seen += 1
-            if requests_seen == 2:
+    last_two_requests: "list[ModelRequest]" = []
+    for message in reversed(messages):
+        if isinstance(message, ModelRequest):
+            last_two_requests.append(message)
+            if len(last_two_requests) == 2:
                 break
+            if message.instructions is not None:
+                return message.instructions
+
+    if len(last_two_requests) == 2:
+        most_recent_request, second_most_recent_request = last_two_requests
+
+        # Tool result requests may not carry instructions, so use the previous request's.
+        if all(
+            isinstance(part, (ToolReturnPart, RetryPromptPart))
+            or (RetryFeedbackPart is not None and isinstance(part, RetryFeedbackPart))
+            for part in most_recent_request.parts
+        ):
+            return second_most_recent_request.instructions
+
     return None
 
 
@@ -66,10 +84,22 @@ def _set_input_messages(span: "Span", messages: "list[ModelMessage]") -> None:
             json.dumps([{"type": "text", "content": instructions}]),
         )
 
-    span.set_attribute(
-        ATTRIBUTE.GEN_AI_INPUT_MESSAGES,
-        json.dumps(OTEL_INSTRUMENTATION_SETTINGS.messages_to_otel_messages(messages)),
-    )
+    otel_messages = None
+    with capture_internal_exceptions():
+        otel_messages = OTEL_INSTRUMENTATION_SETTINGS.messages_to_otel_messages(
+            messages
+        )
+
+    if otel_messages is None:
+        return
+
+    for message in otel_messages:
+        for part in message["parts"]:
+            if part["type"] != "thinking":
+                continue
+            part["type"] = "reasoning"  # type: ignore[typeddict-item]
+
+    span.set_attribute(ATTRIBUTE.GEN_AI_INPUT_MESSAGES, json.dumps(otel_messages))
 
 
 def _set_output_data(
@@ -89,17 +119,22 @@ def _set_output_data(
     if not sentry_sdk.get_client().options["data_collection"]["gen_ai"]["outputs"]:
         return
 
-    span.set_attribute(
-        ATTRIBUTE.GEN_AI_OUTPUT_MESSAGES,
-        json.dumps(
-            [
-                {
-                    "role": "assistant",
-                    "parts": response.otel_message_parts(OTEL_INSTRUMENTATION_SETTINGS),
-                }
-            ]
-        ),
-    )
+    otel_messages = None
+    with capture_internal_exceptions():
+        otel_messages = OTEL_INSTRUMENTATION_SETTINGS.messages_to_otel_messages(
+            [response]
+        )
+
+    if otel_messages is None:
+        return
+
+    for message in otel_messages:
+        for part in message["parts"]:
+            if part["type"] != "thinking":
+                continue
+            part["type"] = "reasoning"  # type: ignore[typeddict-item]
+
+    span.set_attribute(ATTRIBUTE.GEN_AI_OUTPUT_MESSAGES, json.dumps(otel_messages))
 
 
 def ai_client_context(
