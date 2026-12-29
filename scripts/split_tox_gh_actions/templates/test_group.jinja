@@ -9,10 +9,7 @@
     strategy:
       fail-fast: false
       matrix:
-        tox-env:
-          {% for tox_env in tox_envs %}
-          - "{{ tox_env }}"
-          {% endfor %}
+        tox-env: {% raw %}${{ fromJSON(inputs.tox-envs) }}{% endraw %}
         {% if shards %}
         shard: [{{ shards|join(", ") }}]
         {% endif %}

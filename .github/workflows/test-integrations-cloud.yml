@@ -6,6 +6,11 @@ name: Test Cloud
 # Reusable workflow. It is invoked by the top-level `test.yml` orchestrator.
 on:
   workflow_call:
+    inputs:
+      tox-envs:
+        description: JSON list of the tox environments to run
+        required: true
+        type: string
 permissions:
   contents: read
   actions: read
@@ -17,33 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tox-env:
-          - "py3.7-boto3-v1.16.63"
-          - "py3.7-boto3-v1.25.5"
-          - "py3.7-chalice-v1.22.4"
-          - "py3.7-cloud_resource_context"
-          - "py3.7-gcp"
-          - "py3.8-aws_lambda"
-          - "py3.8-boto3-v1.16.63"
-          - "py3.8-boto3-v1.37.38"
-          - "py3.8-chalice-v1.22.4"
-          - "py3.9-aws_lambda"
-          - "py3.10-boto3-v1.25.5"
-          - "py3.10-boto3-v1.45.5"
-          - "py3.10-chalice-v1.34.0"
-          - "py3.11-aws_lambda"
-          - "py3.11-boto3-v1.25.5"
-          - "py3.12-boto3-v1.37.38"
-          - "py3.12-cloud_resource_context"
-          - "py3.13-aws_lambda"
-          - "py3.13-boto3-v1.37.38"
-          - "py3.13-boto3-v1.45.5"
-          - "py3.13-cloud_resource_context"
-          - "py3.14-boto3-v1.45.5"
-          - "py3.14-chalice-v1.34.0"
-          - "py3.14t-boto3-v1.45.5"
-          - "py3.15-chalice-v1.34.0"
-          - "py3.15t-chalice-v1.34.0"
+        tox-env: ${{ fromJSON(inputs.tox-envs) }}
         os: [ubuntu-22.04]
     services:
       docker:

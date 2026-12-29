@@ -10,19 +10,19 @@ Whenever tox.ini is changed, this script needs to be run.
 Usage:
     python split_tox_gh_actions.py [--fail-on-changes]
 
-If the parameter `--fail-on-changes` is set, the script will raise a RuntimeError in case the yaml
-files have been changed by the scripts execution. This is used in CI to check if the yaml files
+If the parameter `--fail-on-changes` is set, the script will raise a RuntimeError in case the generated
+files have been changed by the scripts execution. This is used in CI to check if the generated files
 represent the current tox.ini file. (And if not the CI run fails.)
 """
 
 import configparser
 import hashlib
+import json
 import re
 import sys
 from collections import defaultdict
 from collections.abc import Iterable
 from functools import reduce
-from glob import glob
 from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader
@@ -69,14 +69,6 @@ FRAMEWORKS_NEEDING_DOCKER = {
 
 FRAMEWORKS_NEEDING_JAVA = {
     "spark",
-}
-
-# The common test suite is split across multiple jobs, by pytest arguments. The
-# last shard runs everything that's not in the others, including new test files.
-COMMON_SHARDS = {
-    "integrations": "tests/integrations",
-    "client-tracing": "tests/test_client.py tests/tracing",
-    "rest": "tests --ignore=tests/integrations --ignore=tests/test_client.py --ignore=tests/tracing",
 }
 
 # Frameworks grouped here will be tested together to not hog all GitHub runners.
@@ -218,9 +210,21 @@ def main(fail_on_changes: bool) -> None:
 
     print("Rendering templates...")
     for group, frameworks in GROUPS.items():
-        contents = render_template(group, frameworks, tox_envs)
+        contents = render_template(group, frameworks)
         filename = write_file(contents, group)
         print(f"Created {filename}")
+
+    group_envs = {
+        group.lower().replace(" ", "_"): sorted(
+            [env for framework in frameworks for env in tox_envs[framework]],
+            key=_python_version_key,
+        )
+        for group, frameworks in GROUPS.items()
+    }
+    tox_envs_file = Path(__file__).resolve().parent / "tox_envs.json"
+    with open(tox_envs_file, "w") as file:
+        file.write(json.dumps(group_envs, indent=2) + "\n")
+    print(f"Created {tox_envs_file}")
 
     orchestrator = render_orchestrator()
     orchestrator_file = write_orchestrator(orchestrator)
@@ -231,11 +235,11 @@ def main(fail_on_changes: bool) -> None:
 
         if old_hash != new_hash:
             raise RuntimeError(
-                "The yaml configuration files have changed. This means that either `tox.ini` "
+                "The generated configuration files have changed. This means that either `tox.ini` "
                 "or one of the constants in `split_tox_gh_actions.py` has changed "
                 "but the changes have not been propagated to the GitHub actions config files. "
                 "Please run `python scripts/split_tox_gh_actions/split_tox_gh_actions.py` "
-                "locally and commit the changes of the yaml configuration files to continue. "
+                "locally and commit the changes of the generated files to continue. "
             )
 
     print("All done. Have a nice day!")
@@ -303,10 +307,11 @@ def _python_version_key(tox_env: str) -> tuple[int, int, bool]:
 
 
 def get_files_hash() -> str:
-    """Calculate a hash of all the yaml configuration files"""
+    """Calculate a hash of all the generated configuration files"""
     hasher = hashlib.md5()
-    files = sorted(glob((OUT_DIR / "test-integrations-*.yml").as_posix()))
-    files.append((OUT_DIR / "test.yml").as_posix())
+    files = sorted(OUT_DIR.glob("test-integrations-*.yml"))
+    files.append(OUT_DIR / "test.yml")
+    files.append(Path(__file__).resolve().parent / "tox_envs.json")
     for file in files:
         with open(file, "rb") as f:
             buf = f.read()
@@ -319,16 +324,18 @@ def _union(seq: Iterable[list[str]]) -> set[str]:
     return reduce(lambda x, y: set(x) | set(y), seq, set())
 
 
-def render_template(
-    group: str, frameworks: list[str], tox_envs: dict[str, list[str]]
-) -> str:
+def render_template(group: str, frameworks: list[str]) -> str:
     template = ENV.get_template("base.jinja")
-
-    group_envs = [env for framework in frameworks for env in tox_envs[framework]]
 
     context = {
         "group": group,
-        "shards": COMMON_SHARDS if group == "Common" else {},
+        "shards": {
+            "integrations": "tests/integrations",
+            "client-tracing": "tests/test_client.py tests/tracing",
+            "rest": "tests --ignore=tests/integrations --ignore=tests/test_client.py --ignore=tests/tracing",
+        }
+        if group == "Common"
+        else {},
         "needs_clickhouse": sorted(set(frameworks) & FRAMEWORKS_NEEDING_CLICKHOUSE),
         "needs_es": sorted(set(frameworks) & FRAMEWORKS_NEEDING_ES),
         "needs_docker": sorted(set(frameworks) & FRAMEWORKS_NEEDING_DOCKER),
@@ -336,7 +343,6 @@ def render_template(
         "needs_postgres": sorted(set(frameworks) & FRAMEWORKS_NEEDING_POSTGRES),
         "needs_redis": sorted(set(frameworks) & FRAMEWORKS_NEEDING_REDIS),
         "needs_java": sorted(set(frameworks) & FRAMEWORKS_NEEDING_JAVA),
-        "tox_envs": sorted(group_envs, key=_python_version_key),
     }
 
     rendered = template.render(context)

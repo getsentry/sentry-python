@@ -6,6 +6,11 @@ name: Test Common
 # Reusable workflow. It is invoked by the top-level `test.yml` orchestrator.
 on:
   workflow_call:
+    inputs:
+      tox-envs:
+        description: JSON list of the tox environments to run
+        required: true
+        type: string
 permissions:
   contents: read
   actions: read
@@ -17,18 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tox-env:
-          - "py3.7-common"
-          - "py3.8-common"
-          - "py3.9-common"
-          - "py3.10-common"
-          - "py3.11-common"
-          - "py3.12-common"
-          - "py3.13-common"
-          - "py3.14-common"
-          - "py3.14t-common"
-          - "py3.15-common"
-          - "py3.15t-common"
+        tox-env: ${{ fromJSON(inputs.tox-envs) }}
         shard: [integrations, client-tracing, rest]
         os: [ubuntu-22.04]
         include:

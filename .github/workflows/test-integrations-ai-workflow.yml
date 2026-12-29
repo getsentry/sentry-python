@@ -6,6 +6,11 @@ name: Test AI Workflow
 # Reusable workflow. It is invoked by the top-level `test.yml` orchestrator.
 on:
   workflow_call:
+    inputs:
+      tox-envs:
+        description: JSON list of the tox environments to run
+        required: true
+        type: string
 permissions:
   contents: read
   actions: read
@@ -17,31 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tox-env:
-          - "py3.9-langchain-base-v0.1.20"
-          - "py3.9-langchain-base-v0.3.30"
-          - "py3.9-langchain-notiktoken-v0.1.20"
-          - "py3.9-langchain-notiktoken-v0.3.30"
-          - "py3.9-langgraph-v0.6.11"
-          - "py3.11-langchain-base-v0.1.20"
-          - "py3.11-langchain-base-v1.7.1"
-          - "py3.11-langchain-notiktoken-v0.1.20"
-          - "py3.11-langchain-notiktoken-v1.7.1"
-          - "py3.11-langgraph-v1.3.5"
-          - "py3.12-langchain-base-v0.1.20"
-          - "py3.12-langchain-base-v0.3.30"
-          - "py3.12-langchain-notiktoken-v0.1.20"
-          - "py3.12-langchain-notiktoken-v0.3.30"
-          - "py3.12-langgraph-v1.3.5"
-          - "py3.13-langchain-base-v0.3.30"
-          - "py3.13-langchain-notiktoken-v0.3.30"
-          - "py3.13-langgraph-v0.6.11"
-          - "py3.13-langgraph-v1.3.5"
-          - "py3.14-langchain-base-v1.7.1"
-          - "py3.14-langchain-notiktoken-v1.7.1"
-          - "py3.14-langgraph-v0.6.11"
-          - "py3.15-langchain-base-v1.7.1"
-          - "py3.15-langchain-notiktoken-v1.7.1"
+        tox-env: ${{ fromJSON(inputs.tox-envs) }}
         os: [ubuntu-22.04]
     env:
       # 3.7 runs in the python:X.Y container; tell uv to use that system Python.

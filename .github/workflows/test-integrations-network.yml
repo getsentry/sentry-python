@@ -6,6 +6,11 @@ name: Test Network
 # Reusable workflow. It is invoked by the top-level `test.yml` orchestrator.
 on:
   workflow_call:
+    inputs:
+      tox-envs:
+        description: JSON list of the tox environments to run
+        required: true
+        type: string
 permissions:
   contents: read
   actions: read
@@ -17,66 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tox-env:
-          - "py3.7-grpc-v1.32.0"
-          - "py3.7-grpc-v1.50.0"
-          - "py3.7-httpx0-v0.16.1"
-          - "py3.7-httpx0-v0.20.0"
-          - "py3.7-httpx0-v0.24.1"
-          - "py3.7-requests-v2.30.0"
-          - "py3.8-grpc-v1.32.0"
-          - "py3.8-grpc-v1.68.1"
-          - "py3.8-httpx0-v0.16.1"
-          - "py3.9-httpx0-v0.16.1"
-          - "py3.9-httpx0-v0.20.0"
-          - "py3.9-httpx0-v0.28.1"
-          - "py3.10-grpc-v1.50.0"
-          - "py3.10-grpc-v1.86.1"
-          - "py3.10-httpx0-v0.20.0"
-          - "py3.10-httpx0-v0.24.1"
-          - "py3.10-httpx2-v2.0.0"
-          - "py3.10-httpx2-v2.6.0"
-          - "py3.10-httpx2-v2.12.0"
-          - "py3.10-requests-v2.30.0"
-          - "py3.10-requests-v2.34.2"
-          - "py3.11-grpc-v1.50.0"
-          - "py3.11-httpx0-v0.24.1"
-          - "py3.11-httpx0-v0.28.1"
-          - "py3.11-httpx2-v2.18.1"
-          - "py3.11-pyreqwest-v0.11.8"
-          - "py3.11-pyreqwest-v0.13.0"
-          - "py3.11-pyreqwest-v0.15.2"
-          - "py3.11-pyreqwest-v0.17.0"
-          - "py3.11-requests-v2.30.0"
-          - "py3.12-grpc-v1.68.1"
-          - "py3.12-httpx0-v0.28.1"
-          - "py3.12-httpx2-v2.0.0"
-          - "py3.13-grpc-v1.68.1"
-          - "py3.13-httpx2-v2.0.0"
-          - "py3.13-httpx2-v2.6.0"
-          - "py3.13-pyreqwest-v0.11.8"
-          - "py3.13-pyreqwest-v0.13.0"
-          - "py3.14-grpc-v1.86.1"
-          - "py3.14-httpx2-v2.6.0"
-          - "py3.14-httpx2-v2.12.0"
-          - "py3.14-httpx2-v2.18.1"
-          - "py3.14-pyreqwest-v0.11.8"
-          - "py3.14-pyreqwest-v0.13.0"
-          - "py3.14-pyreqwest-v0.15.2"
-          - "py3.14-pyreqwest-v0.17.0"
-          - "py3.14-requests-v2.34.2"
-          - "py3.14t-httpx2-v2.6.0"
-          - "py3.15-grpc-v1.86.1"
-          - "py3.15-httpx2-v2.12.0"
-          - "py3.15-httpx2-v2.18.1"
-          - "py3.15-pyreqwest-v0.15.2"
-          - "py3.15-pyreqwest-v0.17.0"
-          - "py3.15-requests-v2.34.2"
-          - "py3.15t-httpx2-v2.12.0"
-          - "py3.15t-httpx2-v2.18.1"
-          - "py3.15t-pyreqwest-v0.15.2"
-          - "py3.15t-pyreqwest-v0.17.0"
-          - "py3.15t-requests-v2.34.2"
+        tox-env: ${{ fromJSON(inputs.tox-envs) }}
         os: [ubuntu-22.04]
     env:
       # 3.7 runs in the python:X.Y container; tell uv to use that system Python.

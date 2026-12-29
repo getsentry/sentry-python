@@ -6,6 +6,11 @@ name: Test GraphQL
 # Reusable workflow. It is invoked by the top-level `test.yml` orchestrator.
 on:
   workflow_call:
+    inputs:
+      tox-envs:
+        description: JSON list of the tox environments to run
+        required: true
+        type: string
 permissions:
   contents: read
   actions: read
@@ -17,34 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tox-env:
-          - "py3.7-gql-v3.4.1"
-          - "py3.7-graphene-v3.3"
-          - "py3.8-ariadne-v0.20.1"
-          - "py3.8-graphene-v3.4.3"
-          - "py3.8-strawberry-v0.209.8"
-          - "py3.9-gql-v3.4.1"
-          - "py3.9-graphene-v3.3"
-          - "py3.10-ariadne-v0.20.1"
-          - "py3.10-ariadne-v1.1.1"
-          - "py3.10-gql-v3.4.1"
-          - "py3.10-gql-v4.4.0"
-          - "py3.10-graphene-v3.3"
-          - "py3.10-strawberry-v0.209.8"
-          - "py3.11-ariadne-v0.20.1"
-          - "py3.11-strawberry-v0.209.8"
-          - "py3.11-strawberry-v0.347.3"
-          - "py3.12-graphene-v3.4.3"
-          - "py3.13-ariadne-v1.1.1"
-          - "py3.13-graphene-v3.4.3"
-          - "py3.14-ariadne-v1.1.1"
-          - "py3.14-gql-v4.4.0"
-          - "py3.14-strawberry-v0.347.3"
-          - "py3.14t-ariadne-v1.1.1"
-          - "py3.15-gql-v4.4.0"
-          - "py3.15-strawberry-v0.347.3"
-          - "py3.15t-gql-v4.4.0"
-          - "py3.15t-strawberry-v0.347.3"
+        tox-env: ${{ fromJSON(inputs.tox-envs) }}
         os: [ubuntu-22.04]
     env:
       # 3.7 runs in the python:X.Y container; tell uv to use that system Python.
