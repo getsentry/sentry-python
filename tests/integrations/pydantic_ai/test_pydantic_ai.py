@@ -155,6 +155,7 @@ async def test_agent_run_no_sensitive_data(
     assert chat_span["attributes"][ATTRIBUTE.GEN_AI_OPERATION_NAME] == "chat"
     assert ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS in chat_span["attributes"]
     assert ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS in chat_span["attributes"]
+    assert chat_span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_FINISH_REASONS] == ["stop"]
 
 
 @pytest.mark.asyncio
@@ -398,9 +399,6 @@ def test_agent_run_sync(
         if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.chat"
     ]
     assert len(chat_spans) == 1
-    assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_FINISH_REASONS] == [
-        "stop"
-    ]
 
 
 def test_agent_run_sync_model_error(
