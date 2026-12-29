@@ -1,23 +1,35 @@
   test-{{ lowercase_group }}:
-    name: {{ group }}
+    name: {{ group }} ({% raw %}${{ matrix.tox.env }}{% endraw %}{% if shards %}, {% raw %}${{ matrix.shard }}{% endraw %}{% endif %})
     timeout-minutes: 30
     runs-on: {% raw %}${{ matrix.os }}{% endraw %}
     strategy:
       fail-fast: false
       matrix:
-        python-version: [{{ py_versions|join(",") }}]
+        tox: {% raw %}${{ fromJSON(inputs.tox-envs) }}{% endraw %}
+        {% if shards %}
+        shard: [{{ shards|join(", ") }}]
+        {% endif %}
         os: [ubuntu-22.04]
+        {% if shards %}
+        include:
+          {% for shard, options in shards.items() %}
+          - shard: {{ shard }}
+            {% for key, value in options.items() %}
+            {{ key }}: "{{ value }}"
+            {% endfor %}
+          {% endfor %}
+        {% endif %}
 
     {% if needs_docker or needs_postgres or needs_redis or needs_mysql or needs_es %}
     services:
       {% if needs_docker %}
       docker:
-        image: docker:dind  # Required for Docker network management
+        image: {% raw %}${{ contains(matrix.tox.services, 'docker') && 'docker:dind' || '' }}{% endraw %}  # Required for Docker network management
         options: --privileged  # Required for Docker-in-Docker operations
       {% endif %}
       {% if needs_postgres %}
       postgres:
-        image: ghcr.io/getsentry/image-mirror-library-postgres:18-alpine
+        image: {% raw %}${{ contains(matrix.tox.services, 'postgres') && 'ghcr.io/getsentry/image-mirror-library-postgres:18-alpine' || '' }}{% endraw %}
         env:
           POSTGRES_PASSWORD: sentry
         # Set health checks to wait until postgres has started
@@ -32,7 +44,7 @@
       {% endif %}
       {% if needs_redis %}
       redis:
-        image: ghcr.io/getsentry/image-mirror-library-redis:7.0.8-bullseye
+        image: {% raw %}${{ contains(matrix.tox.services, 'redis') && 'ghcr.io/getsentry/image-mirror-library-redis:7.0.8-bullseye' || '' }}{% endraw %}
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 10s
@@ -43,7 +55,7 @@
       {% endif %}
       {% if needs_mysql %}
       mysql:
-        image: mysql
+        image: {% raw %}${{ contains(matrix.tox.services, 'mysql') && 'mysql' || '' }}{% endraw %}
         env:
           MYSQL_ROOT_PASSWORD: sentry
         options: >-
@@ -56,7 +68,7 @@
       {% endif %}
       {% if needs_es %}
       elasticsearch:
-        image: docker.elastic.co/elasticsearch/elasticsearch:9.6.0
+        image: {% raw %}${{ contains(matrix.tox.services, 'es') && 'docker.elastic.co/elasticsearch/elasticsearch:9.6.0' || '' }}{% endraw %}
         env:
           discovery.type: single-node
           xpack.security.enabled: false
@@ -72,23 +84,23 @@
     {% endif %}
     env:
       # 3.7 runs in the python:X.Y container; tell uv to use that system Python.
-      TOX_UV_PYTHON_PREFERENCE: {% raw %}${{ (matrix.python-version == '3.7') && 'only-system' || 'managed' }}{% endraw %}
+      TOX_UV_PYTHON_PREFERENCE: {% raw %}${{ (matrix.tox.python == '3.7') && 'only-system' || 'managed' }}{% endraw %}
       {% if needs_postgres %}
-      SENTRY_PYTHON_TEST_POSTGRES_HOST: {% raw %}${{ (matrix.python-version == '3.7') && 'postgres' || 'localhost' }}{% endraw %}
+      SENTRY_PYTHON_TEST_POSTGRES_HOST: {% raw %}${{ (matrix.tox.python == '3.7') && 'postgres' || 'localhost' }}{% endraw %}
       SENTRY_PYTHON_TEST_POSTGRES_USER: postgres
       SENTRY_PYTHON_TEST_POSTGRES_PASSWORD: sentry
       {% endif %}
       {% if needs_redis %}
-      SENTRY_PYTHON_TEST_REDIS_HOST: {% raw %}${{ (matrix.python-version == '3.7') && 'redis' || 'localhost' }}{% endraw %}
+      SENTRY_PYTHON_TEST_REDIS_HOST: {% raw %}${{ (matrix.tox.python == '3.7') && 'redis' || 'localhost' }}{% endraw %}
       {% endif %}
       {% if needs_mysql %}
       SENTRY_PYTHON_TEST_MYSQL_USER: root
       SENTRY_PYTHON_TEST_MYSQL_PASSWORD: sentry
       {% endif %}
       {% if needs_es %}
-      SENTRY_PYTHON_TEST_ES_HOST: {% raw %}${{ (matrix.python-version == '3.7') && 'elasticsearch' || 'localhost' }}{% endraw %}
+      SENTRY_PYTHON_TEST_ES_HOST: {% raw %}${{ (matrix.tox.python == '3.7') && 'elasticsearch' || 'localhost' }}{% endraw %}
       {% endif %}
-    container: {% raw %}${{ (matrix.python-version == '3.7') && format('python:{0}', matrix.python-version) || null }}{% endraw %}
+    container: {% raw %}${{ (matrix.tox.python == '3.7') && format('python:{0}', matrix.tox.python) || null }}{% endraw %}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install uv
@@ -98,11 +110,13 @@
 
       {% if needs_clickhouse %}
       - name: "Setup ClickHouse Server"
+        if: {% raw %}${{ contains(matrix.tox.services, 'clickhouse') }}{% endraw %}
         uses: getsentry/action-clickhouse-in-ci@5dc8a6a50d689bd6051db0241f34849e5a36490b # v1.7
       {% endif %}
 
       {% if needs_java %}
       - name: Install Java
+        if: {% raw %}${{ contains(matrix.tox.services, 'java') }}{% endraw %}
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: 'temurin'
@@ -112,26 +126,28 @@
       - name: Mark workspace safe for git (3.7 container)
         # needed to make git rev-parse work in the containers
         # subprocesses (e.g. sentry_sdk.utils.get_git_revision) can run git.
-        if: {% raw %}${{ matrix.python-version == '3.7' }}{% endraw %}
+        if: {% raw %}${{ matrix.tox.python == '3.7' }}{% endraw %}
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Setup Test Env
         run: |
           uv sync
 
-      {% for framework in frameworks %}
-      - name: Test {{ framework }}
+      - name: Run tests
+        env:
+          TEST_ENV: {% raw %}${{ matrix.tox.env }}{% endraw %}
+          {% if shards %}
+          TESTPATH: {% raw %}${{ matrix.test-path }}{% endraw %}
+          {% endif %}
         run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "{% raw %}py${{ matrix.python-version }}{% endraw %}-{{ framework }}"
-      {% endfor %}
+          uv run env "UV_PYTHON_PREFERENCE=$TOX_UV_PYTHON_PREFERENCE" tox -e "$TEST_ENV"{% if shards %} -- {% raw %}${{ matrix.pytest-args }}{% endraw %}{% endif %}
 
       - name: Upload coverage data
         if: {% raw %}${{ !cancelled() }}{% endraw %}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-{{ lowercase_group }}-{% raw %}${{ matrix.python-version }}{% endraw %}
+          name: coverage-{% raw %}${{ matrix.tox.env }}{% endraw %}{% if shards %}-{% raw %}${{ matrix.shard }}{% endraw %}{% endif %}
           # .coverage-* / .junitxml-* are dotfiles, excluded by default
           include-hidden-files: true
           path: |

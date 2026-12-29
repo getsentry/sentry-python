@@ -16,6 +16,11 @@ if TYPE_CHECKING:
     from pydantic_ai import Agent
     from pydantic_ai._tool_manager import ToolDefinition  # type: ignore
 
+try:
+    from pydantic_ai.messages import ToolReturn
+except ImportError:
+    ToolReturn = None  # type: ignore[misc,assignment]
+
 
 def execute_tool_span(
     tool_name: str,
@@ -64,6 +69,11 @@ def update_execute_tool_span(span: "Span", result: "Any") -> None:
     """Update the execute tool span with the result."""
     if not span:
         return
+
+    # The rest of a ToolReturn isn't part of the tool result: the model never sees
+    # its metadata and gets its content as a separate user message.
+    if ToolReturn is not None and isinstance(result, ToolReturn):
+        result = result.return_value
 
     if (
         not sentry_sdk.get_client().options["data_collection"]["gen_ai"]["outputs"]
