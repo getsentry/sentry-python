@@ -24,6 +24,7 @@ from collections import defaultdict
 from collections.abc import Iterable
 from functools import reduce
 from pathlib import Path
+from typing import Any
 
 from jinja2 import Environment, FileSystemLoader
 
@@ -214,30 +215,11 @@ def main(fail_on_changes: bool) -> None:
         filename = write_file(contents, group)
         print(f"Created {filename}")
 
-    needs = {
-        "clickhouse": FRAMEWORKS_NEEDING_CLICKHOUSE,
-        "docker": FRAMEWORKS_NEEDING_DOCKER,
-        "es": FRAMEWORKS_NEEDING_ES,
-        "java": FRAMEWORKS_NEEDING_JAVA,
-        "mysql": FRAMEWORKS_NEEDING_MYSQL,
-        "postgres": FRAMEWORKS_NEEDING_POSTGRES,
-        "redis": FRAMEWORKS_NEEDING_REDIS,
-    }
     group_envs = {
-        group.lower().replace(" ", "_"): [
-            {
-                "env": env,
-                "needs": [need for need in needs if framework in needs[need]],
-            }
-            for env, framework in sorted(
-                [
-                    (env, framework)
-                    for framework in frameworks
-                    for env in tox_envs[framework]
-                ],
-                key=lambda item: _python_version_key(item[0]),
-            )
-        ]
+        group.lower().replace(" ", "_"): sorted(
+            [env for framework in frameworks for env in tox_envs[framework]],
+            key=_python_version_key,
+        )
         for group, frameworks in GROUPS.items()
     }
     tox_envs_file = Path(__file__).resolve().parent / "tox_envs.json"
@@ -264,7 +246,7 @@ def main(fail_on_changes: bool) -> None:
     print("All done. Have a nice day!")
 
 
-def parse_tox() -> dict[str, list[str]]:
+def parse_tox() -> dict[str, list[dict[str, Any]]]:
     config = configparser.ConfigParser()
     config.read(TOX_FILE)
     lines = [
@@ -273,7 +255,16 @@ def parse_tox() -> dict[str, list[str]]:
         if line.strip() and not line.strip().startswith("#")
     ]
 
-    tox_envs: defaultdict[str, list[str]] = defaultdict(list)
+    needs = {
+        "clickhouse": FRAMEWORKS_NEEDING_CLICKHOUSE,
+        "docker": FRAMEWORKS_NEEDING_DOCKER,
+        "es": FRAMEWORKS_NEEDING_ES,
+        "java": FRAMEWORKS_NEEDING_JAVA,
+        "mysql": FRAMEWORKS_NEEDING_MYSQL,
+        "postgres": FRAMEWORKS_NEEDING_POSTGRES,
+        "redis": FRAMEWORKS_NEEDING_REDIS,
+    }
+    tox_envs: defaultdict[str, list[dict[str, Any]]] = defaultdict(list)
 
     parsed_correctly = True
 
@@ -299,7 +290,11 @@ def parse_tox() -> dict[str, list[str]]:
 
             _, _, env_suffix = line.partition("-")
             tox_envs[framework] += [
-                f"{py_version}-{env_suffix}"
+                {
+                    "env": f"{py_version}-{env_suffix}",
+                    "python": py_version.removeprefix("py"),
+                    "needs": [need for need in needs if framework in needs[need]],
+                }
                 for py_version in raw_python_versions.split(",")
             ]
 
@@ -313,16 +308,17 @@ def parse_tox() -> dict[str, list[str]]:
     return tox_envs
 
 
-def find_frameworks_missing_from_groups(tox_envs: dict[str, list[str]]) -> set[str]:
+def find_frameworks_missing_from_groups(
+    tox_envs: dict[str, list[dict[str, Any]]],
+) -> set[str]:
     frameworks_in_a_group = _union(GROUPS.values())
     all_frameworks = set(tox_envs)
     return all_frameworks - frameworks_in_a_group
 
 
-def _python_version_key(tox_env: str) -> tuple[int, int, bool]:
-    py_version = tox_env.split("-")[0].removeprefix("py")
-    major, minor = py_version.rstrip("t").split(".")
-    return int(major), int(minor), py_version.endswith("t")
+def _python_version_key(tox_env: dict[str, Any]) -> tuple[int, int, bool]:
+    major, minor = tox_env["python"].rstrip("t").split(".")
+    return int(major), int(minor), tox_env["python"].endswith("t")
 
 
 def get_files_hash() -> str:
