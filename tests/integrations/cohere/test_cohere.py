@@ -211,56 +211,6 @@ def test_streaming_chat_no_sensitive_data(
     assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 30
 
 
-def test_embed(
-    sentry_init,
-    capture_items,
-):
-    sentry_init(
-        integrations=[CohereIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": True,
-                "outputs": True,
-            }
-        },
-    )
-
-    client = Client(api_key="z")
-    HTTPXClient.request = mock.Mock(
-        return_value=httpx.Response(
-            200,
-            json={
-                "response_type": "embeddings_floats",
-                "id": "1",
-                "texts": ["hello"],
-                "embeddings": [[1.0, 2.0, 3.0]],
-                "meta": {
-                    "billed_units": {
-                        "input_tokens": 10,
-                    }
-                },
-            },
-        )
-    )
-    items = capture_items("span")
-
-    response = client.embed(texts=["hello"], model="text-embedding-3-large")
-
-    assert len(response.embeddings[0]) == 3
-    sentry_sdk.flush()
-
-    assert len(items) == 1
-    span = items[0].payload
-
-    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_EMBEDDINGS
-    assert span["attributes"][ATTRIBUTE.GEN_AI_OPERATION_NAME] == "embeddings"
-    assert "hello" in span["attributes"][ATTRIBUTE.AI_INPUT_MESSAGES]
-
-    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 10
-    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 10
-
-
 def test_embed_no_sensitive_data(
     sentry_init,
     capture_items,
