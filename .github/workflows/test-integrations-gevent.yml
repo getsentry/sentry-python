@@ -6,6 +6,11 @@ name: Test Gevent
 # Reusable workflow. It is invoked by the top-level `test.yml` orchestrator.
 on:
   workflow_call:
+    inputs:
+      tox-envs:
+        description: JSON list of the tox environments to run
+        required: true
+        type: string
 permissions:
   contents: read
   actions: read
@@ -17,12 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tox-env:
-          - "py3.7-gevent"
-          - "py3.8-gevent"
-          - "py3.10-gevent"
-          - "py3.11-gevent"
-          - "py3.12-gevent"
+        tox-env: ${{ fromJSON(inputs.tox-envs) }}
         os: [ubuntu-22.04]
     env:
       # 3.7 runs in the python:X.Y container; tell uv to use that system Python.

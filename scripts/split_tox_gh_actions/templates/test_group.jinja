@@ -8,10 +8,7 @@
     strategy:
       fail-fast: false
       matrix:
-        tox-env:
-          {% for tox_env in tox_envs %}
-          - "{{ tox_env }}"
-          {% endfor %}
+        tox-env: {% raw %}${{ fromJSON(inputs.tox-envs) }}{% endraw %}
         os: [ubuntu-22.04]
 
     {% if needs_docker or needs_postgres or needs_redis or needs_mysql or needs_es %}

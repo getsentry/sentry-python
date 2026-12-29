@@ -6,6 +6,11 @@ name: Test Web 1
 # Reusable workflow. It is invoked by the top-level `test.yml` orchestrator.
 on:
   workflow_call:
+    inputs:
+      tox-envs:
+        description: JSON list of the tox environments to run
+        required: true
+        type: string
 permissions:
   contents: read
   actions: read
@@ -17,25 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tox-env:
-          - "py3.7-django-v2.0.13"
-          - "py3.7-django-v2.2.28"
-          - "py3.7-django-v3.2.25"
-          - "py3.8-django-v2.2.28"
-          - "py3.8-django-v4.2.30"
-          - "py3.9-django-v2.2.28"
-          - "py3.9-django-v3.2.25"
-          - "py3.10-django-v3.2.25"
-          - "py3.10-django-v5.2.20"
-          - "py3.11-django-v4.2.30"
-          - "py3.12-django-v4.2.30"
-          - "py3.12-django-v6.1.4"
-          - "py3.13-django-v5.2.20"
-          - "py3.14-django-v5.2.20"
-          - "py3.14-django-v6.1.4"
-          - "py3.14t-django-v5.2.20"
-          - "py3.15-django-v6.1.4"
-          - "py3.15t-django-v6.1.4"
+        tox-env: ${{ fromJSON(inputs.tox-envs) }}
         os: [ubuntu-22.04]
     services:
       postgres:

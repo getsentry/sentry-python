@@ -6,6 +6,11 @@ name: Test Flags
 # Reusable workflow. It is invoked by the top-level `test.yml` orchestrator.
 on:
   workflow_call:
+    inputs:
+      tox-envs:
+        description: JSON list of the tox environments to run
+        required: true
+        type: string
 permissions:
   contents: read
   actions: read
@@ -17,34 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tox-env:
-          - "py3.7-statsig-v0.55.3"
-          - "py3.7-statsig-v0.72.2"
-          - "py3.8-launchdarkly-v9.8.1"
-          - "py3.8-openfeature-v0.7.5"
-          - "py3.8-unleash-v6.0.1"
-          - "py3.10-launchdarkly-v9.22.0"
-          - "py3.10-openfeature-v0.11.0"
-          - "py3.10-unleash-v7.0.1"
-          - "py3.12-launchdarkly-v9.8.1"
-          - "py3.12-unleash-v6.0.1"
-          - "py3.12-unleash-v7.0.1"
-          - "py3.13-launchdarkly-v9.8.1"
-          - "py3.13-launchdarkly-v9.22.0"
-          - "py3.13-statsig-v0.55.3"
-          - "py3.13-statsig-v0.72.2"
-          - "py3.13-unleash-v6.0.1"
-          - "py3.13-unleash-v7.0.1"
-          - "py3.14-launchdarkly-v9.22.0"
-          - "py3.14-openfeature-v0.7.5"
-          - "py3.14-openfeature-v0.11.0"
-          - "py3.14-statsig-v0.55.3"
-          - "py3.14-statsig-v0.72.2"
-          - "py3.14t-launchdarkly-v9.22.0"
-          - "py3.15-openfeature-v0.7.5"
-          - "py3.15-openfeature-v0.11.0"
-          - "py3.15t-openfeature-v0.7.5"
-          - "py3.15t-openfeature-v0.11.0"
+        tox-env: ${{ fromJSON(inputs.tox-envs) }}
         os: [ubuntu-22.04]
     env:
       # 3.7 runs in the python:X.Y container; tell uv to use that system Python.

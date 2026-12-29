@@ -6,6 +6,11 @@ name: Test Tasks
 # Reusable workflow. It is invoked by the top-level `test.yml` orchestrator.
 on:
   workflow_call:
+    inputs:
+      tox-envs:
+        description: JSON list of the tox environments to run
+        required: true
+        type: string
 permissions:
   contents: read
   actions: read
@@ -17,73 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tox-env:
-          - "py3.7-apscheduler-v3.6.3"
-          - "py3.7-arq-v0.23"
-          - "py3.7-beam-v2.14.0"
-          - "py3.7-celery-v5.2.7"
-          - "py3.7-dramatiq-v1.9.0"
-          - "py3.7-rq-v1.0"
-          - "py3.7-rq-v1.16.2"
-          - "py3.8-apscheduler-v3.11.4"
-          - "py3.8-celery-v5.4.0"
-          - "py3.8-huey-v3.5.5"
-          - "py3.8-spark-v3.0.3"
-          - "py3.8-spark-v3.5.10"
-          - "py3.9-arq-v0.23"
-          - "py3.9-arq-v0.28.0"
-          - "py3.9-celery-v5.2.7"
-          - "py3.9-celery-v5.6.3"
-          - "py3.9-ray-v2.7.2"
-          - "py3.9-spark-v3.0.3"
-          - "py3.10-arq-v0.23"
-          - "py3.10-celery-v5.2.7"
-          - "py3.10-celery-v5.7.0"
-          - "py3.10-dramatiq-v2.2.1"
-          - "py3.10-ray-v2.7.2"
-          - "py3.10-rq-v2.12.0"
-          - "py3.10-rq-v3.1.0"
-          - "py3.10-spark-v3.5.10"
-          - "py3.11-beam-v2.78.0"
-          - "py3.11-beam-v2.79.0rc2"
-          - "py3.11-celery-v5.4.0"
-          - "py3.11-ray-v2.61.0"
-          - "py3.11-rq-v1.16.2"
-          - "py3.11-spark-v3.5.10"
-          - "py3.11-spark-v4.3.0"
-          - "py3.12-celery-v5.4.0"
-          - "py3.12-celery-v5.6.3"
-          - "py3.12-rq-v1.16.2"
-          - "py3.13-apscheduler-v3.11.4"
-          - "py3.13-arq-v0.28.0"
-          - "py3.13-beam-v2.78.0"
-          - "py3.13-beam-v2.79.0rc2"
-          - "py3.13-celery-v5.6.3"
-          - "py3.13-celery-v5.7.0"
-          - "py3.13-dramatiq-v2.2.1"
-          - "py3.13-ray-v2.61.0"
-          - "py3.13-rq-v2.12.0"
-          - "py3.13-spark-v4.3.0"
-          - "py3.14-apscheduler-v3.11.4"
-          - "py3.14-arq-v0.28.0"
-          - "py3.14-beam-v2.78.0"
-          - "py3.14-beam-v2.79.0rc2"
-          - "py3.14-celery-v5.7.0"
-          - "py3.14-dramatiq-v2.2.1"
-          - "py3.14-huey-v3.5.5"
-          - "py3.14-ray-v2.61.0"
-          - "py3.14-rq-v2.12.0"
-          - "py3.14-rq-v3.1.0"
-          - "py3.14-spark-v4.3.0"
-          - "py3.14t-apscheduler-v3.11.4"
-          - "py3.14t-arq-v0.28.0"
-          - "py3.14t-celery-v5.7.0"
-          - "py3.14t-dramatiq-v2.2.1"
-          - "py3.14t-rq-v2.12.0"
-          - "py3.15-huey-v3.5.5"
-          - "py3.15-rq-v3.1.0"
-          - "py3.15t-huey-v3.5.5"
-          - "py3.15t-rq-v3.1.0"
+        tox-env: ${{ fromJSON(inputs.tox-envs) }}
         os: [ubuntu-22.04]
     services:
       redis:

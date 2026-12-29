@@ -6,6 +6,11 @@ name: Test Agents
 # Reusable workflow. It is invoked by the top-level `test.yml` orchestrator.
 on:
   workflow_call:
+    inputs:
+      tox-envs:
+        description: JSON list of the tox environments to run
+        required: true
+        type: string
 permissions:
   contents: read
   actions: read
@@ -17,33 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tox-env:
-          - "py3.10-openai_agents-v0.10.5"
-          - "py3.10-openai_agents-v0.16.1"
-          - "py3.10-openai_agents-v0.22.3"
-          - "py3.10-openai_agents-v0.28.0"
-          - "py3.10-pydantic_ai-v1.76.0"
-          - "py3.10-pydantic_ai-v1.107.12"
-          - "py3.11-pydantic_ai-v2.83.0"
-          - "py3.13-openai_agents-v0.10.5"
-          - "py3.13-openai_agents-v0.16.1"
-          - "py3.13-openai_agents-v0.22.3"
-          - "py3.13-openai_agents-v0.28.0"
-          - "py3.13-pydantic_ai-v1.76.0"
-          - "py3.13-pydantic_ai-v1.107.12"
-          - "py3.14-openai_agents-v0.10.5"
-          - "py3.14-openai_agents-v0.16.1"
-          - "py3.14-openai_agents-v0.22.3"
-          - "py3.14-openai_agents-v0.28.0"
-          - "py3.14-pydantic_ai-v1.76.0"
-          - "py3.14-pydantic_ai-v1.107.12"
-          - "py3.14-pydantic_ai-v2.83.0"
-          - "py3.14t-openai_agents-v0.10.5"
-          - "py3.14t-openai_agents-v0.16.1"
-          - "py3.14t-openai_agents-v0.22.3"
-          - "py3.14t-openai_agents-v0.28.0"
-          - "py3.15-pydantic_ai-v2.83.0"
-          - "py3.15t-pydantic_ai-v2.83.0"
+        tox-env: ${{ fromJSON(inputs.tox-envs) }}
         os: [ubuntu-22.04]
     env:
       # 3.7 runs in the python:X.Y container; tell uv to use that system Python.

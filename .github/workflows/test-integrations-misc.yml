@@ -6,6 +6,11 @@ name: Test Misc
 # Reusable workflow. It is invoked by the top-level `test.yml` orchestrator.
 on:
   workflow_call:
+    inputs:
+      tox-envs:
+        description: JSON list of the tox environments to run
+        required: true
+        type: string
 permissions:
   contents: read
   actions: read
@@ -17,69 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tox-env:
-          - "py3.7-loguru-v0.7.3"
-          - "py3.7-loguru-v0.8.0"
-          - "py3.7-otlp"
-          - "py3.7-pure_eval-v0.0.3"
-          - "py3.7-trytond_wsgi-v5.4.20"
-          - "py3.7-trytond_wsgi-v5.8.16"
-          - "py3.7-typer-v0.15.4"
-          - "py3.8-pure_eval-v0.0.3"
-          - "py3.8-pure_eval-v0.2.4"
-          - "py3.8-pytorch-v2.0.1"
-          - "py3.8-trytond_wsgi-v5.8.16"
-          - "py3.8-trytond_wsgi-v6.8.17"
-          - "py3.8-shadowed_module"
-          - "py3.9-otlp"
-          - "py3.9-pytorch-v2.5.1"
-          - "py3.9-trytond_wsgi-v7.8.22"
-          - "py3.9-shadowed_module"
-          - "py3.10-pytorch-v2.0.1"
-          - "py3.10-pytorch-v2.10.0"
-          - "py3.10-trytond_wsgi-v6.8.17"
-          - "py3.10-trytond_wsgi-v8.2.6"
-          - "py3.10-shadowed_module"
-          - "py3.11-pytorch-v2.0.1"
-          - "py3.11-pytorch-v2.5.1"
-          - "py3.11-pytorch-v2.16.0"
-          - "py3.11-trytond_wsgi-v6.8.17"
-          - "py3.11-typer-v0.29.5"
-          - "py3.11-shadowed_module"
-          - "py3.12-loguru-v0.7.3"
-          - "py3.12-otlp"
-          - "py3.12-pytorch-v2.5.1"
-          - "py3.12-trytond_wsgi-v7.8.22"
-          - "py3.12-typer-v0.15.4"
-          - "py3.12-shadowed_module"
-          - "py3.13-loguru-v0.7.3"
-          - "py3.13-otlp"
-          - "py3.13-pytorch-v2.10.0"
-          - "py3.13-trytond_wsgi-v7.8.22"
-          - "py3.13-typer-v0.15.4"
-          - "py3.13-shadowed_module"
-          - "py3.14-loguru-v0.8.0"
-          - "py3.14-otlp"
-          - "py3.14-pure_eval-v0.2.4"
-          - "py3.14-pytorch-v2.10.0"
-          - "py3.14-pytorch-v2.16.0"
-          - "py3.14-trytond_wsgi-v8.2.6"
-          - "py3.14-typer-v0.29.5"
-          - "py3.14-shadowed_module"
-          - "py3.14t-pytorch-v2.10.0"
-          - "py3.14t-shadowed_module"
-          - "py3.15-loguru-v0.8.0"
-          - "py3.15-pure_eval-v0.2.4"
-          - "py3.15-pytorch-v2.16.0"
-          - "py3.15-trytond_wsgi-v8.2.6"
-          - "py3.15-typer-v0.29.5"
-          - "py3.15-shadowed_module"
-          - "py3.15t-loguru-v0.8.0"
-          - "py3.15t-pure_eval-v0.2.4"
-          - "py3.15t-pytorch-v2.16.0"
-          - "py3.15t-trytond_wsgi-v8.2.6"
-          - "py3.15t-typer-v0.29.5"
-          - "py3.15t-shadowed_module"
+        tox-env: ${{ fromJSON(inputs.tox-envs) }}
         os: [ubuntu-22.04]
     env:
       # 3.7 runs in the python:X.Y container; tell uv to use that system Python.
