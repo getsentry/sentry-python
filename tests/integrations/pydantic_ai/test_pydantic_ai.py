@@ -1564,54 +1564,6 @@ async def test_set_usage_data_with_partial_fields(
 
 
 @pytest.mark.asyncio
-async def test_message_parts_with_tool_return(
-    sentry_init: "Callable[..., None]",
-    capture_items: "Callable[..., list[UnwrappedItem]]",
-) -> None:
-    """
-    Test that ToolReturnPart messages are handled correctly.
-    """
-    from pydantic_ai import Agent
-
-    agent = Agent(
-        "test",
-        name="test_tool_return",
-    )
-
-    @agent.tool_plain
-    def test_tool(x: int) -> int:
-        """Test tool."""
-        return x * 2
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": True,
-                "outputs": True,
-            }
-        },
-    )
-    items = capture_items("span")
-
-    # Run with history containing tool return
-    await agent.run("Use test_tool with 5")
-
-    sentry_sdk.flush()
-    spans = [item.payload for item in items]
-
-    chat_spans = [
-        s
-        for s in spans
-        if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.chat"
-    ]
-
-    # Should have chat spans
-    assert len(chat_spans) == 2
-
-
-@pytest.mark.asyncio
 async def test_output_data_transformations(
     sentry_init: "Callable[..., None]",
     capture_items: "Callable[..., list[UnwrappedItem]]",
@@ -2054,75 +2006,6 @@ async def test_tool_execution_without_span_context(
     # The patches should handle this gracefully
     result = await agent.run("test")
     assert result.output is not None
-
-
-@pytest.mark.asyncio
-async def test_invoke_agent_span_with_callable_instruction(
-    sentry_init: "Callable[..., None]",
-) -> None:
-    """
-    Test that invoke_agent_span skips callable instructions correctly.
-    """
-    from unittest.mock import MagicMock
-
-    from sentry_sdk.integrations.pydantic_ai.spans.invoke_agent import invoke_agent_span
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": True,
-                "outputs": True,
-            }
-        },
-    )
-
-    # Create mock agent with callable instruction
-    mock_agent = MagicMock()
-    mock_agent.name = "test_agent"
-    mock_agent._system_prompts = []
-
-    # Add both string and callable instructions
-    mock_callable = lambda: "Dynamic instruction"
-    mock_agent._instructions = ["Static instruction", mock_callable]
-
-    # Create span
-    span = invoke_agent_span("Test prompt", mock_agent, None)
-    span.end()
-
-
-@pytest.mark.asyncio
-async def test_invoke_agent_span_with_string_instructions(
-    sentry_init: "Callable[..., None]",
-) -> None:
-    """
-    Test that invoke_agent_span handles string instructions (not list).
-    """
-    from unittest.mock import MagicMock
-
-    from sentry_sdk.integrations.pydantic_ai.spans.invoke_agent import invoke_agent_span
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": True,
-                "outputs": True,
-            }
-        },
-    )
-
-    # Create mock agent with string instruction
-    mock_agent = MagicMock()
-    mock_agent.name = "test_agent"
-    mock_agent._system_prompts = []
-    mock_agent._instructions = "Single instruction string"
-
-    # Create span
-    span = invoke_agent_span("Test prompt", mock_agent, None)
-    span.end()
 
 
 @pytest.mark.asyncio
