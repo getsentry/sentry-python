@@ -477,11 +477,7 @@ async def test_agent_run_stream(
         },
     ]
     assert ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS in chat_spans[0]["attributes"]
-    # Streaming responses should still have output data
-    assert (
-        ATTRIBUTE.GEN_AI_RESPONSE_TEXT in chat_spans[0]["attributes"]
-        or ATTRIBUTE.GEN_AI_RESPONSE_MODEL in chat_spans[0]["attributes"]
-    )
+    assert ATTRIBUTE.GEN_AI_RESPONSE_MODEL in chat_spans[0]["attributes"]
 
 
 @pytest.mark.asyncio
