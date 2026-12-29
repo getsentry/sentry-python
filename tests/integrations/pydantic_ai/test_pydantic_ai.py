@@ -1,7 +1,7 @@
 import asyncio
 import json
 from collections.abc import Callable, Iterator
-from typing import Annotated
+from typing import Annotated, Optional
 
 import pytest
 from pydantic import Field
@@ -20,7 +20,10 @@ from pydantic_ai.messages import (
     ToolReturnPart,
     UserPromptPart,
 )
+from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.models.test import TestModel
+from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RequestUsage
 from sentry_conventions.attributes import ATTRIBUTE
 
@@ -33,12 +36,26 @@ from tests.conftest import UnwrappedItem
 PYDANTIC_AI_VERSION = package_version("pydantic-ai")
 
 
+class FinishReasonTestModel(TestModel):
+    async def request(
+        self,
+        messages: "list[ModelMessage]",
+        model_settings: "Optional[ModelSettings]",
+        model_request_parameters: "ModelRequestParameters",
+    ) -> "ModelResponse":
+        response = await super().request(
+            messages, model_settings, model_request_parameters
+        )
+        response.finish_reason = "stop"
+        return response
+
+
 @pytest.fixture
 def get_test_agent() -> "Callable[[], Agent[None, str]]":
     def inner() -> "Agent[None, str]":
         """Create a test agent with model settings."""
         return Agent(
-            "test",
+            FinishReasonTestModel(),
             name="test_agent",
             system_prompt="You are a helpful test assistant.",
             instructions=["Instruction 1", "Instruction 2"],
@@ -138,6 +155,7 @@ async def test_agent_run_no_sensitive_data(
     assert chat_span["attributes"][ATTRIBUTE.GEN_AI_OPERATION_NAME] == "chat"
     assert ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS in chat_span["attributes"]
     assert ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS in chat_span["attributes"]
+    assert chat_span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_FINISH_REASONS] == ["stop"]
 
 
 @pytest.mark.asyncio
@@ -2127,7 +2145,11 @@ async def test_agent_with_tools_outputs(
     assert json.loads(
         invoke_agent_spans[0]["attributes"][ATTRIBUTE.GEN_AI_OUTPUT_MESSAGES]
     ) == [
-        {"role": "assistant", "parts": [{"type": "text", "content": result.output}]},
+        {
+            "role": "assistant",
+            "parts": [{"type": "text", "content": result.output}],
+            "finish_reason": "stop",
+        },
     ]
 
 
