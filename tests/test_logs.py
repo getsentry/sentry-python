@@ -280,6 +280,25 @@ def test_logs_message_params(sentry_init, capture_items):
     assert ATTRIBUTE.SENTRY_MESSAGE_TEMPLATE not in logs[5]["attributes"]
 
 
+def test_logs_lone_surrogates_replaced(sentry_init, capture_items):
+    sentry_init()
+    items = capture_items("log")
+
+    # What os.fsdecode returns for a non-UTF-8 file name on Linux and macOS
+    name = b"report-\xff.csv".decode("utf-8", "surrogateescape")
+
+    sentry_sdk.logger.info("opened {name}", name=name)
+    sentry_sdk.logger.info("valid: Grüße \U0001f600")
+
+    get_client().flush()
+    logs = [item.payload for item in items]
+
+    assert logs[0]["body"] == "opened report-\ufffd.csv"
+    assert logs[0]["attributes"]["sentry.message.parameter.name"] == "report-\ufffd.csv"
+
+    assert logs[1]["body"] == "valid: Grüße \U0001f600"
+
+
 def test_logs_tied_to_segments(sentry_init, capture_items):
     """
     Log messages are also tied to segments.

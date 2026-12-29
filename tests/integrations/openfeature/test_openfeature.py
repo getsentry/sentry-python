@@ -8,6 +8,12 @@ from openfeature.provider.in_memory_provider import InMemoryFlag, InMemoryProvid
 import sentry_sdk
 from sentry_sdk.integrations.openfeature import OpenFeatureIntegration
 
+try:
+    from openfeature.api import set_provider_and_wait
+except ImportError:
+    # In older versions, set_provider already waits for the provider to initialize.
+    from openfeature.api import set_provider as set_provider_and_wait
+
 
 def test_openfeature_integration(sentry_init, capture_events, uninstall_integration):
     uninstall_integration(OpenFeatureIntegration.identifier)
@@ -17,7 +23,7 @@ def test_openfeature_integration(sentry_init, capture_events, uninstall_integrat
         "hello": InMemoryFlag("on", {"on": True, "off": False}),
         "world": InMemoryFlag("off", {"on": True, "off": False}),
     }
-    api.set_provider(InMemoryProvider(flags))
+    set_provider_and_wait(InMemoryProvider(flags))
 
     client = api.get_client()
     client.get_boolean_value("hello", default_value=False)
@@ -48,7 +54,7 @@ def test_openfeature_integration_threaded(
         "hello": InMemoryFlag("on", {"on": True, "off": False}),
         "world": InMemoryFlag("off", {"on": True, "off": False}),
     }
-    api.set_provider(InMemoryProvider(flags))
+    set_provider_and_wait(InMemoryProvider(flags))
 
     # Capture an eval before we split isolation scopes.
     client = api.get_client()
@@ -118,7 +124,7 @@ def test_openfeature_integration_asyncio(
         "hello": InMemoryFlag("on", {"on": True, "off": False}),
         "world": InMemoryFlag("off", {"on": True, "off": False}),
     }
-    api.set_provider(InMemoryProvider(flags))
+    set_provider_and_wait(InMemoryProvider(flags))
 
     # Capture an eval before we split isolation scopes.
     client = api.get_client()
@@ -163,7 +169,7 @@ def test_openfeature_span_integration(
         integrations=[OpenFeatureIntegration()],
     )
 
-    api.set_provider(
+    set_provider_and_wait(
         InMemoryProvider({"hello": InMemoryFlag("on", {"on": True, "off": False})})
     )
     client = api.get_client()

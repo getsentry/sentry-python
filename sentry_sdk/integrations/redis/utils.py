@@ -9,11 +9,12 @@ from sentry_sdk.integrations.redis.consts import (
     _MULTI_KEY_COMMANDS,
     _SINGLE_KEY_COMMANDS,
 )
-from sentry_sdk.traces import Span
 from sentry_sdk.utils import SENSITIVE_DATA_SUBSTITUTE
 
 if TYPE_CHECKING:
     from typing import Any, Optional, Sequence
+
+    from sentry_sdk._types import Attributes
 
 
 def _get_safe_command(name: str, args: "Sequence[Any]") -> str:
@@ -100,17 +101,17 @@ def _get_safe_key(
     return key
 
 
-def _parse_rediscluster_command(command: "Any") -> "Sequence[Any]":
-    return command.args
+def _get_client_attributes(name: str, args: "Any") -> "Attributes":
+    attributes: "Attributes" = {}
 
-
-def _set_client_data(span: "Span", is_cluster: bool, name: str, *args: "Any") -> None:
     if name:
-        span.set_attribute(ATTRIBUTE.DB_OPERATION_NAME, name)
+        attributes[ATTRIBUTE.DB_OPERATION_NAME] = name
 
     key = _extract_key(name, args)
     if key is not None:
-        span.set_attribute(ATTRIBUTE.DB_REDIS_KEY, key)
+        attributes[ATTRIBUTE.DB_REDIS_KEY] = key
+
+    return attributes
 
 
 def _extract_key(name: str, args: "Any") -> "Optional[str]":

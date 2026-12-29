@@ -956,7 +956,9 @@ class Scope:
         :type name: str
 
         :param attributes: Key-value attributes to set on the span from the start.
-            These will also be accessible in the traces sampler.
+            These will also be accessible in the traces sampler and used to
+            evaluate `ignore_spans`. Values of unsupported types are converted to
+            a supported type (for example, a string) before either sees them.
         :type attributes: "Optional[Attributes]"
 
         :param parent_span: A span instance that the new span should consider its
@@ -983,6 +985,14 @@ class Scope:
         :return: The span that has been started.
         :rtype: Span
         """
+        if attributes:
+            # Format attributes upfront so that ignore_spans, traces_sampler
+            # and the span itself all see the same values
+            attributes = {
+                attribute: format_attribute(value)
+                for attribute, value in attributes.items()
+            }
+
         if isinstance(parent_span, NoOpSpan):
             # parent_span is only set if the user explicitly set it
             logger.debug(
