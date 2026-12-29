@@ -100,20 +100,19 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: coverage-*
-          merge-multiple: true
       - name: Combine coverage and generate XML
         run: |
           uv sync
           # relative_files + [tool.coverage.paths] let the 3.7 container and
           # the runner data files merge into one source tree.
-          uv run coverage combine .coverage-sentry-*
+          uv run coverage combine coverage-*/.coverage-sentry-*
           uv run coverage xml
       - name: Report coverage and test results
         uses: getsentry/coverage-action@d46dec1f0e6900bbcfac9eef730a6e4dd8f48013 # 0.6.0
         with:
           token: {% raw %}${{ secrets.GITHUB_TOKEN }}{% endraw %}
           files: coverage.xml
-          junit-xml-pattern: .junitxml-*
+          junit-xml-pattern: coverage-*/.junitxml-*
           base-branch: master
           post-pr-comment: true
           verbose: true

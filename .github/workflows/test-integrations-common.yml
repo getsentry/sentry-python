@@ -16,14 +16,23 @@ permissions:
   actions: read
 jobs:
   test-common:
-    name: Common (${{ matrix.tox.env }})
+    name: Common (${{ matrix.tox.env }}, ${{ matrix.shard }})
     timeout-minutes: 30
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         tox: ${{ fromJSON(inputs.tox-envs) }}
+        shard: [integrations, tracing, rest]
         os: [ubuntu-22.04]
+        include:
+          - shard: integrations
+            test-path: "tests/integrations"
+          - shard: tracing
+            test-path: "tests/tracing"
+          - shard: rest
+            test-path: "tests"
+            pytest-args: "--ignore=tests/integrations --ignore=tests/tracing"
     env:
       # 3.7 runs in the python:X.Y container; tell uv to use that system Python.
       TOX_UV_PYTHON_PREFERENCE: ${{ (matrix.tox.python == '3.7') && 'only-system' || 'managed' }}
@@ -45,14 +54,15 @@ jobs:
       - name: Run tests
         env:
           TEST_ENV: ${{ matrix.tox.env }}
+          TESTPATH: ${{ matrix.test-path }}
         run: |
-          uv run env "UV_PYTHON_PREFERENCE=$TOX_UV_PYTHON_PREFERENCE" tox -e "$TEST_ENV"
+          uv run env "UV_PYTHON_PREFERENCE=$TOX_UV_PYTHON_PREFERENCE" tox -e "$TEST_ENV" -- ${{ matrix.pytest-args }}
       - name: Upload coverage data
         if: ${{ !cancelled() }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-${{ matrix.tox.env }}
+          name: coverage-${{ matrix.tox.env }}-${{ matrix.shard }}
           # .coverage-* / .junitxml-* are dotfiles, excluded by default
           include-hidden-files: true
           path: |

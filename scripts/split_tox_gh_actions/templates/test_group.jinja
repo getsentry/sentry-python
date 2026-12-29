@@ -1,12 +1,24 @@
   test-{{ lowercase_group }}:
-    name: {{ group }} ({% raw %}${{ matrix.tox.env }}{% endraw %})
+    name: {{ group }} ({% raw %}${{ matrix.tox.env }}{% endraw %}{% if shards %}, {% raw %}${{ matrix.shard }}{% endraw %}{% endif %})
     timeout-minutes: 30
     runs-on: {% raw %}${{ matrix.os }}{% endraw %}
     strategy:
       fail-fast: false
       matrix:
         tox: {% raw %}${{ fromJSON(inputs.tox-envs) }}{% endraw %}
+        {% if shards %}
+        shard: [{{ shards|join(", ") }}]
+        {% endif %}
         os: [ubuntu-22.04]
+        {% if shards %}
+        include:
+          {% for shard, options in shards.items() %}
+          - shard: {{ shard }}
+            {% for key, value in options.items() %}
+            {{ key }}: "{{ value }}"
+            {% endfor %}
+          {% endfor %}
+        {% endif %}
 
     {% if needs_docker or needs_postgres or needs_redis or needs_mysql or needs_es %}
     services:
@@ -124,15 +136,18 @@
       - name: Run tests
         env:
           TEST_ENV: {% raw %}${{ matrix.tox.env }}{% endraw %}
+          {% if shards %}
+          TESTPATH: {% raw %}${{ matrix.test-path }}{% endraw %}
+          {% endif %}
         run: |
-          uv run env "UV_PYTHON_PREFERENCE=$TOX_UV_PYTHON_PREFERENCE" tox -e "$TEST_ENV"
+          uv run env "UV_PYTHON_PREFERENCE=$TOX_UV_PYTHON_PREFERENCE" tox -e "$TEST_ENV"{% if shards %} -- {% raw %}${{ matrix.pytest-args }}{% endraw %}{% endif %}
 
       - name: Upload coverage data
         if: {% raw %}${{ !cancelled() }}{% endraw %}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-{% raw %}${{ matrix.tox.env }}{% endraw %}
+          name: coverage-{% raw %}${{ matrix.tox.env }}{% endraw %}{% if shards %}-{% raw %}${{ matrix.shard }}{% endraw %}{% endif %}
           # .coverage-* / .junitxml-* are dotfiles, excluded by default
           include-hidden-files: true
           path: |
