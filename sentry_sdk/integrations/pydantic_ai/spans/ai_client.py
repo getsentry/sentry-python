@@ -9,6 +9,7 @@ from sentry_sdk.ai.utils import (
     set_data_normalized,
 )
 from sentry_sdk.consts import OP
+from sentry_sdk.integrations import DidNotEnable
 from sentry_sdk.traces import Span, _AgentFrameworkChatGenerationContext
 from sentry_sdk.utils import safe_serialize
 
@@ -31,6 +32,17 @@ if TYPE_CHECKING:
     from pydantic_ai.settings import ModelSettings
 
     from sentry_sdk import _types
+
+try:
+    from pydantic_ai import ModelRequest
+    from pydantic_ai.messages import RetryPromptPart, ToolReturnPart
+except ImportError:
+    raise DidNotEnable("pydantic-ai not installed")
+
+try:
+    from pydantic_ai.messages import RetryFeedbackPart
+except ImportError:
+    RetryFeedbackPart = None  # type: ignore[misc,assignment]
 
 try:
     from pydantic_ai.messages import (
@@ -56,45 +68,34 @@ except ImportError:
     ThinkingPart = None  # type: ignore[misc,assignment]
 
 
-def _transform_system_instructions(
-    permanent_instructions: "list[SystemPromptPart]",
-    current_instructions: "list[str]",
-) -> "list[_types.TextPart]":
-    text_parts: "list[_types.TextPart]" = [
-        {
-            "type": "text",
-            "content": instruction.content,
-        }
-        for instruction in permanent_instructions
-    ]
-
-    text_parts.extend(
-        {
-            "type": "text",
-            "content": instruction,
-        }
-        for instruction in current_instructions
-    )
-
-    return text_parts
-
-
 def _get_system_instructions(
     messages: "list[ModelMessage]",
-) -> "tuple[list[SystemPromptPart], list[str]]":
-    permanent_instructions = []
-    current_instructions = []
+) -> "Optional[str]":
+    """
+    Mirrors pydantic-ai's lookup of the instructions in the message history:
+    https://github.com/pydantic/pydantic-ai/blob/3431bf6e615cc7571bb97a272081df311612839b/pydantic_ai_slim/pydantic_ai/_instrumentation.py#L1936-L1990
+    """
+    last_two_requests: "list[ModelRequest]" = []
+    for message in reversed(messages):
+        if isinstance(message, ModelRequest):
+            last_two_requests.append(message)
+            if len(last_two_requests) == 2:
+                break
+            if message.instructions is not None:
+                return message.instructions
 
-    for msg in messages:
-        if hasattr(msg, "parts"):
-            for part in msg.parts:
-                if SystemPromptPart is not None and isinstance(part, SystemPromptPart):
-                    permanent_instructions.append(part)
+    if len(last_two_requests) == 2:
+        most_recent_request, second_most_recent_request = last_two_requests
 
-        if hasattr(msg, "instructions") and msg.instructions is not None:
-            current_instructions.append(msg.instructions)
+        # Tool result requests may not carry instructions, so use the previous request's.
+        if all(
+            isinstance(part, (ToolReturnPart, RetryPromptPart))
+            or (RetryFeedbackPart is not None and isinstance(part, RetryFeedbackPart))
+            for part in most_recent_request.parts
+        ):
+            return second_most_recent_request.instructions
 
-    return permanent_instructions, current_instructions
+    return None
 
 
 def _set_input_messages(span: "Span", messages: "list[ModelMessage]") -> None:
@@ -105,15 +106,11 @@ def _set_input_messages(span: "Span", messages: "list[ModelMessage]") -> None:
     if not messages:
         return
 
-    permanent_instructions, current_instructions = _get_system_instructions(messages)
-    if len(permanent_instructions) > 0 or len(current_instructions) > 0:
+    instructions = _get_system_instructions(messages)
+    if instructions is not None:
         span.set_attribute(
             ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS,
-            json.dumps(
-                _transform_system_instructions(
-                    permanent_instructions, current_instructions
-                )
-            ),
+            json.dumps([{"type": "text", "content": instructions}]),
         )
 
     try:
@@ -127,7 +124,7 @@ def _set_input_messages(span: "Span", messages: "list[ModelMessage]") -> None:
                     if SystemPromptPart is not None and isinstance(
                         part, SystemPromptPart
                     ):
-                        continue
+                        role = "system"
                     elif (
                         (TextPart is not None and isinstance(part, TextPart))
                         or (ThinkingPart is not None and isinstance(part, ThinkingPart))
