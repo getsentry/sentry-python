@@ -214,11 +214,30 @@ def main(fail_on_changes: bool) -> None:
         filename = write_file(contents, group)
         print(f"Created {filename}")
 
+    needs = {
+        "clickhouse": FRAMEWORKS_NEEDING_CLICKHOUSE,
+        "docker": FRAMEWORKS_NEEDING_DOCKER,
+        "es": FRAMEWORKS_NEEDING_ES,
+        "java": FRAMEWORKS_NEEDING_JAVA,
+        "mysql": FRAMEWORKS_NEEDING_MYSQL,
+        "postgres": FRAMEWORKS_NEEDING_POSTGRES,
+        "redis": FRAMEWORKS_NEEDING_REDIS,
+    }
     group_envs = {
-        group.lower().replace(" ", "_"): sorted(
-            [env for framework in frameworks for env in tox_envs[framework]],
-            key=_python_version_key,
-        )
+        group.lower().replace(" ", "_"): [
+            {
+                "env": env,
+                "needs": [need for need in needs if framework in needs[need]],
+            }
+            for env, framework in sorted(
+                [
+                    (env, framework)
+                    for framework in frameworks
+                    for env in tox_envs[framework]
+                ],
+                key=lambda item: _python_version_key(item[0]),
+            )
+        ]
         for group, frameworks in GROUPS.items()
     }
     tox_envs_file = Path(__file__).resolve().parent / "tox_envs.json"
@@ -329,13 +348,13 @@ def render_template(group: str, frameworks: list[str]) -> str:
 
     context = {
         "group": group,
-        "needs_clickhouse": sorted(set(frameworks) & FRAMEWORKS_NEEDING_CLICKHOUSE),
-        "needs_es": sorted(set(frameworks) & FRAMEWORKS_NEEDING_ES),
-        "needs_docker": sorted(set(frameworks) & FRAMEWORKS_NEEDING_DOCKER),
-        "needs_mysql": sorted(set(frameworks) & FRAMEWORKS_NEEDING_MYSQL),
-        "needs_postgres": sorted(set(frameworks) & FRAMEWORKS_NEEDING_POSTGRES),
-        "needs_redis": sorted(set(frameworks) & FRAMEWORKS_NEEDING_REDIS),
-        "needs_java": sorted(set(frameworks) & FRAMEWORKS_NEEDING_JAVA),
+        "needs_clickhouse": bool(set(frameworks) & FRAMEWORKS_NEEDING_CLICKHOUSE),
+        "needs_es": bool(set(frameworks) & FRAMEWORKS_NEEDING_ES),
+        "needs_docker": bool(set(frameworks) & FRAMEWORKS_NEEDING_DOCKER),
+        "needs_mysql": bool(set(frameworks) & FRAMEWORKS_NEEDING_MYSQL),
+        "needs_postgres": bool(set(frameworks) & FRAMEWORKS_NEEDING_POSTGRES),
+        "needs_redis": bool(set(frameworks) & FRAMEWORKS_NEEDING_REDIS),
+        "needs_java": bool(set(frameworks) & FRAMEWORKS_NEEDING_JAVA),
     }
 
     rendered = template.render(context)
