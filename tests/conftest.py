@@ -348,6 +348,7 @@ def sentry_init(request):
     client = None
 
     def inner(*a, **kw):
+        nonlocal client
         kw.setdefault("transport", TestTransport())
         client = sentry_sdk.Client(*a, **kw)
         _install_flush_completion_handshake(client)
