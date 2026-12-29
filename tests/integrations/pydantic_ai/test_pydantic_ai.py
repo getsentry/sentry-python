@@ -173,37 +173,43 @@ async def test_agent_run_inputs(
     sentry_sdk.flush()
     spans = [item.payload for item in items]
 
+    invoke_agent_spans = [
+        s
+        for s in spans
+        if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.invoke_agent"
+    ]
     chat_spans = [
         s
         for s in spans
         if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.chat"
     ]
 
+    assert len(invoke_agent_spans) == 1
     assert len(chat_spans) == 1
 
+    user_parts = [
+        {"type": "text", "content": "First part"},
+        {"type": "text", "content": "Second part"},
+        {
+            "type": "uri",
+            "modality": "image",
+            "mime_type": "image/jpeg",
+            "uri": "https://example.com/image.jpg",
+        },
+        {"type": "blob", "modality": "image", "mime_type": "image/jpeg"},
+    ]
+
+    assert json.loads(
+        invoke_agent_spans[0]["attributes"][ATTRIBUTE.GEN_AI_INPUT_MESSAGES]
+    ) == [
+        {"role": "user", "parts": user_parts},
+    ]
     assert json.loads(chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_INPUT_MESSAGES]) == [
         {
             "role": "system",
             "parts": [{"type": "text", "content": "You are a helpful test assistant."}],
         },
-        {
-            "role": "user",
-            "parts": [
-                {"type": "text", "content": "First part"},
-                {"type": "text", "content": "Second part"},
-                {
-                    "type": "uri",
-                    "modality": "image",
-                    "mime_type": "image/jpeg",
-                    "uri": "https://example.com/image.jpg",
-                },
-                {
-                    "type": "blob",
-                    "modality": "image",
-                    "mime_type": "image/jpeg",
-                },
-            ],
-        },
+        {"role": "user", "parts": user_parts},
     ]
     assert json.loads(
         chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS]
