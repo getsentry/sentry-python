@@ -52,7 +52,6 @@ def invoke_agent_span(
 
     _set_agent_data(span, agent)
 
-    # Add user prompt and system prompts if available and prompts are enabled
     if not sentry_sdk.get_client().options["data_collection"]["gen_ai"]["inputs"]:
         return span
 

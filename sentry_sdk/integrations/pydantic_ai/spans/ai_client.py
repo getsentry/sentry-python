@@ -108,6 +108,12 @@ def _set_input_messages(span: "Span", messages: "list[ModelMessage]") -> None:
     if otel_messages is None:
         return
 
+    for message in otel_messages:
+        for part in message["parts"]:
+            if part["type"] != "thinking":
+                continue
+            part["type"] = "reasoning"  # type: ignore[typeddict-item]
+
     span.set_attribute(ATTRIBUTE.GEN_AI_INPUT_MESSAGES, json.dumps(otel_messages))
 
 
