@@ -909,6 +909,14 @@ def _get_db_attributes(
     db = cursor_or_db.db if hasattr(cursor_or_db, "db") else cursor_or_db
     attributes: "Attributes" = {ATTRIBUTE.DB_SYSTEM_NAME: db.vendor}
 
+    try:
+        driver_module = getattr(db, "Database", None)
+        driver_name = getattr(driver_module, "__name__", None)
+        if isinstance(driver_name, str) and driver_name:
+            attributes[ATTRIBUTE.DB_DRIVER_NAME] = driver_name.split(".")[0]
+    except Exception:
+        pass
+
     if db_operation is not None:
         attributes[ATTRIBUTE.DB_OPERATION_NAME] = db_operation
 
