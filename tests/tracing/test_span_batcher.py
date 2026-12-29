@@ -554,3 +554,50 @@ def test_flush_loop_swallows_flush_exception():
     batcher._flush_loop()
 
     assert calls == [1]
+
+
+@pytest.mark.parametrize(
+    "wait_returned,monotonic_after_wait,expected_calls,expected_last_flush",
+    [
+        (False, 104.99, [True, False], 104.99),
+        (True, 101.0, [True], 100.0),
+        (True, 106.0, [True, False], 106.0),
+    ],
+    ids=["timed_out_coarse_clock", "early_signal", "early_signal_after_interval"],
+)
+def test_flush_loop_periodic_flush_on_timeout_and_early_signal(
+    monkeypatch,
+    wait_returned,
+    monotonic_after_wait,
+    expected_calls,
+    expected_last_flush,
+):
+    """A timed-out wait must trigger a full flush even if time.monotonic()
+    under-measures elapsed time (e.g. coarse ticks on Windows Python <=3.12),
+    while early signals only full-flush once the interval has elapsed.
+    """
+    monkeypatch.setattr("sentry_sdk._span_batcher.time.monotonic", lambda: 100.0)
+    monkeypatch.setattr("sentry_sdk._span_batcher.random.random", lambda: 0.5)
+
+    calls = []
+
+    class RecordingSpanBatcher(SpanBatcher):
+        def _flush(self, only_pending=False):
+            calls.append(only_pending)
+            self._running = False
+
+    batcher = RecordingSpanBatcher(
+        capture_func=lambda envelope: None,
+        record_lost_func=lambda *a, **k: None,
+    )
+    monkeypatch.setattr(
+        batcher._flush_event, "wait", lambda timeout=None: wait_returned
+    )
+    monkeypatch.setattr(
+        "sentry_sdk._span_batcher.time.monotonic", lambda: monotonic_after_wait
+    )
+
+    batcher._flush_loop()
+
+    assert calls == expected_calls
+    assert batcher._last_full_flush == expected_last_flush

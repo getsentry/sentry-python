@@ -124,7 +124,8 @@ class SpanBatcher(Batcher["SpanJSON"]):
         self._active.flag = True
         while self._running:
             jitter = random.random() * self.FLUSH_WAIT_TIME * 0.1
-            self._flush_event.wait(timeout=self.FLUSH_WAIT_TIME + jitter)
+            timeout = self.FLUSH_WAIT_TIME + jitter
+            timed_out = not self._flush_event.wait(timeout=timeout)
             self._flush_event.clear()
 
             # A failure in one flush must not kill the flusher thread, or the
@@ -134,10 +135,7 @@ class SpanBatcher(Batcher["SpanJSON"]):
             with capture_internal_exceptions():
                 self._flush(only_pending=True)
 
-                if (
-                    time.monotonic() - self._last_full_flush
-                    >= self.FLUSH_WAIT_TIME + jitter
-                ):
+                if timed_out or time.monotonic() - self._last_full_flush >= timeout:
                     self._flush()
                     self._last_full_flush = time.monotonic()
 
