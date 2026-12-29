@@ -285,6 +285,35 @@ def test_start_span_attributes_in_traces_sampler(sentry_init, capture_items):
     assert span["attributes"]["my_attribute"] == "my_value"
 
 
+def test_start_span_formatted_attributes_in_traces_sampler(sentry_init, capture_items):
+    def traces_sampler(sampling_context):
+        data = sampling_context["transaction_context"]["data"]
+        assert data["tupleattr"] == ["a", "b"]
+        assert data["mixedlistattr"] == "[1, 'a']"
+        return 1.0
+
+    sentry_init(
+        traces_sampler=traces_sampler,
+    )
+
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(
+        name="segment",
+        attributes={"tupleattr": ("a", "b"), "mixedlistattr": [1, "a"]},
+    ):
+        ...
+
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+
+    assert len(spans) == 1
+    (span,) = spans
+
+    assert span["attributes"]["tupleattr"] == ["a", "b"]
+    assert span["attributes"]["mixedlistattr"] == "[1, 'a']"
+
+
 def test_sampling_context(sentry_init, capture_items):
     received_trace_id = None
 
@@ -1501,6 +1530,19 @@ IGNORE_SPANS_CASES = [
         "/a",
         {"listattr": [1, 2, 3]},
         False,
+    ),
+    # attributes are formatted before being matched
+    (
+        [{"attributes": {"tupleattr": ["a", "b"]}}],
+        "/a",
+        {"tupleattr": ("a", "b")},
+        True,
+    ),
+    (
+        [{"attributes": {"mixedlistattr": re.compile(r"\[1, 'a'\]")}}],
+        "/a",
+        {"mixedlistattr": [1, "a"]},
+        True,
     ),
 ]
 

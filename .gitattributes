@@ -1,3 +1,4 @@
 *.jsonl -diff linguist-generated=true
 uv.lock -diff linguist-generated=true
 tox.ini -diff linguist-generated=true
+scripts/split_tox_gh_actions/tox_envs.json -diff linguist-generated=true
