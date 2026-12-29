@@ -28,4 +28,4 @@ jobs:
         with:
           enable-cache: false
       - name: Run tests
-        run: uv run tox run -f pytorch --skip-env '.*-latest'
+        run: uv run tox -e py3.14-pytorch-latest
