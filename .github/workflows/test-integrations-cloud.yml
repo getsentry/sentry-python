@@ -26,7 +26,7 @@ jobs:
         os: [ubuntu-22.04]
     services:
       docker:
-        image: ${{ contains(matrix.tox.needs, 'docker') && 'docker:dind' || '' }}  # Required for Docker network management
+        image: ${{ contains(matrix.tox.services, 'docker') && 'docker:dind' || '' }}  # Required for Docker network management
         options: --privileged  # Required for Docker-in-Docker operations
     env:
       # 3.7 runs in the python:X.Y container; tell uv to use that system Python.

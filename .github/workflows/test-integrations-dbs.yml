@@ -26,7 +26,7 @@ jobs:
         os: [ubuntu-22.04]
     services:
       postgres:
-        image: ${{ contains(matrix.tox.needs, 'postgres') && 'ghcr.io/getsentry/image-mirror-library-postgres:18-alpine' || '' }}
+        image: ${{ contains(matrix.tox.services, 'postgres') && 'ghcr.io/getsentry/image-mirror-library-postgres:18-alpine' || '' }}
         env:
           POSTGRES_PASSWORD: sentry
         # Set health checks to wait until postgres has started
@@ -39,7 +39,7 @@ jobs:
         ports:
           - 5432:5432
       mysql:
-        image: ${{ contains(matrix.tox.needs, 'mysql') && 'mysql' || '' }}
+        image: ${{ contains(matrix.tox.services, 'mysql') && 'mysql' || '' }}
         env:
           MYSQL_ROOT_PASSWORD: sentry
         options: >-
@@ -50,7 +50,7 @@ jobs:
         ports:
           - 3306:3306
       elasticsearch:
-        image: ${{ contains(matrix.tox.needs, 'es') && 'docker.elastic.co/elasticsearch/elasticsearch:9.6.0' || '' }}
+        image: ${{ contains(matrix.tox.services, 'es') && 'docker.elastic.co/elasticsearch/elasticsearch:9.6.0' || '' }}
         env:
           discovery.type: single-node
           xpack.security.enabled: false
@@ -79,7 +79,7 @@ jobs:
         with:
           enable-cache: false
       - name: "Setup ClickHouse Server"
-        if: ${{ contains(matrix.tox.needs, 'clickhouse') }}
+        if: ${{ contains(matrix.tox.services, 'clickhouse') }}
         uses: getsentry/action-clickhouse-in-ci@5dc8a6a50d689bd6051db0241f34849e5a36490b # v1.7
       - name: Mark workspace safe for git (3.7 container)
         # needed to make git rev-parse work in the containers

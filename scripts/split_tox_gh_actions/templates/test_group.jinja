@@ -12,12 +12,12 @@
     services:
       {% if needs_docker %}
       docker:
-        image: {% raw %}${{ contains(matrix.tox.needs, 'docker') && 'docker:dind' || '' }}{% endraw %}  # Required for Docker network management
+        image: {% raw %}${{ contains(matrix.tox.services, 'docker') && 'docker:dind' || '' }}{% endraw %}  # Required for Docker network management
         options: --privileged  # Required for Docker-in-Docker operations
       {% endif %}
       {% if needs_postgres %}
       postgres:
-        image: {% raw %}${{ contains(matrix.tox.needs, 'postgres') && 'ghcr.io/getsentry/image-mirror-library-postgres:18-alpine' || '' }}{% endraw %}
+        image: {% raw %}${{ contains(matrix.tox.services, 'postgres') && 'ghcr.io/getsentry/image-mirror-library-postgres:18-alpine' || '' }}{% endraw %}
         env:
           POSTGRES_PASSWORD: sentry
         # Set health checks to wait until postgres has started
@@ -32,7 +32,7 @@
       {% endif %}
       {% if needs_redis %}
       redis:
-        image: {% raw %}${{ contains(matrix.tox.needs, 'redis') && 'ghcr.io/getsentry/image-mirror-library-redis:7.0.8-bullseye' || '' }}{% endraw %}
+        image: {% raw %}${{ contains(matrix.tox.services, 'redis') && 'ghcr.io/getsentry/image-mirror-library-redis:7.0.8-bullseye' || '' }}{% endraw %}
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 10s
@@ -43,7 +43,7 @@
       {% endif %}
       {% if needs_mysql %}
       mysql:
-        image: {% raw %}${{ contains(matrix.tox.needs, 'mysql') && 'mysql' || '' }}{% endraw %}
+        image: {% raw %}${{ contains(matrix.tox.services, 'mysql') && 'mysql' || '' }}{% endraw %}
         env:
           MYSQL_ROOT_PASSWORD: sentry
         options: >-
@@ -56,7 +56,7 @@
       {% endif %}
       {% if needs_es %}
       elasticsearch:
-        image: {% raw %}${{ contains(matrix.tox.needs, 'es') && 'docker.elastic.co/elasticsearch/elasticsearch:9.6.0' || '' }}{% endraw %}
+        image: {% raw %}${{ contains(matrix.tox.services, 'es') && 'docker.elastic.co/elasticsearch/elasticsearch:9.6.0' || '' }}{% endraw %}
         env:
           discovery.type: single-node
           xpack.security.enabled: false
@@ -98,13 +98,13 @@
 
       {% if needs_clickhouse %}
       - name: "Setup ClickHouse Server"
-        if: {% raw %}${{ contains(matrix.tox.needs, 'clickhouse') }}{% endraw %}
+        if: {% raw %}${{ contains(matrix.tox.services, 'clickhouse') }}{% endraw %}
         uses: getsentry/action-clickhouse-in-ci@5dc8a6a50d689bd6051db0241f34849e5a36490b # v1.7
       {% endif %}
 
       {% if needs_java %}
       - name: Install Java
-        if: {% raw %}${{ contains(matrix.tox.needs, 'java') }}{% endraw %}
+        if: {% raw %}${{ contains(matrix.tox.services, 'java') }}{% endraw %}
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: 'temurin'
