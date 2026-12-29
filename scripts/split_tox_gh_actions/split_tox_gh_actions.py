@@ -330,9 +330,12 @@ def render_template(group: str, frameworks: list[str]) -> str:
     context = {
         "group": group,
         "shards": {
-            "integrations": "tests/integrations",
-            "client-tracing": "tests/test_client.py tests/tracing",
-            "rest": "tests --ignore=tests/integrations --ignore=tests/test_client.py --ignore=tests/tracing",
+            "integrations": {"test-path": "tests/integrations"},
+            "tracing": {"test-path": "tests/tracing"},
+            "rest": {
+                "test-path": "tests",
+                "pytest-args": "--ignore=tests/integrations --ignore=tests/tracing",
+            },
         }
         if group == "Common"
         else {},

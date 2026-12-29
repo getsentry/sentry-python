@@ -23,15 +23,16 @@ jobs:
       fail-fast: false
       matrix:
         tox-env: ${{ fromJSON(inputs.tox-envs) }}
-        shard: [integrations, client-tracing, rest]
+        shard: [integrations, tracing, rest]
         os: [ubuntu-22.04]
         include:
           - shard: integrations
             test-path: "tests/integrations"
-          - shard: client-tracing
-            test-path: "tests/test_client.py tests/tracing"
+          - shard: tracing
+            test-path: "tests/tracing"
           - shard: rest
-            test-path: "tests --ignore=tests/integrations --ignore=tests/test_client.py --ignore=tests/tracing"
+            test-path: "tests"
+            pytest-args: "--ignore=tests/integrations --ignore=tests/tracing"
     env:
       # 3.7 runs in the python:X.Y container; tell uv to use that system Python.
       TOX_UV_PYTHON_PREFERENCE: ${{ (startsWith(matrix.tox-env, 'py3.7-')) && 'only-system' || 'managed' }}
@@ -54,11 +55,7 @@ jobs:
         env:
           TESTPATH: ${{ matrix.test-path }}
         run: |
-          uv run env "UV_PYTHON_PREFERENCE=$TOX_UV_PYTHON_PREFERENCE" tox -e "${{ matrix.tox-env }}"
-      - name: Make result files unique per shard
-        if: ${{ !cancelled() }}
-        run: |
-          find . -maxdepth 1 \( -name '.coverage-sentry-*' -o -name '.junitxml-*' \) -exec mv {} "{}-${{ matrix.shard }}" \;
+          uv run env "UV_PYTHON_PREFERENCE=$TOX_UV_PYTHON_PREFERENCE" tox -e "${{ matrix.tox-env }}" -- ${{ matrix.pytest-args }}
       - name: Upload coverage data
         if: ${{ !cancelled() }}
         continue-on-error: true

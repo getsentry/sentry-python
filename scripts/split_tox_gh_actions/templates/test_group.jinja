@@ -16,9 +16,11 @@
         os: [ubuntu-22.04]
         {% if shards %}
         include:
-          {% for shard, test_path in shards.items() %}
+          {% for shard, options in shards.items() %}
           - shard: {{ shard }}
-            test-path: "{{ test_path }}"
+            {% for key, value in options.items() %}
+            {{ key }}: "{{ value }}"
+            {% endfor %}
           {% endfor %}
         {% endif %}
 
@@ -141,14 +143,7 @@
           TESTPATH: {% raw %}${{ matrix.test-path }}{% endraw %}
         {% endif %}
         run: |
-          uv run env "UV_PYTHON_PREFERENCE=$TOX_UV_PYTHON_PREFERENCE" tox -e "{% raw %}${{ matrix.tox-env }}{% endraw %}"
-
-      {% if shards %}
-      - name: Make result files unique per shard
-        if: {% raw %}${{ !cancelled() }}{% endraw %}
-        run: |
-          find . -maxdepth 1 \( -name '.coverage-sentry-*' -o -name '.junitxml-*' \) -exec mv {} "{}-{% raw %}${{ matrix.shard }}{% endraw %}" \;
-      {% endif %}
+          uv run env "UV_PYTHON_PREFERENCE=$TOX_UV_PYTHON_PREFERENCE" tox -e "{% raw %}${{ matrix.tox-env }}{% endraw %}"{% if shards %} -- {% raw %}${{ matrix.pytest-args }}{% endraw %}{% endif %}
 
       - name: Upload coverage data
         if: {% raw %}${{ !cancelled() }}{% endraw %}
