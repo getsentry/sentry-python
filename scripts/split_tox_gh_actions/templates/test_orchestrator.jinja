@@ -45,9 +45,9 @@ jobs:
       pull-requests: read
     outputs:
       code: {% raw %}${{ github.event_name != 'pull_request' || steps.changes.outputs.code == 'true' }}{% endraw %}
+      tox-envs: {% raw %}${{ steps.tox-envs.outputs.tox-envs }}{% endraw %}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: github.event_name == 'pull_request'
       - name: Check for code changes
         id: changes
         if: github.event_name == 'pull_request'
@@ -65,6 +65,11 @@ jobs:
               - '!.github/ISSUE_TEMPLATE/**'
               - '!.github/CODEOWNERS'
               - '!.git-blame-ignore-revs'
+      - name: Read tox environments
+        id: tox-envs
+        run: |
+          tox_envs=$(jq -c . scripts/split_tox_gh_actions/tox_envs.json)
+          echo "tox-envs=$tox_envs" >> "$GITHUB_OUTPUT"
 
 {% for g in orchestrated_groups %}
   {{ g.id }}:
@@ -72,6 +77,8 @@ jobs:
     needs: files-changed
     if: {% raw %}${{ needs.files-changed.outputs.code == 'true' }}{% endraw %}
     uses: ./.github/workflows/test-integrations-{{ g.slug }}.yml
+    with:
+      tox-envs: {% raw %}${{ toJSON(fromJSON(needs.files-changed.outputs.tox-envs).{% endraw %}{{ g.id }}{% raw %}) }}{% endraw %}
 {% endfor %}
 
   report:
@@ -93,20 +100,19 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: coverage-*
-          merge-multiple: true
       - name: Combine coverage and generate XML
         run: |
           uv sync
           # relative_files + [tool.coverage.paths] let the 3.7 container and
           # the runner data files merge into one source tree.
-          uv run coverage combine .coverage-sentry-*
+          uv run coverage combine coverage-*/.coverage-sentry-*
           uv run coverage xml
       - name: Report coverage and test results
         uses: getsentry/coverage-action@d46dec1f0e6900bbcfac9eef730a6e4dd8f48013 # 0.6.0
         with:
           token: {% raw %}${{ secrets.GITHUB_TOKEN }}{% endraw %}
           files: coverage.xml
-          junit-xml-pattern: .junitxml-*
+          junit-xml-pattern: coverage-*/.junitxml-*
           base-branch: master
           post-pr-comment: true
           verbose: true

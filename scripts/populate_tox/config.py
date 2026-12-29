@@ -354,6 +354,7 @@ TEST_SUITE_CONFIG: dict[str, TestSuiteConfig] = {
         "deps": {
             "*": ["pytest-asyncio", "httpx"],
         },
+        "python": ">=3.12",
     },
     "fastmcp": {
         "package": "fastmcp",
