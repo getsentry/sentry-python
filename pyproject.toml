@@ -92,12 +92,21 @@ typing = [
     "mypy-boto3-bedrock-runtime>=1.43.62",
     "litellm>=1.112.1",
     "pytest>=9.2.0",
+    "torch>=2.16.0",
 ]
 test = [
     "dataclasses ; python_full_version < '3.7'",
     "pytest>=6.0.0",
     "pytest-cov",
 ]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu", marker = "sys_platform == 'linux'" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
 
 #
 # Tool: Coverage
@@ -140,12 +149,21 @@ markers = [
 ]
 filterwarnings = [
     "error:::sentry_sdk\\b",
+    "error::ResourceWarning",
     "error::pytest.PytestUnraisableExceptionWarning",
     "ignore:pkg_resources is deprecated as an API::sentry_sdk\\.utils",
-    "ignore:The model '.*' is deprecated and will reach end-of-life:DeprecationWarning:sentry_sdk\\.integrations\\.anthropic",
     "ignore:coroutine 'patch_loop_close\\.<locals>\\._flush' was never awaited:RuntimeWarning",
-    "ignore:Unclosed MongoClient:ResourceWarning",
-    "ignore:unclosed database in <sqlite3\\.Connection:ResourceWarning",
+    "ignore:unclosed file <_io\\.BufferedReader name='.*photo\\.jpg':ResourceWarning",
+    "ignore:unclosed file <_io\\.BufferedReader name='.*django/asgi/image\\.png':ResourceWarning",
+    "ignore:unclosed <socket\\.socket:ResourceWarning",
+    "ignore:Implicitly cleaning up <HTTPError:ResourceWarning",
+    "ignore:unclosed event loop <_UnixSelectorEventLoop:ResourceWarning",
+    "ignore:unclosed Connection <fakeredis\\.aioredis\\.FakeConnection:ResourceWarning",
+    "ignore:unclosed file <_io\\.TextIOWrapper name='.*celery-beat-.*\\.pid':ResourceWarning",
+    "ignore:unclosed file <_io\\.TextIOWrapper name='.*/stdout':ResourceWarning",
+    "ignore:unclosed file <_io\\.TextIOWrapper name='.*sentry_aws_lambda_tests_sam_debug\\.log':ResourceWarning",
+    "ignore:unclosed file <_io\\.TextIOWrapper name='.*/ray_test_.*/logs/.*':ResourceWarning",
+    "ignore:subprocess [0-9]+ is still running:ResourceWarning",
 ]
 
 [tool.pytest-watch]

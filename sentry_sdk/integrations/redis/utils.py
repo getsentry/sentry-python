@@ -101,10 +101,6 @@ def _get_safe_key(
     return key
 
 
-def _parse_rediscluster_command(command: "Any") -> "Sequence[Any]":
-    return command.args
-
-
 def _get_client_attributes(name: str, args: "Any") -> "Attributes":
     attributes: "Attributes" = {}
 

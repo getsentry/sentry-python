@@ -14,7 +14,6 @@ from sentry_sdk.integrations.redis._sync_common import (
 from sentry_sdk.integrations.redis.modules.queries import (
     _get_db_attributes_from_connection_params,
 )
-from sentry_sdk.integrations.redis.utils import _parse_rediscluster_command
 
 if TYPE_CHECKING:
     from typing import Any
@@ -86,7 +85,6 @@ def _patch_redis_cluster() -> None:
         patch_redis_pipeline(
             cluster.ClusterPipeline,
             is_cluster=True,
-            get_command_args_fn=_parse_rediscluster_command,
             get_db_attributes_fn=_get_cluster_db_attributes,
         )
 
@@ -108,6 +106,5 @@ def _patch_redis_cluster() -> None:
         patch_redis_async_pipeline(
             async_cluster.ClusterPipeline,
             is_cluster=True,
-            get_command_args_fn=_parse_rediscluster_command,
             get_db_attributes_fn=_get_async_cluster_pipeline_db_attributes,
         )

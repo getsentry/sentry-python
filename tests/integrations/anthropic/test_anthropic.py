@@ -3532,7 +3532,9 @@ def test_anthropic_message_role_mapping(
     test_messages = [test_message]
     items = capture_items("span")
 
-    client.messages.create(model="claude-3-opus", max_tokens=10, messages=test_messages)
+    client.messages.create(
+        model="requested-model", max_tokens=10, messages=test_messages
+    )
 
     sentry_sdk.flush()
     span = next(item.payload for item in items)
@@ -5133,7 +5135,7 @@ def test_cache_tokens_nonstreaming(
     client.messages.create(
         max_tokens=1024,
         messages=[{"role": "user", "content": "Hello"}],
-        model="claude-3-5-sonnet-20241022",
+        model="requested-model",
     )
 
     sentry_sdk.flush()
@@ -5182,7 +5184,7 @@ def test_reasoning_tokens_nonstreaming(
     client.messages.create(
         max_tokens=1024,
         messages=[{"role": "user", "content": "Hello"}],
-        model="claude-opus-4-8",
+        model="requested-model",
     )
 
     sentry_sdk.flush()
@@ -5230,7 +5232,7 @@ async def test_reasoning_tokens_nonstreaming_async(
     await client.messages.create(
         max_tokens=1024,
         messages=[{"role": "user", "content": "Hello"}],
-        model="claude-opus-4-8",
+        model="requested-model",
     )
 
     sentry_sdk.flush()
@@ -5284,7 +5286,7 @@ def test_input_tokens_include_cache_write_nonstreaming(
     client.messages.create(
         max_tokens=1024,
         messages=[{"role": "user", "content": "What is 3+3?"}],
-        model="claude-sonnet-4-20250514",
+        model="requested-model",
     )
 
     sentry_sdk.flush()
@@ -5342,7 +5344,7 @@ def test_input_tokens_include_cache_read_nonstreaming(
     client.messages.create(
         max_tokens=1024,
         messages=[{"role": "user", "content": "What is 5+5?"}],
-        model="claude-sonnet-4-20250514",
+        model="requested-model",
     )
 
     sentry_sdk.flush()
@@ -5411,7 +5413,7 @@ def test_input_tokens_include_cache_read_streaming(
         for _ in client.messages.create(
             max_tokens=1024,
             messages=[{"role": "user", "content": "What is 5+5?"}],
-            model="claude-sonnet-4-20250514",
+            model="requested-model",
             stream=True,
         ):
             pass
@@ -5480,7 +5482,7 @@ def test_stream_messages_input_tokens_include_cache_read_streaming(
     ), client.messages.stream(
         max_tokens=1024,
         messages=[{"role": "user", "content": "What is 5+5?"}],
-        model="claude-sonnet-4-20250514",
+        model="requested-model",
     ) as stream:
         for event in stream:
             pass
@@ -5531,7 +5533,7 @@ def test_input_tokens_unchanged_without_caching(
     client.messages.create(
         max_tokens=1024,
         messages=[{"role": "user", "content": "What is 2+2?"}],
-        model="claude-sonnet-4-20250514",
+        model="requested-model",
     )
 
     sentry_sdk.flush()
@@ -5593,7 +5595,7 @@ def test_cache_tokens_streaming(
         for _ in client.messages.create(
             max_tokens=1024,
             messages=[{"role": "user", "content": "Hello"}],
-            model="claude-3-5-sonnet-20241022",
+            model="requested-model",
             stream=True,
         ):
             pass
@@ -5659,7 +5661,7 @@ def test_stream_messages_cache_tokens(
     ), client.messages.stream(
         max_tokens=1024,
         messages=[{"role": "user", "content": "Hello"}],
-        model="claude-3-5-sonnet-20241022",
+        model="requested-model",
     ) as stream:
         for event in stream:
             pass
@@ -5728,7 +5730,7 @@ def test_reasoning_tokens_streaming(
         for _ in client.messages.create(
             max_tokens=1024,
             messages=[{"role": "user", "content": "Hello"}],
-            model="claude-opus-4-8",
+            model="requested-model",
             stream=True,
         ):
             pass
@@ -5794,7 +5796,7 @@ def test_stream_messages_reasoning_tokens(
     ), client.messages.stream(
         max_tokens=1024,
         messages=[{"role": "user", "content": "Hello"}],
-        model="claude-opus-4-8",
+        model="requested-model",
     ) as stream:
         for event in stream:
             pass

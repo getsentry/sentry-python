@@ -354,6 +354,7 @@ TEST_SUITE_CONFIG: dict[str, TestSuiteConfig] = {
         "deps": {
             "*": ["pytest-asyncio", "httpx"],
         },
+        "python": ">=3.12",
     },
     "fastmcp": {
         "package": "fastmcp",
@@ -433,6 +434,14 @@ TEST_SUITE_CONFIG: dict[str, TestSuiteConfig] = {
             "*": ["werkzeug<2.1.0"],
             # Pinned by library in https://github.com/Pylons/pyramid/commit/e239cb693b06e8d01c02dacd2a7b93e5d0a4d5ae
             "<2.1": ["setuptools<82"],
+        },
+    },
+    "pytorch": {
+        "package": "torch",
+        "python": {
+            # torch 2.5 claims Python 3.8 support, but has no wheels for it.
+            # https://github.com/pytorch/pytorch/issues/141781
+            ">=2.5": ">=3.9",
         },
     },
     "quart": {

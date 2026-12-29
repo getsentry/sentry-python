@@ -204,6 +204,8 @@ setenv =
 
     litellm: LITELLM_LOCAL_MODEL_COST_MAP=true
 
+    pytorch: UV_TORCH_BACKEND=cpu
+
     # Avoid polluting test suite with imports
     common: PYTEST_ADDOPTS="--ignore=tests/test_shadowed_module.py"
     gevent: PYTEST_ADDOPTS="--ignore=tests/test_shadowed_module.py"

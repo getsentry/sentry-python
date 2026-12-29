@@ -34,7 +34,6 @@ if TYPE_CHECKING:
 def patch_redis_async_pipeline(
     pipeline_cls: "Union[type[Pipeline[Any]], type[ClusterPipeline[Any]]]",
     is_cluster: bool,
-    get_command_args_fn: "Any",
     get_db_attributes_fn: "Callable[[Any], Attributes]",
 ) -> None:
     old_execute = pipeline_cls.execute

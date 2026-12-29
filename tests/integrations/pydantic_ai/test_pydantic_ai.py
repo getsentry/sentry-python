@@ -16,6 +16,7 @@ from pydantic_ai.messages import (
     TextPart,
     ThinkingPart,
     ToolCallPart,
+    ToolReturn,
     ToolReturnPart,
     UserPromptPart,
 )
@@ -2679,3 +2680,65 @@ async def test_agent_with_tools_inputs(
     assert tool_messages[0]["content"] == [
         {"type": "text", "text": expected_tool_return}
     ]
+
+
+@pytest.mark.parametrize(
+    "tool_result, expected_attribute",
+    [
+        pytest.param("sunny", "sunny", id="str"),
+        pytest.param({"sky": "clear"}, '{"sky": "clear"}', id="dict"),
+        pytest.param(
+            ToolReturn("sunny", content="From station 7.", metadata={"raw": "0x1f"}),
+            "sunny",
+            id="tool_return_str",
+        ),
+        pytest.param(
+            ToolReturn({"sky": "clear"}, metadata={"raw": "0x1f"}),
+            '{"sky": "clear"}',
+            id="tool_return_dict",
+        ),
+        pytest.param(
+            ToolReturn(None, metadata={"raw": "0x1f"}), None, id="tool_return_none"
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_tool_span_records_result_sent_to_model(
+    sentry_init: "Callable[..., None]",
+    capture_items: "Callable[..., list[UnwrappedItem]]",
+    get_test_agent: "Callable[[], Agent[None, str]]",
+    tool_result: object,
+    expected_attribute: "str | None",
+) -> None:
+    sentry_init(
+        integrations=[PydanticAIIntegration()],
+        traces_sample_rate=1.0,
+        data_collection={
+            "gen_ai": {
+                "inputs": False,
+                "outputs": True,
+            }
+        },
+    )
+
+    test_agent = get_test_agent()
+
+    @test_agent.tool_plain
+    def get_weather() -> object:
+        return tool_result
+
+    items = capture_items("span")
+
+    await test_agent.run("What is the weather?")
+
+    sentry_sdk.flush()
+    (tool_span,) = (
+        item.payload
+        for item in items
+        if item.payload["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.execute_tool"
+    )
+
+    assert (
+        tool_span["attributes"].get(ATTRIBUTE.GEN_AI_TOOL_CALL_RESULT)
+        == expected_attribute
+    )
