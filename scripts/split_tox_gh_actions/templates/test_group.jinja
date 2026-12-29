@@ -122,8 +122,10 @@
           uv sync
 
       - name: Run tests
+        env:
+          TEST_ENV: {% raw %}${{ matrix.tox.env }}{% endraw %}
         run: |
-          uv run env "UV_PYTHON_PREFERENCE=$TOX_UV_PYTHON_PREFERENCE" tox -e "{% raw %}${{ matrix.tox.env }}{% endraw %}"
+          uv run env "UV_PYTHON_PREFERENCE=$TOX_UV_PYTHON_PREFERENCE" tox -e "$TEST_ENV"
 
       - name: Upload coverage data
         if: {% raw %}${{ !cancelled() }}{% endraw %}

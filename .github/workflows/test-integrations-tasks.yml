@@ -60,8 +60,10 @@ jobs:
         run: |
           uv sync
       - name: Run tests
+        env:
+          TEST_ENV: ${{ matrix.tox.env }}
         run: |
-          uv run env "UV_PYTHON_PREFERENCE=$TOX_UV_PYTHON_PREFERENCE" tox -e "${{ matrix.tox.env }}"
+          uv run env "UV_PYTHON_PREFERENCE=$TOX_UV_PYTHON_PREFERENCE" tox -e "$TEST_ENV"
       - name: Upload coverage data
         if: ${{ !cancelled() }}
         continue-on-error: true
