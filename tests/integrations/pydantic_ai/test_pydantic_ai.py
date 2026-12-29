@@ -211,14 +211,24 @@ async def test_agent_run_inputs(
         },
         {"role": "user", "parts": user_parts},
     ]
-    assert json.loads(
-        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS]
-    ) == [
+
+    system_instructions = [
         {
             "type": "text",
             "content": f"Instruction 1{instructions_separator}Instruction 2",
         },
     ]
+
+    assert (
+        json.loads(
+            invoke_agent_spans[0]["attributes"][ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS]
+        )
+        == system_instructions
+    )
+    assert (
+        json.loads(chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS])
+        == system_instructions
+    )
 
 
 @pytest.mark.asyncio

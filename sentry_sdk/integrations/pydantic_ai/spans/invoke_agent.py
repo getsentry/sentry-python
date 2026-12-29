@@ -16,6 +16,7 @@ from ..consts import OTEL_INSTRUMENTATION_SETTINGS, SPAN_ORIGIN
 from ..utils import (
     _set_agent_data,
 )
+from .ai_client import _get_system_instructions
 
 if TYPE_CHECKING:
     from typing import Any, Optional, Sequence, Union
@@ -79,6 +80,14 @@ def update_invoke_agent_span(
     """Update and close the invoke agent span."""
     if not span or not result:
         return
+
+    if sentry_sdk.get_client().options["data_collection"]["gen_ai"]["inputs"]:
+        instructions = _get_system_instructions(result.all_messages())
+        if instructions is not None:
+            span.set_attribute(
+                ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS,
+                json.dumps([{"type": "text", "content": instructions}]),
+            )
 
     output = getattr(result, "output", None)
 
