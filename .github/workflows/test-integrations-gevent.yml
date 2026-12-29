@@ -16,18 +16,18 @@ permissions:
   actions: read
 jobs:
   test-gevent:
-    name: Gevent
+    name: Gevent (${{ matrix.tox.env }})
     timeout-minutes: 30
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        tox-env: ${{ fromJSON(inputs.tox-envs) }}
+        tox: ${{ fromJSON(inputs.tox-envs) }}
         os: [ubuntu-22.04]
     env:
       # 3.7 runs in the python:X.Y container; tell uv to use that system Python.
-      TOX_UV_PYTHON_PREFERENCE: ${{ (startsWith(matrix.tox-env, 'py3.7-')) && 'only-system' || 'managed' }}
-    container: ${{ (startsWith(matrix.tox-env, 'py3.7-')) && 'python:3.7' || null }}
+      TOX_UV_PYTHON_PREFERENCE: ${{ (matrix.tox.python == '3.7') && 'only-system' || 'managed' }}
+    container: ${{ (matrix.tox.python == '3.7') && format('python:{0}', matrix.tox.python) || null }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install uv
@@ -37,20 +37,22 @@ jobs:
       - name: Mark workspace safe for git (3.7 container)
         # needed to make git rev-parse work in the containers
         # subprocesses (e.g. sentry_sdk.utils.get_git_revision) can run git.
-        if: ${{ startsWith(matrix.tox-env, 'py3.7-') }}
+        if: ${{ matrix.tox.python == '3.7' }}
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Setup Test Env
         run: |
           uv sync
       - name: Run tests
+        env:
+          TEST_ENV: ${{ matrix.tox.env }}
         run: |
-          uv run env "UV_PYTHON_PREFERENCE=$TOX_UV_PYTHON_PREFERENCE" tox -e "${{ matrix.tox-env }}"
+          uv run env "UV_PYTHON_PREFERENCE=$TOX_UV_PYTHON_PREFERENCE" tox -e "$TEST_ENV"
       - name: Upload coverage data
         if: ${{ !cancelled() }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-${{ matrix.tox-env }}
+          name: coverage-${{ matrix.tox.env }}
           # .coverage-* / .junitxml-* are dotfiles, excluded by default
           include-hidden-files: true
           path: |

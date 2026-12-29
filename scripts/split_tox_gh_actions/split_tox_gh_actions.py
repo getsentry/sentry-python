@@ -24,6 +24,7 @@ from collections import defaultdict
 from collections.abc import Iterable
 from functools import reduce
 from pathlib import Path
+from typing import TypedDict
 
 from jinja2 import Environment, FileSystemLoader
 
@@ -189,6 +190,12 @@ ENV = Environment(
 )
 
 
+class ToxEnv(TypedDict):
+    env: str
+    python: str
+    services: list[str]
+
+
 def main(fail_on_changes: bool) -> None:
     """Create one CI workflow for each framework defined in tox.ini."""
     old_hash = None
@@ -245,7 +252,7 @@ def main(fail_on_changes: bool) -> None:
     print("All done. Have a nice day!")
 
 
-def parse_tox() -> dict[str, list[str]]:
+def parse_tox() -> dict[str, list[ToxEnv]]:
     config = configparser.ConfigParser()
     config.read(TOX_FILE)
     lines = [
@@ -254,7 +261,7 @@ def parse_tox() -> dict[str, list[str]]:
         if line.strip() and not line.strip().startswith("#")
     ]
 
-    tox_envs: defaultdict[str, list[str]] = defaultdict(list)
+    tox_envs: defaultdict[str, list[ToxEnv]] = defaultdict(list)
 
     parsed_correctly = True
 
@@ -278,9 +285,29 @@ def parse_tox() -> dict[str, list[str]]:
             if line.endswith("-latest"):
                 continue
 
+            services = []
+            if framework in FRAMEWORKS_NEEDING_CLICKHOUSE:
+                services.append("clickhouse")
+            if framework in FRAMEWORKS_NEEDING_DOCKER:
+                services.append("docker")
+            if framework in FRAMEWORKS_NEEDING_ES:
+                services.append("es")
+            if framework in FRAMEWORKS_NEEDING_JAVA:
+                services.append("java")
+            if framework in FRAMEWORKS_NEEDING_MYSQL:
+                services.append("mysql")
+            if framework in FRAMEWORKS_NEEDING_POSTGRES:
+                services.append("postgres")
+            if framework in FRAMEWORKS_NEEDING_REDIS:
+                services.append("redis")
+
             _, _, env_suffix = line.partition("-")
             tox_envs[framework] += [
-                f"{py_version}-{env_suffix}"
+                {
+                    "env": f"{py_version}-{env_suffix}",
+                    "python": py_version.removeprefix("py"),
+                    "services": services,
+                }
                 for py_version in raw_python_versions.split(",")
             ]
 
@@ -294,16 +321,17 @@ def parse_tox() -> dict[str, list[str]]:
     return tox_envs
 
 
-def find_frameworks_missing_from_groups(tox_envs: dict[str, list[str]]) -> set[str]:
+def find_frameworks_missing_from_groups(
+    tox_envs: dict[str, list[ToxEnv]],
+) -> set[str]:
     frameworks_in_a_group = _union(GROUPS.values())
     all_frameworks = set(tox_envs)
     return all_frameworks - frameworks_in_a_group
 
 
-def _python_version_key(tox_env: str) -> tuple[int, int, bool]:
-    py_version = tox_env.split("-")[0].removeprefix("py")
-    major, minor = py_version.rstrip("t").split(".")
-    return int(major), int(minor), py_version.endswith("t")
+def _python_version_key(tox_env: ToxEnv) -> tuple[int, int, bool]:
+    major, minor = tox_env["python"].rstrip("t").split(".")
+    return int(major), int(minor), tox_env["python"].endswith("t")
 
 
 def get_files_hash() -> str:
@@ -339,13 +367,13 @@ def render_template(group: str, frameworks: list[str]) -> str:
         }
         if group == "Common"
         else {},
-        "needs_clickhouse": sorted(set(frameworks) & FRAMEWORKS_NEEDING_CLICKHOUSE),
-        "needs_es": sorted(set(frameworks) & FRAMEWORKS_NEEDING_ES),
-        "needs_docker": sorted(set(frameworks) & FRAMEWORKS_NEEDING_DOCKER),
-        "needs_mysql": sorted(set(frameworks) & FRAMEWORKS_NEEDING_MYSQL),
-        "needs_postgres": sorted(set(frameworks) & FRAMEWORKS_NEEDING_POSTGRES),
-        "needs_redis": sorted(set(frameworks) & FRAMEWORKS_NEEDING_REDIS),
-        "needs_java": sorted(set(frameworks) & FRAMEWORKS_NEEDING_JAVA),
+        "needs_clickhouse": bool(set(frameworks) & FRAMEWORKS_NEEDING_CLICKHOUSE),
+        "needs_es": bool(set(frameworks) & FRAMEWORKS_NEEDING_ES),
+        "needs_docker": bool(set(frameworks) & FRAMEWORKS_NEEDING_DOCKER),
+        "needs_mysql": bool(set(frameworks) & FRAMEWORKS_NEEDING_MYSQL),
+        "needs_postgres": bool(set(frameworks) & FRAMEWORKS_NEEDING_POSTGRES),
+        "needs_redis": bool(set(frameworks) & FRAMEWORKS_NEEDING_REDIS),
+        "needs_java": bool(set(frameworks) & FRAMEWORKS_NEEDING_JAVA),
     }
 
     rendered = template.render(context)

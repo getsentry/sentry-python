@@ -16,17 +16,17 @@ permissions:
   actions: read
 jobs:
   test-dbs:
-    name: DBs
+    name: DBs (${{ matrix.tox.env }})
     timeout-minutes: 30
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        tox-env: ${{ fromJSON(inputs.tox-envs) }}
+        tox: ${{ fromJSON(inputs.tox-envs) }}
         os: [ubuntu-22.04]
     services:
       postgres:
-        image: ${{ (contains(matrix.tox-env, '-asyncpg')) && 'ghcr.io/getsentry/image-mirror-library-postgres:18-alpine' || '' }}
+        image: ${{ contains(matrix.tox.services, 'postgres') && 'ghcr.io/getsentry/image-mirror-library-postgres:18-alpine' || '' }}
         env:
           POSTGRES_PASSWORD: sentry
         # Set health checks to wait until postgres has started
@@ -39,7 +39,7 @@ jobs:
         ports:
           - 5432:5432
       mysql:
-        image: ${{ (contains(matrix.tox-env, '-aiomysql')) && 'mysql' || '' }}
+        image: ${{ contains(matrix.tox.services, 'mysql') && 'mysql' || '' }}
         env:
           MYSQL_ROOT_PASSWORD: sentry
         options: >-
@@ -50,7 +50,7 @@ jobs:
         ports:
           - 3306:3306
       elasticsearch:
-        image: ${{ (contains(matrix.tox-env, '-elasticsearch')) && 'docker.elastic.co/elasticsearch/elasticsearch:9.6.0' || '' }}
+        image: ${{ contains(matrix.tox.services, 'es') && 'docker.elastic.co/elasticsearch/elasticsearch:9.6.0' || '' }}
         env:
           discovery.type: single-node
           xpack.security.enabled: false
@@ -64,14 +64,14 @@ jobs:
           - 9200:9200
     env:
       # 3.7 runs in the python:X.Y container; tell uv to use that system Python.
-      TOX_UV_PYTHON_PREFERENCE: ${{ (startsWith(matrix.tox-env, 'py3.7-')) && 'only-system' || 'managed' }}
-      SENTRY_PYTHON_TEST_POSTGRES_HOST: ${{ (startsWith(matrix.tox-env, 'py3.7-')) && 'postgres' || 'localhost' }}
+      TOX_UV_PYTHON_PREFERENCE: ${{ (matrix.tox.python == '3.7') && 'only-system' || 'managed' }}
+      SENTRY_PYTHON_TEST_POSTGRES_HOST: ${{ (matrix.tox.python == '3.7') && 'postgres' || 'localhost' }}
       SENTRY_PYTHON_TEST_POSTGRES_USER: postgres
       SENTRY_PYTHON_TEST_POSTGRES_PASSWORD: sentry
       SENTRY_PYTHON_TEST_MYSQL_USER: root
       SENTRY_PYTHON_TEST_MYSQL_PASSWORD: sentry
-      SENTRY_PYTHON_TEST_ES_HOST: ${{ (startsWith(matrix.tox-env, 'py3.7-')) && 'elasticsearch' || 'localhost' }}
-    container: ${{ (startsWith(matrix.tox-env, 'py3.7-')) && 'python:3.7' || null }}
+      SENTRY_PYTHON_TEST_ES_HOST: ${{ (matrix.tox.python == '3.7') && 'elasticsearch' || 'localhost' }}
+    container: ${{ (matrix.tox.python == '3.7') && format('python:{0}', matrix.tox.python) || null }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install uv
@@ -79,25 +79,27 @@ jobs:
         with:
           enable-cache: false
       - name: "Setup ClickHouse Server"
-        if: ${{ contains(matrix.tox-env, '-clickhouse_driver') }}
+        if: ${{ contains(matrix.tox.services, 'clickhouse') }}
         uses: getsentry/action-clickhouse-in-ci@5dc8a6a50d689bd6051db0241f34849e5a36490b # v1.7
       - name: Mark workspace safe for git (3.7 container)
         # needed to make git rev-parse work in the containers
         # subprocesses (e.g. sentry_sdk.utils.get_git_revision) can run git.
-        if: ${{ startsWith(matrix.tox-env, 'py3.7-') }}
+        if: ${{ matrix.tox.python == '3.7' }}
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Setup Test Env
         run: |
           uv sync
       - name: Run tests
+        env:
+          TEST_ENV: ${{ matrix.tox.env }}
         run: |
-          uv run env "UV_PYTHON_PREFERENCE=$TOX_UV_PYTHON_PREFERENCE" tox -e "${{ matrix.tox-env }}"
+          uv run env "UV_PYTHON_PREFERENCE=$TOX_UV_PYTHON_PREFERENCE" tox -e "$TEST_ENV"
       - name: Upload coverage data
         if: ${{ !cancelled() }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-${{ matrix.tox-env }}
+          name: coverage-${{ matrix.tox.env }}
           # .coverage-* / .junitxml-* are dotfiles, excluded by default
           include-hidden-files: true
           path: |
