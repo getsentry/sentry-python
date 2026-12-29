@@ -412,27 +412,6 @@ def test_bad_chat(sentry_init, capture_items):
     assert span["status"] == "error"
 
 
-def test_span_status_error(sentry_init, capture_items):
-    sentry_init(
-        integrations=[CohereIntegration()],
-        traces_sample_rate=1.0,
-    )
-    items = capture_items("span")
-
-    client = Client(api_key="z")
-    HTTPXClient.request = mock.Mock(
-        side_effect=httpx.HTTPError("API rate limit reached")
-    )
-    with pytest.raises(httpx.HTTPError):
-        client.chat(model="some-model", message="hello")
-
-    sentry_sdk.flush()
-
-    assert len(items) == 1
-    span = items[0].payload
-    assert span["status"] == "error"
-
-
 def test_span_origin_chat(sentry_init, capture_items):
     sentry_init(
         integrations=[CohereIntegration()],
