@@ -55,124 +55,135 @@ def _inject_trace_propagation_headers(
                 headers[key] = value
 
 
-def _get_model(
+def _create_get_model_wrapper(
     original_get_model: "Callable[..., agents.Model]",
-    agent: "agents.Agent",
-    run_config: "agents.RunConfig",
-) -> "agents.Model":
+) -> "Callable[..., agents.Model]":
     """
     Responsible for
     - creating and managing AI client spans.
     - adding trace propagation headers to tools with type HostedMCPTool.
     - setting the response model on agent invocation spans.
     """
-    # copy the model to double patching its methods. We use copy on purpose here (instead of deepcopy)
-    # because we only patch its direct methods, all underlying data can remain unchanged.
-    model = copy.copy(original_get_model(agent, run_config))
 
-    # Capture the request model name for spans (agent.model can be None when using defaults)
-    request_model_name = model.model if hasattr(model, "model") else str(model)
-    agent._sentry_request_model = request_model_name
+    @wraps(original_get_model)
+    def wrapped_get_model(
+        agent: "agents.Agent", run_config: "agents.RunConfig"
+    ) -> "agents.Model":
+        # copy the model to double patching its methods. We use copy on purpose here (instead of deepcopy)
+        # because we only patch its direct methods, all underlying data can remain unchanged.
+        model = copy.copy(original_get_model(agent, run_config))
 
-    # Wrap _fetch_response if it exists (for OpenAI models) to capture response model
-    if hasattr(model, "_fetch_response"):
-        original_fetch_response = model._fetch_response
+        # Capture the request model name for spans (agent.model can be None when using defaults)
+        request_model_name = model.model if hasattr(model, "model") else str(model)
+        agent._sentry_request_model = request_model_name
 
-        @wraps(original_fetch_response)
-        async def wrapped_fetch_response(*args: "Any", **kwargs: "Any") -> "Any":
-            response = await original_fetch_response(*args, **kwargs)
-            if hasattr(response, "model") and response.model:
-                agent._sentry_response_model = str(response.model)
-            return response
+        # Wrap _fetch_response if it exists (for OpenAI models) to capture response model
+        if hasattr(model, "_fetch_response"):
+            original_fetch_response = model._fetch_response
 
-        model._fetch_response = wrapped_fetch_response
+            @wraps(original_fetch_response)
+            async def wrapped_fetch_response(*args: "Any", **kwargs: "Any") -> "Any":
+                response = await original_fetch_response(*args, **kwargs)
+                if hasattr(response, "model") and response.model:
+                    agent._sentry_response_model = str(response.model)
+                return response
 
-    original_get_response = model.get_response
+            model._fetch_response = wrapped_fetch_response
 
-    @wraps(original_get_response)
-    async def wrapped_get_response(*args: "Any", **kwargs: "Any") -> "Any":
-        mcp_tools = kwargs.get("tools")
-        hosted_tools = []
-        if mcp_tools is not None:
-            hosted_tools = [
-                tool for tool in mcp_tools if isinstance(tool, HostedMCPTool)
-            ]
+        original_get_response = model.get_response
 
-        with ai_client_context(agent, kwargs) as context:
-            for hosted_tool in hosted_tools:
-                _inject_trace_propagation_headers(hosted_tool, span=context.span)
-
-            result = await original_get_response(*args, **kwargs)
-
-            # Get response model captured from _fetch_response and clean up
-            response_model = getattr(agent, "_sentry_response_model", None)
-            if response_model:
-                delattr(agent, "_sentry_response_model")
-
-            update_ai_client_span(context.span, result, response_model, agent)
-
-        return result
-
-    model.get_response = wrapped_get_response  # type: ignore[method-assign]
-
-    # Also wrap stream_response for streaming support
-    if hasattr(model, "stream_response"):
-        original_stream_response = model.stream_response
-
-        @wraps(original_stream_response)
-        async def wrapped_stream_response(*args: "Any", **kwargs: "Any") -> "Any":
-            span_kwargs = dict(kwargs)
-            if len(args) > 0:
-                span_kwargs["system_instructions"] = args[0]
-            if len(args) > 1:
-                span_kwargs["input"] = args[1]
-
+        @wraps(original_get_response)
+        async def wrapped_get_response(*args: "Any", **kwargs: "Any") -> "Any":
+            mcp_tools = kwargs.get("tools")
             hosted_tools = []
-            if len(args) > 3:
-                mcp_tools = args[3]
+            if mcp_tools is not None:
+                hosted_tools = [
+                    tool for tool in mcp_tools if isinstance(tool, HostedMCPTool)
+                ]
 
-                if mcp_tools is not None:
-                    hosted_tools = [
-                        tool for tool in mcp_tools if isinstance(tool, HostedMCPTool)
-                    ]
-
-            with ai_client_context(agent, span_kwargs) as context:
+            with ai_client_context(agent, kwargs) as context:
                 for hosted_tool in hosted_tools:
                     _inject_trace_propagation_headers(hosted_tool, span=context.span)
 
-                context.span.set_attribute(ATTRIBUTE.GEN_AI_RESPONSE_STREAMING, True)
+                result = await original_get_response(*args, **kwargs)
 
-                streaming_response = None
-                ttft_recorded = False
-                # Capture start time locally to avoid race conditions with concurrent requests
-                start_time = time.perf_counter()
+                # Get response model captured from _fetch_response and clean up
+                response_model = getattr(agent, "_sentry_response_model", None)
+                if response_model:
+                    delattr(agent, "_sentry_response_model")
 
-                async for event in original_stream_response(*args, **kwargs):
-                    # Detect first content token (text delta event)
-                    if not ttft_recorded and hasattr(event, "delta"):
-                        ttft = time.perf_counter() - start_time
-                        context.span.set_attribute(
-                            ATTRIBUTE.GEN_AI_RESPONSE_TIME_TO_FIRST_CHUNK, ttft
+                update_ai_client_span(context.span, result, response_model, agent)
+
+            return result
+
+        model.get_response = wrapped_get_response  # type: ignore[method-assign]
+
+        # Also wrap stream_response for streaming support
+        if hasattr(model, "stream_response"):
+            original_stream_response = model.stream_response
+
+            @wraps(original_stream_response)
+            async def wrapped_stream_response(*args: "Any", **kwargs: "Any") -> "Any":
+                span_kwargs = dict(kwargs)
+                if len(args) > 0:
+                    span_kwargs["system_instructions"] = args[0]
+                if len(args) > 1:
+                    span_kwargs["input"] = args[1]
+
+                hosted_tools = []
+                if len(args) > 3:
+                    mcp_tools = args[3]
+
+                    if mcp_tools is not None:
+                        hosted_tools = [
+                            tool
+                            for tool in mcp_tools
+                            if isinstance(tool, HostedMCPTool)
+                        ]
+
+                with ai_client_context(agent, span_kwargs) as context:
+                    for hosted_tool in hosted_tools:
+                        _inject_trace_propagation_headers(
+                            hosted_tool, span=context.span
                         )
-                        ttft_recorded = True
 
-                    # Capture the full response from ResponseCompletedEvent
-                    if hasattr(event, "response"):
-                        streaming_response = event.response
-                    yield event
-
-                # Update span with response data (usage, output, model)
-                if streaming_response:
-                    response_model = (
-                        str(streaming_response.model)
-                        if hasattr(streaming_response, "model")
-                        and streaming_response.model
-                        else None
-                    )
-                    update_ai_client_span(
-                        context.span, streaming_response, response_model, agent
+                    context.span.set_attribute(
+                        ATTRIBUTE.GEN_AI_RESPONSE_STREAMING, True
                     )
 
-        model.stream_response = wrapped_stream_response  # type: ignore[method-assign]
+                    streaming_response = None
+                    ttft_recorded = False
+                    # Capture start time locally to avoid race conditions with concurrent requests
+                    start_time = time.perf_counter()
 
-    return model
+                    async for event in original_stream_response(*args, **kwargs):
+                        # Detect first content token (text delta event)
+                        if not ttft_recorded and hasattr(event, "delta"):
+                            ttft = time.perf_counter() - start_time
+                            context.span.set_attribute(
+                                ATTRIBUTE.GEN_AI_RESPONSE_TIME_TO_FIRST_CHUNK, ttft
+                            )
+                            ttft_recorded = True
+
+                        # Capture the full response from ResponseCompletedEvent
+                        if hasattr(event, "response"):
+                            streaming_response = event.response
+                        yield event
+
+                    # Update span with response data (usage, output, model)
+                    if streaming_response:
+                        response_model = (
+                            str(streaming_response.model)
+                            if hasattr(streaming_response, "model")
+                            and streaming_response.model
+                            else None
+                        )
+                        update_ai_client_span(
+                            context.span, streaming_response, response_model, agent
+                        )
+
+            model.stream_response = wrapped_stream_response  # type: ignore[method-assign]
+
+        return model
+
+    return wrapped_get_model

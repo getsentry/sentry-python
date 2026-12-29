@@ -94,6 +94,9 @@ def _wrap_execute(f: "Callable[..., Awaitable[T]]") -> "Callable[..., Awaitable[
             span_origin=AsyncPGIntegration.origin,
         ) as span:
             res = await f(*args, **kwargs)
+            if span is None:
+                return res
+
             with capture_internal_exceptions():
                 add_query_source(span)
 
@@ -113,7 +116,7 @@ def _record(
     *,
     executemany: bool = False,
     attributes: "Optional[Attributes]" = None,
-) -> "Iterator[Span]":
+) -> "Iterator[Optional[Span]]":
     client = sentry_sdk.get_client()
     integration = client.get_integration(AsyncPGIntegration)
     if (
@@ -159,6 +162,8 @@ def _wrap_connection_method(
             attributes=db_attributes,
         ) as span:
             res = await f(*args, **kwargs)
+            if span is None:
+                return res
 
             with capture_internal_exceptions():
                 add_query_source(span)
@@ -201,6 +206,8 @@ def _wrap_cursor_method(
             attributes=db_attributes,
         ) as span:
             res = await f(*args, **kwargs)
+            if span is None:
+                return res
 
             with capture_internal_exceptions():
                 add_query_source(span)

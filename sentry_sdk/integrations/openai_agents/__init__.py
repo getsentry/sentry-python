@@ -1,17 +1,15 @@
-from functools import wraps
-
 from sentry_sdk.integrations import DidNotEnable, Integration, _check_minimum_version
 from sentry_sdk.utils import parse_version
 
 from .patches import (
+    _create_execute_final_output_wrapper,
+    _create_execute_handoffs_wrapper,
+    _create_get_model_wrapper,
+    _create_run_single_turn_streamed_wrapper,
+    _create_run_single_turn_wrapper,
     _create_run_streamed_wrapper,
     _create_run_wrapper,
-    _execute_final_output,
-    _execute_handoffs,
-    _get_model,
     _patch_error_tracing,
-    _run_single_turn,
-    _run_single_turn_streamed,
 )
 
 try:
@@ -36,13 +34,6 @@ except ImportError:
     turn_preparation = None  # type: ignore[assignment]
     turn_resolution = None  # type: ignore[assignment]
 
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from typing import Any
-
-    from agents.run_internal.run_steps import SingleStepResult
-
 
 def _patch_runner() -> None:
     # Create the root span for one full agent run (including eventual handoffs)
@@ -66,15 +57,15 @@ class OpenAIAgentsIntegration(Integration):
         - `Runner.run()` and `Runner.run_streamed()` are thin wrappers for `DEFAULT_AGENT_RUNNER.run()` and `DEFAULT_AGENT_RUNNER.run_streamed()`.
         - `DEFAULT_AGENT_RUNNER.run()` and `DEFAULT_AGENT_RUNNER.run_streamed()` are patched in `_patch_runner()` with `_create_run_wrapper()` and `_create_run_streamed_wrapper()`, respectively.
     3. In a loop, the agent repeatedly calls the Responses API, maintaining a conversation history that includes previous messages and tool results, which is passed to each call.
-        - A Model instance is created at the start of the loop by calling the `run_internal.turn_preparation.get_model()`. We patch the Model instance using `patches._get_model()`.
-        - In each loop iteration, `run_single_turn()` or `run_single_turn_streamed()` is responsible for calling the Responses API, patched with `run_internal.run_loop.run_single_turn()` and `patches._run_single_turn_streamed()`.
-    4. On loop termination, `run_internal.turn_resolution.execute_final_output()` is called. The function is patched with `patches._execute_final_output()`.
+        - A Model instance is created at the start of the loop by calling the `run_internal.turn_preparation.get_model()`. We patch the Model instance using `patches._create_get_model_wrapper()`.
+        - In each loop iteration, `run_single_turn()` or `run_single_turn_streamed()` is responsible for calling the Responses API, patched with `patches._create_run_single_turn_wrapper()` and `patches._create_run_single_turn_streamed_wrapper()`.
+    4. On loop termination, `run_internal.turn_resolution.execute_final_output()` is called. The function is patched with `patches._create_execute_final_output_wrapper()`.
 
     Local tools are run based on the return value from the Responses API as a post-API call step in the above loop.
     Hosted MCP Tools are run as part of the Responses API call, and involve OpenAI reaching out to an external MCP server.
     An agent can handoff to another agent, also directed by the return value of the Responses API and run post-API call in the loop.
     Handoffs are a way to switch agent-wide configuration.
-    - Handoffs are executed by calling `run_internal.turn_resolution.execute_handoffs()`. The method is patched with `patches._execute_handoffs()`
+    - Handoffs are executed by calling `run_internal.turn_resolution.execute_handoffs()`. The method is patched with `patches._create_execute_handoffs_wrapper()`
     """
 
     identifier = "openai_agents"
@@ -88,66 +79,26 @@ class OpenAIAgentsIntegration(Integration):
         _patch_runner()
 
         if run_loop is not None:
-
-            @wraps(run_loop.run_single_turn)
-            async def new_wrapped_run_single_turn(
-                *args: "Any", **kwargs: "Any"
-            ) -> "SingleStepResult":
-                return await _run_single_turn(run_loop.run_single_turn, *args, **kwargs)
-
-            agents.run.run_single_turn = new_wrapped_run_single_turn
-
-            original_run_single_turn_streamed = run_loop.run_single_turn_streamed
-
-            @wraps(original_run_single_turn_streamed)
-            async def new_wrapped_run_single_turn_streamed(
-                *args: "Any", **kwargs: "Any"
-            ) -> "SingleStepResult":
-                return await _run_single_turn_streamed(
-                    original_run_single_turn_streamed,
-                    *args,
-                    **kwargs,
-                )
-
+            agents.run.run_single_turn = _create_run_single_turn_wrapper(
+                run_loop.run_single_turn
+            )
             agents.run_internal.run_loop.run_single_turn_streamed = (
-                new_wrapped_run_single_turn_streamed
+                _create_run_single_turn_streamed_wrapper(
+                    run_loop.run_single_turn_streamed
+                )
             )
 
         if turn_preparation is not None:
-
-            @wraps(turn_preparation.get_model)
-            def new_wrapped_get_model(
-                agent: "agents.Agent", run_config: "agents.RunConfig"
-            ) -> "agents.Model":
-                return _get_model(turn_preparation.get_model, agent, run_config)
-
-            agents.run_internal.run_loop.get_model = new_wrapped_get_model
-
-        if turn_resolution is not None:
-            original_execute_handoffs = turn_resolution.execute_handoffs
-
-            @wraps(original_execute_handoffs)
-            async def new_wrapped_execute_handoffs(
-                *args: "Any", **kwargs: "Any"
-            ) -> "SingleStepResult":
-                return await _execute_handoffs(
-                    original_execute_handoffs, *args, **kwargs
-                )
-
-            agents.run_internal.turn_resolution.execute_handoffs = (
-                new_wrapped_execute_handoffs
+            agents.run_internal.run_loop.get_model = _create_get_model_wrapper(
+                turn_preparation.get_model
             )
 
-            original_execute_final_output = turn_resolution.execute_final_output
-
-            @wraps(turn_resolution.execute_final_output)
-            async def new_wrapped_final_output(
-                *args: "Any", **kwargs: "Any"
-            ) -> "SingleStepResult":
-                return await _execute_final_output(
-                    original_execute_final_output, *args, **kwargs
-                )
-
+        if turn_resolution is not None:
+            agents.run_internal.turn_resolution.execute_handoffs = (
+                _create_execute_handoffs_wrapper(turn_resolution.execute_handoffs)
+            )
             agents.run_internal.turn_resolution.execute_final_output = (
-                new_wrapped_final_output
+                _create_execute_final_output_wrapper(
+                    turn_resolution.execute_final_output
+                )
             )
