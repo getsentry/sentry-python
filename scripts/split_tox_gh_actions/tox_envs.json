@@ -569,21 +569,6 @@
       "services": []
     },
     {
-      "env": "py3.10-mistral-v2.0.5",
-      "python": "3.10",
-      "services": []
-    },
-    {
-      "env": "py3.10-mistral-v2.10.1",
-      "python": "3.10",
-      "services": []
-    },
-    {
-      "env": "py3.10-mistral-v3.12.0",
-      "python": "3.10",
-      "services": []
-    },
-    {
       "env": "py3.10-openai-base-v2.54.0",
       "python": "3.10",
       "services": []
@@ -660,6 +645,21 @@
     },
     {
       "env": "py3.12-litellm-v1.89.7",
+      "python": "3.12",
+      "services": []
+    },
+    {
+      "env": "py3.12-mistral-v2.0.5",
+      "python": "3.12",
+      "services": []
+    },
+    {
+      "env": "py3.12-mistral-v2.10.1",
+      "python": "3.12",
+      "services": []
+    },
+    {
+      "env": "py3.12-mistral-v3.14.0",
       "python": "3.12",
       "services": []
     },
@@ -869,7 +869,7 @@
       "services": []
     },
     {
-      "env": "py3.14-mistral-v3.12.0",
+      "env": "py3.14-mistral-v3.14.0",
       "python": "3.14",
       "services": []
     },
@@ -1009,7 +1009,7 @@
       "services": []
     },
     {
-      "env": "py3.15-mistral-v3.12.0",
+      "env": "py3.15-mistral-v3.14.0",
       "python": "3.15",
       "services": []
     },
@@ -1049,7 +1049,7 @@
       "services": []
     },
     {
-      "env": "py3.15t-mistral-v3.12.0",
+      "env": "py3.15t-mistral-v3.14.0",
       "python": "3.15t",
       "services": []
     }
