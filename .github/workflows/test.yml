@@ -62,7 +62,9 @@ jobs:
               - '!.git-blame-ignore-revs'
       - name: Read tox environments
         id: tox-envs
-        run: echo "tox-envs=$(jq -c . scripts/split_tox_gh_actions/tox_envs.json)" >> "$GITHUB_OUTPUT"
+        run: |
+          tox_envs=$(jq -c . scripts/split_tox_gh_actions/tox_envs.json)
+          echo "tox-envs=$tox_envs" >> "$GITHUB_OUTPUT"
   common:
     name: Common
     needs: files-changed

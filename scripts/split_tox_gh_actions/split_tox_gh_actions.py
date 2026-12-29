@@ -5,8 +5,6 @@ This way each group of frameworks defined in tox.ini will get its own GitHub act
 which allows them to be run in parallel in GitHub actions.
 
 This will generate/update several configuration files, that need to be committed to Git afterwards.
-The tox environments of each group are written to tox_envs.json instead of the workflow files, because
-the scheduled test matrix update is not permitted to push changes to files in .github/workflows.
 Whenever tox.ini is changed, this script needs to be run.
 
 Usage:
