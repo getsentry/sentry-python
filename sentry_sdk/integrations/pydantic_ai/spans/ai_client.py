@@ -7,7 +7,7 @@ import sentry_sdk
 from sentry_sdk.consts import OP
 from sentry_sdk.integrations import DidNotEnable
 from sentry_sdk.traces import Span, _AgentFrameworkChatGenerationContext
-from sentry_sdk.utils import safe_serialize
+from sentry_sdk.utils import capture_internal_exceptions, safe_serialize
 
 from ..consts import OTEL_INSTRUMENTATION_SETTINGS, SPAN_ORIGIN
 from ..utils import (
@@ -99,10 +99,16 @@ def _set_input_messages(span: "Span", messages: "list[ModelMessage]") -> None:
             json.dumps([{"type": "text", "content": instructions}]),
         )
 
-    span.set_attribute(
-        ATTRIBUTE.GEN_AI_INPUT_MESSAGES,
-        json.dumps(OTEL_INSTRUMENTATION_SETTINGS.messages_to_otel_messages(messages)),
-    )
+    otel_messages = None
+    with capture_internal_exceptions():
+        otel_messages = OTEL_INSTRUMENTATION_SETTINGS.messages_to_otel_messages(
+            messages
+        )
+
+    if otel_messages is None:
+        return
+
+    span.set_attribute(ATTRIBUTE.GEN_AI_INPUT_MESSAGES, json.dumps(otel_messages))
 
 
 def _set_output_data(

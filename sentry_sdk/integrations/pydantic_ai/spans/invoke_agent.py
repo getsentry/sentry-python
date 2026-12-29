@@ -10,6 +10,7 @@ from sentry_sdk.ai.utils import (
 from sentry_sdk.consts import OP
 from sentry_sdk.integrations import DidNotEnable
 from sentry_sdk.traces import Span
+from sentry_sdk.utils import capture_internal_exceptions
 
 from ..consts import OTEL_INSTRUMENTATION_SETTINGS, SPAN_ORIGIN
 from ..utils import (
@@ -58,14 +59,16 @@ def invoke_agent_span(
     if user_prompt is None:
         return span
 
-    span.set_attribute(
-        ATTRIBUTE.GEN_AI_INPUT_MESSAGES,
-        json.dumps(
-            OTEL_INSTRUMENTATION_SETTINGS.messages_to_otel_messages(
-                [ModelRequest(parts=[UserPromptPart(user_prompt)])]
-            )
-        ),
-    )
+    otel_messages = None
+    with capture_internal_exceptions():
+        otel_messages = OTEL_INSTRUMENTATION_SETTINGS.messages_to_otel_messages(
+            [ModelRequest(parts=[UserPromptPart(user_prompt)])]
+        )
+
+    if otel_messages is None:
+        return span
+
+    span.set_attribute(ATTRIBUTE.GEN_AI_INPUT_MESSAGES, json.dumps(otel_messages))
 
     return span
 
