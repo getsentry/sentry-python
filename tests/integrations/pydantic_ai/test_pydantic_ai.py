@@ -173,43 +173,37 @@ async def test_agent_run_inputs(
     sentry_sdk.flush()
     spans = [item.payload for item in items]
 
-    invoke_agent_spans = [
-        s
-        for s in spans
-        if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.invoke_agent"
-    ]
     chat_spans = [
         s
         for s in spans
         if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.chat"
     ]
 
-    assert len(invoke_agent_spans) == 1
     assert len(chat_spans) == 1
 
-    user_parts = [
-        {"type": "text", "content": "First part"},
-        {"type": "text", "content": "Second part"},
-        {
-            "type": "uri",
-            "modality": "image",
-            "mime_type": "image/jpeg",
-            "uri": "https://example.com/image.jpg",
-        },
-        {"type": "blob", "modality": "image", "mime_type": "image/jpeg"},
-    ]
-
-    assert json.loads(
-        invoke_agent_spans[0]["attributes"][ATTRIBUTE.GEN_AI_INPUT_MESSAGES]
-    ) == [
-        {"role": "user", "parts": user_parts},
-    ]
     assert json.loads(chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_INPUT_MESSAGES]) == [
         {
             "role": "system",
             "parts": [{"type": "text", "content": "You are a helpful test assistant."}],
         },
-        {"role": "user", "parts": user_parts},
+        {
+            "role": "user",
+            "parts": [
+                {"type": "text", "content": "First part"},
+                {"type": "text", "content": "Second part"},
+                {
+                    "type": "uri",
+                    "modality": "image",
+                    "mime_type": "image/jpeg",
+                    "uri": "https://example.com/image.jpg",
+                },
+                {
+                    "type": "blob",
+                    "modality": "image",
+                    "mime_type": "image/jpeg",
+                },
+            ],
+        },
     ]
     assert json.loads(
         chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS]
@@ -2261,23 +2255,15 @@ async def test_agent_with_tools_inputs(
     )
     expected_tool_return = tool_input["a"] + tool_input["b"]
 
-    tool_messages = [
-        message
-        for chat_span in chat_spans
-        for message in json.loads(
-            chat_span["attributes"][ATTRIBUTE.GEN_AI_INPUT_MESSAGES]
-        )
-        if any(
-            part["type"] == "tool_call_response" for part in message.get("parts", [])
-        )
-    ]
+    tool_message = json.loads(
+        chat_spans[-1]["attributes"][ATTRIBUTE.GEN_AI_INPUT_MESSAGES]
+    )[-1]
 
     assert PYDANTIC_AI_VERSION is not None
-    assert len(tool_messages) >= 1
-    assert tool_messages[0]["role"] == (
+    assert tool_message["role"] == (
         "tool" if PYDANTIC_AI_VERSION >= (2, 32) else "user"
     )
-    assert tool_messages[0]["parts"] == [
+    assert tool_message["parts"] == [
         {
             "type": "tool_call_response",
             "id": "pyd_ai_tool_call_id__add_numbers",
