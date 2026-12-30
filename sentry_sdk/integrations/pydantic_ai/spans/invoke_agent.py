@@ -4,17 +4,16 @@ from typing import TYPE_CHECKING
 from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
-from sentry_sdk.ai.utils import (
-    set_data_normalized,
-)
 from sentry_sdk.consts import OP
 from sentry_sdk.integrations import DidNotEnable
 from sentry_sdk.traces import Span
+from sentry_sdk.utils import capture_internal_exceptions
 
 from ..consts import OTEL_INSTRUMENTATION_SETTINGS, SPAN_ORIGIN
 from ..utils import (
     _set_agent_data,
 )
+from .ai_client import _get_system_instructions
 
 if TYPE_CHECKING:
     from typing import Any, Optional, Sequence, Union
@@ -51,21 +50,28 @@ def invoke_agent_span(
 
     _set_agent_data(span, agent)
 
-    # Add user prompt and system prompts if available and prompts are enabled
     if not sentry_sdk.get_client().options["data_collection"]["gen_ai"]["inputs"]:
         return span
 
     if user_prompt is None:
         return span
 
-    span.set_attribute(
-        ATTRIBUTE.GEN_AI_INPUT_MESSAGES,
-        json.dumps(
-            OTEL_INSTRUMENTATION_SETTINGS.messages_to_otel_messages(
-                [ModelRequest(parts=[UserPromptPart(user_prompt)])]
-            )
-        ),
-    )
+    otel_messages = None
+    with capture_internal_exceptions():
+        otel_messages = OTEL_INSTRUMENTATION_SETTINGS.messages_to_otel_messages(
+            [ModelRequest(parts=[UserPromptPart(user_prompt)])]
+        )
+
+    if otel_messages is None:
+        return span
+
+    for message in otel_messages:
+        for part in message["parts"]:
+            if part["type"] != "thinking":
+                continue
+            part["type"] = "reasoning"  # type: ignore[typeddict-item]
+
+    span.set_attribute(ATTRIBUTE.GEN_AI_INPUT_MESSAGES, json.dumps(otel_messages))
 
     return span
 
@@ -78,13 +84,30 @@ def update_invoke_agent_span(
     if not span or not result:
         return
 
-    output = getattr(result, "output", None)
+    if sentry_sdk.get_client().options["data_collection"]["gen_ai"]["inputs"]:
+        instructions = _get_system_instructions(result.all_messages())
+        if instructions is not None:
+            span.set_attribute(
+                ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS,
+                json.dumps([{"type": "text", "content": instructions}]),
+            )
 
-    # Set response text if prompts are enabled
-    if (
-        not sentry_sdk.get_client().options["data_collection"]["gen_ai"]["outputs"]
-        or not output
-    ):
+    if not sentry_sdk.get_client().options["data_collection"]["gen_ai"]["outputs"]:
         return
 
-    set_data_normalized(span, ATTRIBUTE.GEN_AI_RESPONSE_TEXT, str(output), unpack=False)
+    otel_messages = None
+    with capture_internal_exceptions():
+        otel_messages = OTEL_INSTRUMENTATION_SETTINGS.messages_to_otel_messages(
+            [result.response]
+        )
+
+    if otel_messages is None:
+        return
+
+    for message in otel_messages:
+        for part in message["parts"]:
+            if part["type"] != "thinking":
+                continue
+            part["type"] = "reasoning"  # type: ignore[typeddict-item]
+
+    span.set_attribute(ATTRIBUTE.GEN_AI_OUTPUT_MESSAGES, json.dumps(otel_messages))

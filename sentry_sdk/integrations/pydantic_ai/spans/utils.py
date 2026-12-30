@@ -4,10 +4,8 @@ from typing import TYPE_CHECKING
 
 from sentry_conventions.attributes import ATTRIBUTE
 
-from ..consts import PYDANTIC_AI_VERSION
-
 if TYPE_CHECKING:
-    from typing import Union
+    from typing import Optional, Union
 
     from pydantic_ai.usage import RequestUsage, RunUsage
 
@@ -17,6 +15,7 @@ if TYPE_CHECKING:
 def _set_usage_data(
     span: "Span",
     usage: "Union[RequestUsage, RunUsage]",
+    version: "Optional[tuple[int, ...]]",
 ) -> None:
     """Set token usage data on a span.
 
@@ -26,6 +25,7 @@ def _set_usage_data(
     Args:
         span: The Sentry span to set data on.
         usage: RequestUsage or RunUsage object containing token usage information.
+        version: Installed Pydantic AI version.
     """
     if usage is None:
         return
@@ -50,7 +50,7 @@ def _set_usage_data(
     if hasattr(usage, "output_tokens") and usage.output_tokens is not None:
         span.set_attribute(ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS, usage.output_tokens)
 
-    if PYDANTIC_AI_VERSION is not None and PYDANTIC_AI_VERSION >= (2, 58):
+    if version is not None and version >= (2, 58):
         span.set_attribute(
             ATTRIBUTE.GEN_AI_USAGE_REASONING_OUTPUT_TOKENS,
             usage.output_reasoning_tokens,
