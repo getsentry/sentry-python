@@ -16,6 +16,7 @@ async def test_async_basic(sentry_init, capture_events):
     connection = FakeRedis()
 
     await connection.get("foobar")
+    await connection.connection_pool.disconnect()
     capture_message("hi")
 
     (event,) = events
@@ -53,6 +54,7 @@ async def test_async_redis_pipeline(sentry_init, capture_items):
         pipeline.set("baz", 2)
         await pipeline.execute()
 
+    await connection.connection_pool.disconnect()
     sentry_sdk.flush()
 
     assert len(items) == 2
@@ -90,6 +92,7 @@ async def test_async_span_origin(sentry_init, capture_items):
         pipeline.get("somekey")
         pipeline.set("anotherkey", 1)
         await pipeline.execute()
+    await connection.connection_pool.disconnect()
     sentry_sdk.flush()
 
     assert len(items) == 3
@@ -117,6 +120,7 @@ async def test_async_ignore_spans_client_attributes(sentry_init, capture_items):
         await connection.set("foo", "bar")
         await connection.get("foo")
 
+    await connection.connection_pool.disconnect()
     sentry_sdk.flush()
 
     span_names = [item.payload["name"] for item in items]
@@ -147,6 +151,7 @@ async def test_async_ignore_spans_db_attributes(sentry_init, capture_items):
 
         await connection.get("foo")
 
+    await connection.connection_pool.disconnect()
     sentry_sdk.flush()
 
     span_names = [item.payload["name"] for item in items]
