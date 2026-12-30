@@ -36,7 +36,7 @@ from tests.conftest import UnwrappedItem
 PYDANTIC_AI_VERSION = package_version("pydantic-ai")
 
 
-class FinishReasonTestModel(TestModel):
+class ResponseMetadataTestModel(TestModel):
     async def request(
         self,
         messages: "list[ModelMessage]",
@@ -47,6 +47,7 @@ class FinishReasonTestModel(TestModel):
             messages, model_settings, model_request_parameters
         )
         response.finish_reason = "stop"
+        response.provider_response_id = "resp_123"
         return response
 
 
@@ -55,7 +56,7 @@ def get_test_agent() -> "Callable[[], Agent[None, str]]":
     def inner() -> "Agent[None, str]":
         """Create a test agent with model settings."""
         return Agent(
-            FinishReasonTestModel(),
+            ResponseMetadataTestModel(),
             name="test_agent",
             system_prompt="You are a helpful test assistant.",
             instructions=["Instruction 1", "Instruction 2"],
@@ -156,6 +157,7 @@ async def test_agent_run_no_sensitive_data(
     assert ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS in chat_span["attributes"]
     assert ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS in chat_span["attributes"]
     assert chat_span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_FINISH_REASONS] == ["stop"]
+    assert chat_span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_ID] == "resp_123"
 
 
 @pytest.mark.asyncio
