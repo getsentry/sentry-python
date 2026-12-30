@@ -1914,7 +1914,14 @@ async def test_ai_client_span_with_streaming_flag(
     scope._contexts["pydantic_ai_agent"] = {"_streaming": True}
 
     # Create ai_client span
-    span = ai_client_context([], None, None, None, ModelRequestParameters()).span  # type: ignore[arg-type]
+    span = ai_client_context(
+        [],
+        None,
+        None,  # type: ignore[arg-type]
+        None,
+        ModelRequestParameters(),
+        version=PydanticAIIntegration._version,
+    ).span
     span.end()
 
 
@@ -1944,7 +1951,14 @@ async def test_ai_client_span_gets_agent_from_scope(
     scope._contexts["pydantic_ai_agent"] = {"_agent": mock_agent}
 
     # Create ai_client span without passing agent
-    span = ai_client_context([], None, None, None, ModelRequestParameters()).span  # type: ignore[arg-type]
+    span = ai_client_context(
+        [],
+        None,
+        None,  # type: ignore[arg-type]
+        None,
+        ModelRequestParameters(),
+        version=PydanticAIIntegration._version,
+    ).span
     span.end()
 
 

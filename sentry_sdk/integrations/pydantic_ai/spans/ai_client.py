@@ -143,6 +143,7 @@ def ai_client_context(
     model: "Model",
     model_settings: "Optional[ModelSettings]",
     model_request_parameters: "ModelRequestParameters",
+    version: "Optional[tuple[int, ...]]",
 ) -> "_AgentFrameworkChatGenerationContext":
     """Create a span for an AI client call (model request).
 
@@ -227,7 +228,7 @@ def ai_client_context(
                 ATTRIBUTE.GEN_AI_REQUEST_REASONING_LEVEL, thinking
             )
 
-    _set_tool_definitions(context.span, model_request_parameters)
+    _set_tool_definitions(context.span, model_request_parameters, version)
 
     # Set input messages (full conversation history)
     if messages:

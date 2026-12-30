@@ -8,8 +8,6 @@ import sentry_sdk
 from sentry_sdk.traces import Span
 from sentry_sdk.utils import event_from_exception
 
-from .consts import PYDANTIC_AI_VERSION
-
 if TYPE_CHECKING:
     from typing import Any, Optional, Union
 
@@ -60,7 +58,9 @@ def _get_model_name(
 
 
 def _set_tool_definitions(
-    span: "Span", model_request_parameters: "ModelRequestParameters"
+    span: "Span",
+    model_request_parameters: "ModelRequestParameters",
+    version: "Optional[tuple[int, ...]]",
 ) -> None:
     if not sentry_sdk.get_client().options["data_collection"]["gen_ai"]["inputs"]:
         return
@@ -82,7 +82,7 @@ def _set_tool_definitions(
             tool_definition["parameters"] = tool.parameters_json_schema
         tool_definitions.append(tool_definition)
 
-    if PYDANTIC_AI_VERSION is not None and PYDANTIC_AI_VERSION >= (1, 95):
+    if version is not None and version >= (1, 95):
         server_side_tools = model_request_parameters.native_tools
     else:
         server_side_tools = model_request_parameters.builtin_tools  # type: ignore[attr-defined]
