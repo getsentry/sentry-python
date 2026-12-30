@@ -625,6 +625,8 @@ class HttpTransportCore(Transport):
 
     def _reset_thread_state(self: "Self") -> None:
         self._worker._reset_thread_state()
+        self._discarded_events = defaultdict(int)
+        self._pool = self._make_pool()
 
 
 # Keep BaseHttpTransport as an alias for backwards compatibility
