@@ -16,9 +16,11 @@ from sentry_sdk.utils import (
 )
 
 if TYPE_CHECKING:
-    from typing import Any, Callable, Optional
+    from typing import Any, Callable, Optional, Union
 
     from sentry_sdk._types import Metric
+
+DEFAULT_TARGET_PER_SECOND = 0.4
 
 
 class _Reservoir:
@@ -46,10 +48,20 @@ class _Window:
     Only the thread with the given identifier should change its local state.
     """
 
-    __slots__ = ("limits", "start", "threads", "retire_claims", "number_kept")
+    __slots__ = (
+        "limits",
+        "default_limit",
+        "start",
+        "threads",
+        "retire_claims",
+        "number_kept",
+    )
 
-    def __init__(self, limits: "dict[str, int]") -> None:
+    def __init__(
+        self, limits: "dict[str, int]", default_limit: "Optional[int]"
+    ) -> None:
         self.limits = limits
+        self.default_limit = default_limit
         self.start = time.monotonic()
         self.threads: "defaultdict[int, _ThreadState]" = defaultdict(_ThreadState)
         self.retire_claims: "list[object]" = []
@@ -75,22 +87,33 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
         self,
         capture_func: "Callable[[Envelope], None]",
         record_lost_func: "Callable[..., None]",
-        window_sampling: "dict[str, float]",
+        window_sampling: "Union[bool, dict[str, float]]",
     ) -> None:
         super().__init__(capture_func, record_lost_func)
 
-        limits = {
-            name: int(rate * self.FLUSH_WAIT_TIME)
-            for name, rate in window_sampling.items()
-        }
+        limits = {}
+        default_limit = None
+        if window_sampling is True:
+            default_limit = int(DEFAULT_TARGET_PER_SECOND * self.FLUSH_WAIT_TIME)
+        elif isinstance(window_sampling, dict):
+            limits = {
+                name: int(rate * self.FLUSH_WAIT_TIME)
+                for name, rate in window_sampling.items()
+            }
         self._limits = {name: limit // 2 for name, limit in limits.items()}
         self._trace_connected_limits = {
             name: (limit + 1) // 2 for name, limit in limits.items()
         }
+        self._default_limit = None if default_limit is None else default_limit // 2
+        self._trace_connected_default_limit = (
+            None if default_limit is None else (default_limit + 1) // 2
+        )
 
         self._queue: "deque[Metric]" = deque()
-        self._window = _Window(self._limits)
-        self._trace_connected_window = _Window(self._trace_connected_limits)
+        self._window = _Window(self._limits, self._default_limit)
+        self._trace_connected_window = _Window(
+            self._trace_connected_limits, self._trace_connected_default_limit
+        )
         self._admitted = _Admitted()
         self._retired: "deque[_Window]" = deque(maxlen=20)
         # Holds the claim of the one thread that gets to start the flusher.
@@ -99,8 +122,10 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
     def _reset_thread_state(self) -> None:
         super()._reset_thread_state()
         self._queue = deque()
-        self._window = _Window(self._limits)
-        self._trace_connected_window = _Window(self._trace_connected_limits)
+        self._window = _Window(self._limits, self._default_limit)
+        self._trace_connected_window = _Window(
+            self._trace_connected_limits, self._trace_connected_default_limit
+        )
         self._admitted = _Admitted()
         self._retired = deque(maxlen=20)
         self._flusher_claim = {}
@@ -146,7 +171,7 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
             if not self._ensure_thread():
                 return None
 
-            if item["name"] not in self._limits:
+            if self._limits.get(item["name"], self._default_limit) is None:
                 if len(self._queue) >= self.MAX_UNSAMPLED_BEFORE_DROP:
                     self._record_lost(item)
                     return None
@@ -165,7 +190,10 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
             if window is None:
                 return
 
-            limit = window.limits[item["name"]]
+            limit = window.limits.get(item["name"], window.default_limit)
+            if limit is None:
+                return
+
             reservoir = window.threads[threading.get_ident()].reservoirs[item["name"]]
             if (
                 len(reservoir.kept) < limit
@@ -186,13 +214,13 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
         """
         Count a captured metric and decide whether window sampling keeps it.
         """
-        if name not in self._limits:
+        window = self._trace_connected_window if with_sampled_span else self._window
+        limit = window.limits.get(name, window.default_limit)
+        if limit is None:
             return True
 
-        window = self._trace_connected_window if with_sampled_span else self._window
         self._admitted.window = window
         self._admitted.with_sampled_span = with_sampled_span
-        limit = window.limits[name]
         reservoir = window.threads[threading.get_ident()].reservoirs[name]
         reservoir.seen += 1
         if (
@@ -215,9 +243,11 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
             return
 
         if with_sampled_span:
-            self._trace_connected_window = _Window(self._trace_connected_limits)
+            self._trace_connected_window = _Window(
+                self._trace_connected_limits, self._trace_connected_default_limit
+            )
         else:
-            self._window = _Window(self._limits)
+            self._window = _Window(self._limits, self._default_limit)
         self._retired.append(window)
 
     def flush(self) -> None:
@@ -289,7 +319,10 @@ class LockFreeMetricsBatcher(Batcher["Metric"]):
 
         sampled_out = 0
         for name, reservoirs in by_name.items():
-            limit = window.limits[name]
+            limit = window.limits.get(name, window.default_limit)
+            if limit is None:
+                continue
+
             bounds = list(
                 itertools.accumulate(reservoir.seen for reservoir in reservoirs)
             )
