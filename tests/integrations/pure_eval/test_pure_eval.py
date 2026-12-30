@@ -88,3 +88,27 @@ def test_stack_frame_variables_enabled(sentry_init, capture_events, integrations
             "events",
         }
         assert len(frame_vars) == serializer.MAX_DATABAG_BREADTH
+
+
+def test_stack_frame_variables_omits_vars_when_frame_has_no_locals(
+    sentry_init, capture_events
+):
+    sentry_init(
+        data_collection={"stack_frame_variables": {"mode": "denylist"}},
+        integrations=[PureEvalIntegration()],
+    )
+    events = capture_events()
+
+    def foo():
+        raise ValueError
+
+    try:
+        foo()
+    except Exception:
+        capture_exception()
+
+    (event,) = events
+
+    frame = event["exception"]["values"][0]["stacktrace"]["frames"][-1]
+    # In a filtering mode, core omits ``vars`` when a frame has no locals
+    assert "vars" not in frame

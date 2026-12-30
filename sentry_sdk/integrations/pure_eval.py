@@ -73,9 +73,9 @@ class PureEvalIntegration(Integration):
                     continue
 
                 for sentry_frame, tb in zip(sentry_frames, tbs):
-                    sentry_frame["vars"] = (
-                        pure_eval_frame(tb.tb_frame) or sentry_frame["vars"]
-                    )
+                    frame_vars = pure_eval_frame(tb.tb_frame)
+                    if frame_vars:
+                        sentry_frame["vars"] = frame_vars
             return event
 
 
