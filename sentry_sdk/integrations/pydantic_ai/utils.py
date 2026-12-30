@@ -63,11 +63,6 @@ def _set_available_tools(
     if not sentry_sdk.get_client().options["data_collection"]["gen_ai"]["inputs"]:
         return
 
-    has_tool_visibility = PYDANTIC_AI_VERSION is not None and PYDANTIC_AI_VERSION >= (
-        2,
-        26,
-    )
-
     all_tools = itertools.chain(
         model_request_parameters.function_tools or [],
         model_request_parameters.output_tools or [],
@@ -75,13 +70,6 @@ def _set_available_tools(
 
     tool_definitions: "list[ToolDefinition]" = []
     for tool in all_tools:
-        # See https://github.com/pydantic/pydantic-ai/blob/6e2387547f9c478ea4f796399e025f48d63bc655/pydantic_ai_slim/pydantic_ai/_instrumentation.py#L1033-L1038
-        if (
-            has_tool_visibility
-            and model_request_parameters.visibility_of(tool.name) == "withheld"
-        ):
-            continue
-
         tool_definition: "ToolDefinition" = {"type": "function", "name": tool.name}
         if tool.description:
             tool_definition["description"] = tool.description
