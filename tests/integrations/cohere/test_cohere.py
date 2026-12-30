@@ -129,6 +129,7 @@ def test_nonstreaming_chat_no_sensitive_data(
     span = items[0].payload
 
     assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT
+    assert span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.cohere"
     assert span["attributes"][ATTRIBUTE.GEN_AI_OPERATION_NAME] == "chat"
     assert span["attributes"][ATTRIBUTE._AI_MODEL_ID] == "some-model"
 
@@ -254,6 +255,7 @@ def test_embed_no_sensitive_data(
     span = items[0].payload
 
     assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_EMBEDDINGS
+    assert span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.cohere"
     assert span["attributes"][ATTRIBUTE.GEN_AI_OPERATION_NAME] == "embeddings"
     assert ATTRIBUTE.AI_INPUT_MESSAGES not in span["attributes"]
 
@@ -282,74 +284,6 @@ def test_bad_chat(sentry_init, capture_items):
     sentry_sdk.flush()
     (span,) = (item.payload for item in items if item.type == "span")
     assert span["status"] == "error"
-
-
-def test_span_origin_chat(sentry_init, capture_items):
-    sentry_init(
-        integrations=[CohereIntegration()],
-        traces_sample_rate=1.0,
-    )
-
-    items = capture_items("span")
-
-    client = Client(api_key="z")
-    HTTPXClient.request = mock.Mock(
-        return_value=httpx.Response(
-            200,
-            json={
-                "text": "the model response",
-                "meta": {
-                    "billed_units": {
-                        "output_tokens": 10,
-                        "input_tokens": 20,
-                    }
-                },
-            },
-        )
-    )
-
-    client.chat(
-        model="some-model",
-        chat_history=[ChatMessage(role="SYSTEM", message="some context")],
-        message="hello",
-    ).text
-
-    sentry_sdk.flush()
-    (span,) = (item.payload for item in items)
-    assert span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.cohere"
-
-
-def test_span_origin_embed(sentry_init, capture_items):
-    sentry_init(
-        integrations=[CohereIntegration()],
-        traces_sample_rate=1.0,
-    )
-
-    items = capture_items("span")
-
-    client = Client(api_key="z")
-    HTTPXClient.request = mock.Mock(
-        return_value=httpx.Response(
-            200,
-            json={
-                "response_type": "embeddings_floats",
-                "id": "1",
-                "texts": ["hello"],
-                "embeddings": [[1.0, 2.0, 3.0]],
-                "meta": {
-                    "billed_units": {
-                        "input_tokens": 10,
-                    }
-                },
-            },
-        )
-    )
-
-    client.embed(texts=["hello"], model="text-embedding-3-large")
-
-    sentry_sdk.flush()
-    (span,) = (item.payload for item in items)
-    assert span["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.ai.cohere"
 
 
 # data_collection config, expect_inputs, expect_outputs
