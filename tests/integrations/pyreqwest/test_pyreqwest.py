@@ -54,6 +54,7 @@ def server_port():
     thread.start()
     yield port
     server.shutdown()
+    server.server_close()
 
 
 @pytest.fixture(autouse=True)

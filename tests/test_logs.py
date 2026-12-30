@@ -1,5 +1,3 @@
-import os
-import sys
 import time
 from unittest import mock
 
@@ -830,54 +828,6 @@ def test_reentrant_add_does_not_deadlock(sentry_init, capture_envelopes):
     assert reentrant_add_called
     # If the re-entrancy guard didn't work, this test would hang and it'd
     # eventually be timed out by pytest-timeout
-
-
-@pytest.mark.skipif(
-    sys.platform == "win32"
-    or not hasattr(os, "fork")
-    or not hasattr(os, "register_at_fork"),
-    reason="requires POSIX fork and os.register_at_fork (Python 3.7+)",
-)
-def test_log_batcher_state_reset_in_child_after_fork(sentry_init):
-    """The after-fork hook must reset the batcher's per-process state in the
-    child: _flusher / _flusher_pid / _flusher_claim / _queue / _active /
-    _flush_event / _running. Otherwise the child would believe a flusher
-    thread is running (it isn't: threads don't survive fork) and logs would
-    pile up without ever being sent.
-    """
-    sentry_init()
-    batcher = sentry_sdk.get_client().log_batcher
-    assert batcher is not None
-
-    batcher._flusher_claim.setdefault(os.getpid(), object())
-    batcher._queue.append(object())
-    batcher._active.flag = True
-    batcher._flush_event.set()
-    batcher._running = False
-
-    pid = os.fork()
-    if pid == 0:
-        flusher_reset = batcher._flusher is None and batcher._flusher_pid is None
-        claim_reset = not batcher._flusher_claim
-        queue_reset = len(batcher._queue) == 0
-        active_reset = not getattr(batcher._active, "flag", False)
-
-        event_reset = not batcher._flush_event.is_set()
-        running_reset = batcher._running is True
-
-        os._exit(
-            0
-            if flusher_reset
-            and claim_reset
-            and queue_reset
-            and active_reset
-            and event_reset
-            and running_reset
-            else 1
-        )
-
-    _, status = os.waitpid(pid, 0)
-    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
 
 
 @pytest.mark.tests_internal_exceptions

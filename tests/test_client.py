@@ -635,6 +635,90 @@ def test_atexit(tmpdir, num_messages, http2):
     assert output.count(b"HI") == num_messages
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32"
+    or not hasattr(os, "fork")
+    or not hasattr(os, "register_at_fork"),
+    reason="requires POSIX fork and os.register_at_fork (Python 3.7+)",
+)
+def test_client_state_reset_in_child_after_fork(sentry_init):
+    sentry_init(traces_sample_rate=1.0)
+    client = sentry_sdk.get_client()
+    session_flusher = client.session_flusher
+    log_batcher = client.log_batcher
+    metrics_batcher = client.metrics_batcher
+    span_batcher = client.span_batcher
+    assert log_batcher is not None
+    assert metrics_batcher is not None
+    assert span_batcher is not None
+
+    original_thread_lock = session_flusher._thread_lock
+    original_thread_lock.acquire()
+    original_aggregate_lock = session_flusher._aggregate_lock
+    original_aggregate_lock.acquire()
+    session_flusher._thread = object()
+    session_flusher._thread_for_pid = os.getpid()
+    session_flusher.pending_sessions.append(object())
+    session_flusher.pending_aggregates["test-attrs"] = {}
+    session_flusher._SessionFlusher__shutdown_requested.set()
+
+    log_batcher._flusher_claim.setdefault(os.getpid(), object())
+    log_batcher._queue.append(object())
+
+    original_metrics_lock = metrics_batcher._lock
+    original_metrics_lock.acquire()
+    metrics_batcher._buffer.append(object())
+
+    original_span_lock = span_batcher._lock
+    original_span_lock.acquire()
+    span_batcher._span_buffer["test-trace-id"].append(object())
+    span_batcher._running_size["test-trace-id"] = 42
+
+    for batcher in (log_batcher, metrics_batcher, span_batcher):
+        batcher._active.flag = True
+        batcher._flush_event.set()
+        batcher._running = False
+
+    pid = os.fork()
+    if pid == 0:
+        reset = (
+            session_flusher._thread_lock is not original_thread_lock
+            and session_flusher._thread_lock.acquire(blocking=False)
+            and session_flusher._aggregate_lock is not original_aggregate_lock
+            and session_flusher._aggregate_lock.acquire(blocking=False)
+            and session_flusher._thread is None
+            and session_flusher._thread_for_pid is None
+            and len(session_flusher.pending_sessions) == 0
+            and len(session_flusher.pending_aggregates) == 0
+            and not session_flusher._SessionFlusher__shutdown_requested.is_set()
+            and not log_batcher._flusher_claim
+            and len(log_batcher._queue) == 0
+            and metrics_batcher._lock is not original_metrics_lock
+            and metrics_batcher._lock.acquire(blocking=False)
+            and len(metrics_batcher._buffer) == 0
+            and span_batcher._lock is not original_span_lock
+            and span_batcher._lock.acquire(blocking=False)
+            and len(span_batcher._span_buffer) == 0
+            and len(span_batcher._running_size) == 0
+            and all(
+                batcher._flusher is None
+                and batcher._flusher_pid is None
+                and not getattr(batcher._active, "flag", False)
+                and not batcher._flush_event.is_set()
+                and batcher._running is True
+                for batcher in (log_batcher, metrics_batcher, span_batcher)
+            )
+        )
+        os._exit(0 if reset else 1)
+
+    original_thread_lock.release()
+    original_aggregate_lock.release()
+    original_metrics_lock.release()
+    original_span_lock.release()
+    _, status = os.waitpid(pid, 0)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
+
+
 @pytest.mark.tests_internal_exceptions
 def test_client_debug_option_enabled(sentry_init, caplog):
     sentry_init(debug=True)

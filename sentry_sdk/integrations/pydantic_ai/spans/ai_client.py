@@ -7,27 +7,25 @@ import sentry_sdk
 from sentry_sdk.consts import OP
 from sentry_sdk.integrations import DidNotEnable
 from sentry_sdk.traces import Span, _AgentFrameworkChatGenerationContext
-from sentry_sdk.utils import capture_internal_exceptions, safe_serialize
+from sentry_sdk.utils import capture_internal_exceptions
 
 from ..consts import OTEL_INSTRUMENTATION_SETTINGS, SPAN_ORIGIN
 from ..utils import (
     _get_model_name,
     _set_agent_data,
-    _set_available_tools,
+    _set_tool_definitions,
 )
 from .utils import (
     _set_usage_data,
 )
 
 if TYPE_CHECKING:
-    from typing import Any, Optional, Union
+    from typing import Any, Optional
 
     from pydantic_ai import Agent
     from pydantic_ai.messages import ModelMessage
-    from pydantic_ai.models import Model
+    from pydantic_ai.models import Model, ModelRequestParameters
     from pydantic_ai.settings import ModelSettings
-
-    from sentry_sdk import _types
 
 try:
     from pydantic_ai import ModelRequest, ModelResponse
@@ -39,19 +37,6 @@ try:
     from pydantic_ai.messages import RetryFeedbackPart
 except ImportError:
     RetryFeedbackPart = None  # type: ignore[misc,assignment]
-
-try:
-    from pydantic_ai.messages import (
-        BaseToolCallPart,
-        TextPart,
-        ThinkingPart,
-    )
-except ImportError:
-    # Fallback if these classes are not available
-    BaseToolCallPart = None  # type: ignore[misc,assignment]
-    TextPart = None  # type: ignore[misc,assignment]
-    ThinkingPart = None  # type: ignore[misc,assignment]
-    ThinkingPart = None  # type: ignore[misc,assignment]
 
 
 def _get_system_instructions(
@@ -127,48 +112,32 @@ def _set_output_data(
 
     span.set_attribute(ATTRIBUTE.GEN_AI_RESPONSE_MODEL, response.model_name)  # type: ignore[arg-type]
 
+    if response.finish_reason is not None:
+        finish_reasons: "list[str]" = [response.finish_reason]
+        span.set_attribute(ATTRIBUTE.GEN_AI_RESPONSE_FINISH_REASONS, finish_reasons)
+
+    if response.provider_response_id is not None:
+        span.set_attribute(ATTRIBUTE.GEN_AI_RESPONSE_ID, response.provider_response_id)
+
     if not sentry_sdk.get_client().options["data_collection"]["gen_ai"]["outputs"]:
         return
 
-    try:
-        if hasattr(response, "parts"):
-            parts: "list[Union[_types.TextPart, _types.ReasoningPart, _types.ToolCallPart]]" = []
+    otel_messages = None
+    with capture_internal_exceptions():
+        otel_messages = OTEL_INSTRUMENTATION_SETTINGS.messages_to_otel_messages(
+            [response]
+        )
 
-            for part in response.parts:
-                if (
-                    TextPart is not None
-                    and isinstance(part, TextPart)
-                    and hasattr(part, "content")
-                ):
-                    parts.append({"type": "text", "content": part.content})
+    if otel_messages is None:
+        return
 
-                elif ThinkingPart is not None and isinstance(part, ThinkingPart):
-                    parts.append(
-                        {
-                            "type": "reasoning",
-                            "content": part.content,
-                        }
-                    )
+    for message in otel_messages:
+        for part in message["parts"]:
+            if part["type"] != "thinking":
+                continue
+            part["type"] = "reasoning"  # type: ignore[typeddict-item]
 
-                elif BaseToolCallPart is not None and isinstance(
-                    part, BaseToolCallPart
-                ):
-                    tool_part: "_types.ToolCallPart" = {"type": "tool_call"}
-                    if hasattr(part, "tool_name"):
-                        tool_part["name"] = part.tool_name
-                    if hasattr(part, "args"):
-                        tool_part["arguments"] = safe_serialize(part.args)
-                    parts.append(tool_part)
-
-            if parts:
-                span.set_attribute(
-                    ATTRIBUTE.GEN_AI_OUTPUT_MESSAGES,
-                    json.dumps([{"role": "assistant", "parts": parts}]),
-                )
-
-    except Exception:
-        # If we fail to format output, just skip it
-        pass
+    span.set_attribute(ATTRIBUTE.GEN_AI_OUTPUT_MESSAGES, json.dumps(otel_messages))
 
 
 def ai_client_context(
@@ -176,6 +145,8 @@ def ai_client_context(
     agent: "Optional[Agent[Any, Any]]",
     model: "Model",
     model_settings: "Optional[ModelSettings]",
+    model_request_parameters: "ModelRequestParameters",
+    version: "Optional[tuple[int, ...]]",
 ) -> "_AgentFrameworkChatGenerationContext":
     """Create a span for an AI client call (model request).
 
@@ -184,6 +155,7 @@ def ai_client_context(
         agent: Agent object
         model: Model object
         model_settings: Model settings
+        model_request_parameters: Model request parameters
     """
     model_name = _get_model_name(model) or "unknown"
 
@@ -218,30 +190,48 @@ def ai_client_context(
     if not settings and agent and hasattr(agent, "model_settings"):
         settings = agent.model_settings
 
-    if settings:
-        settings_map = {
-            "max_tokens": ATTRIBUTE.GEN_AI_REQUEST_MAX_TOKENS,
-            "temperature": ATTRIBUTE.GEN_AI_REQUEST_TEMPERATURE,
-            "top_p": ATTRIBUTE.GEN_AI_REQUEST_TOP_P,
-            "frequency_penalty": ATTRIBUTE.GEN_AI_REQUEST_FREQUENCY_PENALTY,
-            "presence_penalty": ATTRIBUTE.GEN_AI_REQUEST_PRESENCE_PENALTY,
-        }
+    if isinstance(settings, dict):
+        max_tokens = settings.get("max_tokens")
+        if max_tokens is not None:
+            context.span.set_attribute(ATTRIBUTE.GEN_AI_REQUEST_MAX_TOKENS, max_tokens)
 
-        # ModelSettings is a TypedDict (dict at runtime), so use dict access
-        if isinstance(settings, dict):
-            for setting_name, spandata_key in settings_map.items():
-                value = settings.get(setting_name)
-                if value is not None:
-                    context.span.set_attribute(spandata_key, value)  # type: ignore[arg-type]
-        else:
-            # Fallback for object-style settings
-            for setting_name, spandata_key in settings_map.items():
-                if hasattr(settings, setting_name):
-                    value = getattr(settings, setting_name)
-                    if value is not None:
-                        context.span.set_attribute(spandata_key, value)
+        temperature = settings.get("temperature")
+        if temperature is not None:
+            context.span.set_attribute(
+                ATTRIBUTE.GEN_AI_REQUEST_TEMPERATURE, temperature
+            )
 
-    _set_available_tools(context.span, agent)
+        top_p = settings.get("top_p")
+        if top_p is not None:
+            context.span.set_attribute(ATTRIBUTE.GEN_AI_REQUEST_TOP_P, top_p)
+
+        top_k = settings.get("top_k")
+        if top_k is not None:
+            context.span.set_attribute(ATTRIBUTE.GEN_AI_REQUEST_TOP_K, top_k)
+
+        frequency_penalty = settings.get("frequency_penalty")
+        if frequency_penalty is not None:
+            context.span.set_attribute(
+                ATTRIBUTE.GEN_AI_REQUEST_FREQUENCY_PENALTY, frequency_penalty
+            )
+
+        presence_penalty = settings.get("presence_penalty")
+        if presence_penalty is not None:
+            context.span.set_attribute(
+                ATTRIBUTE.GEN_AI_REQUEST_PRESENCE_PENALTY, presence_penalty
+            )
+
+        seed = settings.get("seed")
+        if seed is not None:
+            context.span.set_attribute(ATTRIBUTE.GEN_AI_REQUEST_SEED, seed)
+
+        thinking = settings.get("thinking")
+        if isinstance(thinking, str):
+            context.span.set_attribute(
+                ATTRIBUTE.GEN_AI_REQUEST_REASONING_LEVEL, thinking
+            )
+
+    _set_tool_definitions(context.span, model_request_parameters, version)
 
     # Set input messages (full conversation history)
     if messages:
@@ -253,6 +243,7 @@ def ai_client_context(
 def update_ai_client_span(
     span: "Span",
     model_response: "Optional[ModelResponse]",
+    version: "Optional[tuple[int, ...]]",
 ) -> None:
     """Update the AI client span with response data."""
     if not span:
@@ -260,7 +251,7 @@ def update_ai_client_span(
 
     # Set usage data if available
     if model_response and hasattr(model_response, "usage"):
-        _set_usage_data(span, model_response.usage)
+        _set_usage_data(span, model_response.usage, version)
 
     # Set output data
     _set_output_data(span, model_response)

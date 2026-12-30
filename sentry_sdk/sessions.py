@@ -67,6 +67,15 @@ class SessionFlusher:
         self._thread_for_pid: "Optional[int]" = None
         self.__shutdown_requested = Event()
 
+    def _reset_thread_state(self) -> None:
+        self.pending_sessions = []
+        self.pending_aggregates = {}
+        self._thread = None
+        self._thread_lock = Lock()
+        self._aggregate_lock = Lock()
+        self._thread_for_pid = None
+        self.__shutdown_requested = Event()
+
     def flush(self) -> None:
         pending_sessions = self.pending_sessions
         self.pending_sessions = []

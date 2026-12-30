@@ -44,6 +44,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: "0.14.0"
           enable-cache: false
       - name: Install Java
         if: ${{ contains(matrix.tox.services, 'java') }}
@@ -58,12 +59,12 @@ jobs:
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Setup Test Env
         run: |
-          uv sync
+          uv sync --locked
       - name: Run tests
         env:
           TEST_ENV: ${{ matrix.tox.env }}
         run: |
-          uv run env "UV_PYTHON_PREFERENCE=$TOX_UV_PYTHON_PREFERENCE" tox -e "$TEST_ENV"
+          uv run --locked env "UV_PYTHON_PREFERENCE=$TOX_UV_PYTHON_PREFERENCE" tox -e "$TEST_ENV"
       - name: Upload coverage data
         if: ${{ !cancelled() }}
         continue-on-error: true
