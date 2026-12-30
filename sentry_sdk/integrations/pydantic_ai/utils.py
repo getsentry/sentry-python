@@ -89,10 +89,7 @@ def _set_tool_definitions(
     for server_side_tool in server_side_tools:
         tool_definitions.append({"type": server_side_tool.kind})
 
-    if tool_definitions:
-        span.set_attribute(
-            ATTRIBUTE.GEN_AI_TOOL_DEFINITIONS, json.dumps(tool_definitions)
-        )
+    span.set_attribute(ATTRIBUTE.GEN_AI_TOOL_DEFINITIONS, json.dumps(tool_definitions))
 
 
 def _capture_exception(exc: "Any", handled: bool = False) -> None:
