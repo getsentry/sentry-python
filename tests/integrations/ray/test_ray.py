@@ -6,6 +6,7 @@ import uuid
 
 import pytest
 import ray
+from ray.cluster_utils import Cluster
 from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
@@ -17,10 +18,15 @@ from sentry_sdk.traces import SegmentNameSource
 from tests.conftest import TestTransport
 
 
-@pytest.fixture(autouse=True)
-def shutdown_ray(tmpdir):
-    yield
-    ray.shutdown()
+@pytest.fixture(scope="module")
+def ray_cluster():
+    temp_dir = os.path.join("/tmp", f"ray_test_{uuid.uuid4().hex[:8]}")
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setenv("RAY_TMPDIR", temp_dir)
+        cluster = Cluster(initialize_head=True, shutdown_at_exit=False)
+        yield cluster.address, os.path.join(temp_dir, "ray")
+        cluster.shutdown()
+    shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 class RayTestTransport(TestTransport):
@@ -164,6 +170,7 @@ def example_task_with_kwargs(**kwargs):
 )
 def test_tracing_in_ray_tasks(
     sentry_init,
+    ray_cluster,
     task_options,
     task,
 ):
@@ -186,16 +193,15 @@ def test_tracing_in_ray_tasks(
         example_task._function_name
         == f"tests.integrations.ray.test_ray.{task.__name__}"
     )
-    ray_temp_dir = os.path.join("/tmp", f"ray_test_{uuid.uuid4().hex[:8]}")
-    os.makedirs(ray_temp_dir, exist_ok=True)
+    ray_address, ray_temp_dir = ray_cluster
 
     try:
         ray.init(
+            address=ray_address,
             runtime_env={
                 "worker_process_setup_hook": setup_sentry_with_logging_transport,
                 "working_dir": "./",
             },
-            _temp_dir=ray_temp_dir,
         )
 
         with sentry_sdk.start_span(
@@ -207,8 +213,7 @@ def test_tracing_in_ray_tasks(
         job_id = future.job_id().hex()
         worker_spans = read_spans_from_log(job_id, ray_temp_dir, min_spans=2)
     finally:
-        if os.path.exists(ray_temp_dir):
-            shutil.rmtree(ray_temp_dir, ignore_errors=True)
+        ray.shutdown()
 
     sentry_sdk.flush()
     client_spans = [
@@ -242,7 +247,7 @@ def test_tracing_in_ray_tasks(
     assert client_spans[1]["trace_id"] == worker_spans[1]["trace_id"]
 
 
-def test_errors_in_ray_tasks(sentry_init):
+def test_errors_in_ray_tasks(sentry_init, ray_cluster):
     sentry_init(
         integrations=[RayIntegration()],
         disabled_integrations=[StdlibIntegration],
@@ -250,16 +255,15 @@ def test_errors_in_ray_tasks(sentry_init):
         traces_sample_rate=1.0,
     )
 
-    ray_temp_dir = os.path.join("/tmp", f"ray_test_{uuid.uuid4().hex[:8]}")
-    os.makedirs(ray_temp_dir, exist_ok=True)
+    ray_address, ray_temp_dir = ray_cluster
 
     try:
         ray.init(
+            address=ray_address,
             runtime_env={
                 "worker_process_setup_hook": setup_sentry_with_logging_transport,
                 "working_dir": "./",
             },
-            _temp_dir=ray_temp_dir,
         )
 
         # Setup ray task
@@ -286,14 +290,14 @@ def test_errors_in_ray_tasks(sentry_init):
         assert not error["exception"]["values"][0]["mechanism"]["handled"]
 
     finally:
-        if os.path.exists(ray_temp_dir):
-            shutil.rmtree(ray_temp_dir, ignore_errors=True)
+        ray.shutdown()
 
 
 # Arbitrary keyword argument to test all decorator paths
 @pytest.mark.parametrize("remote_kwargs", [{}, {"namespace": "actors"}])
 def test_tracing_in_ray_actors(
     sentry_init,
+    ray_cluster,
     remote_kwargs,
 ):
     sentry_init(
@@ -331,16 +335,15 @@ def test_tracing_in_ray_actors(
                 ):
                     self.n += 1
 
-    ray_temp_dir = os.path.join("/tmp", f"ray_test_{uuid.uuid4().hex[:8]}")
-    os.makedirs(ray_temp_dir, exist_ok=True)
+    ray_address, ray_temp_dir = ray_cluster
 
     try:
         ray.init(
+            address=ray_address,
             runtime_env={
                 "worker_process_setup_hook": setup_sentry_with_logging_transport,
                 "working_dir": "./",
             },
-            _temp_dir=ray_temp_dir,
         )
 
         with sentry_sdk.start_span(
@@ -353,8 +356,7 @@ def test_tracing_in_ray_actors(
         job_id = future.job_id().hex()
         worker_spans = read_spans_from_log(job_id, ray_temp_dir)
     finally:
-        if os.path.exists(ray_temp_dir):
-            shutil.rmtree(ray_temp_dir, ignore_errors=True)
+        ray.shutdown()
 
     sentry_sdk.flush()
     client_spans = [
@@ -373,7 +375,7 @@ def test_tracing_in_ray_actors(
     assert len(worker_spans) == 1
 
 
-def test_errors_in_ray_actors(sentry_init):
+def test_errors_in_ray_actors(sentry_init, ray_cluster):
     sentry_init(
         integrations=[RayIntegration()],
         disabled_integrations=[StdlibIntegration],
@@ -381,16 +383,15 @@ def test_errors_in_ray_actors(sentry_init):
         traces_sample_rate=1.0,
     )
 
-    ray_temp_dir = os.path.join("/tmp", f"ray_test_{uuid.uuid4().hex[:8]}")
-    os.makedirs(ray_temp_dir, exist_ok=True)
+    ray_address, ray_temp_dir = ray_cluster
 
     try:
         ray.init(
+            address=ray_address,
             runtime_env={
                 "worker_process_setup_hook": setup_sentry_with_logging_transport,
                 "working_dir": "./",
             },
-            _temp_dir=ray_temp_dir,
         )
 
         # Setup ray actor
@@ -423,5 +424,4 @@ def test_errors_in_ray_actors(sentry_init):
         assert error is None
 
     finally:
-        if os.path.exists(ray_temp_dir):
-            shutil.rmtree(ray_temp_dir, ignore_errors=True)
+        ray.shutdown()
