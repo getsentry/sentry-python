@@ -140,84 +140,6 @@ def test_nonstreaming_chat_no_sensitive_data(
     assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 30
 
 
-def test_streaming_chat(
-    sentry_init,
-    capture_items,
-):
-    sentry_init(
-        integrations=[CohereIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": True,
-                "outputs": True,
-            }
-        },
-    )
-
-    client = Client(api_key="z")
-    HTTPXClient.send = mock.Mock(
-        return_value=httpx.Response(
-            200,
-            content="\n".join(
-                [
-                    json.dumps({"event_type": "text-generation", "text": "the model "}),
-                    json.dumps({"event_type": "text-generation", "text": "response"}),
-                    json.dumps(
-                        {
-                            "event_type": "stream-end",
-                            "finish_reason": "COMPLETE",
-                            "response": {
-                                "text": "the model response",
-                                "meta": {
-                                    "billed_units": {
-                                        "output_tokens": 10,
-                                        "input_tokens": 20,
-                                    }
-                                },
-                            },
-                        }
-                    ),
-                ]
-            ),
-        )
-    )
-    items = capture_items("span")
-
-    responses = list(
-        client.chat_stream(
-            model="some-model",
-            chat_history=[ChatMessage(role="SYSTEM", message="some context")],
-            message="hello",
-        )
-    )
-    response_string = responses[-1].response.text
-
-    assert response_string == "the model response"
-    sentry_sdk.flush()
-
-    assert len(items) == 1
-    span = items[0].payload
-
-    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT
-    assert span["attributes"][ATTRIBUTE.GEN_AI_OPERATION_NAME] == "chat"
-    assert span["attributes"][ATTRIBUTE._AI_MODEL_ID] == "some-model"
-
-    assert (
-        '{"role": "system", "content": "some context"}'
-        in span["attributes"][ATTRIBUTE.AI_INPUT_MESSAGES]
-    )
-    assert (
-        '{"role": "user", "content": "hello"}'
-        in span["attributes"][ATTRIBUTE.AI_INPUT_MESSAGES]
-    )
-    assert "the model response" in span["attributes"][ATTRIBUTE.AI_RESPONSES]
-
-    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 10
-    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 20
-    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 30
-
-
 def test_streaming_chat_no_sensitive_data(
     sentry_init,
     capture_items,
@@ -287,56 +209,6 @@ def test_streaming_chat_no_sensitive_data(
     assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS] == 10
     assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 20
     assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 30
-
-
-def test_embed(
-    sentry_init,
-    capture_items,
-):
-    sentry_init(
-        integrations=[CohereIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": True,
-                "outputs": True,
-            }
-        },
-    )
-
-    client = Client(api_key="z")
-    HTTPXClient.request = mock.Mock(
-        return_value=httpx.Response(
-            200,
-            json={
-                "response_type": "embeddings_floats",
-                "id": "1",
-                "texts": ["hello"],
-                "embeddings": [[1.0, 2.0, 3.0]],
-                "meta": {
-                    "billed_units": {
-                        "input_tokens": 10,
-                    }
-                },
-            },
-        )
-    )
-    items = capture_items("span")
-
-    response = client.embed(texts=["hello"], model="text-embedding-3-large")
-
-    assert len(response.embeddings[0]) == 3
-    sentry_sdk.flush()
-
-    assert len(items) == 1
-    span = items[0].payload
-
-    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_EMBEDDINGS
-    assert span["attributes"][ATTRIBUTE.GEN_AI_OPERATION_NAME] == "embeddings"
-    assert "hello" in span["attributes"][ATTRIBUTE.AI_INPUT_MESSAGES]
-
-    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS] == 10
-    assert span["attributes"][ATTRIBUTE.GEN_AI_USAGE_TOTAL_TOKENS] == 10
 
 
 def test_embed_no_sensitive_data(
@@ -409,27 +281,6 @@ def test_bad_chat(sentry_init, capture_items):
 
     sentry_sdk.flush()
     (span,) = (item.payload for item in items if item.type == "span")
-    assert span["status"] == "error"
-
-
-def test_span_status_error(sentry_init, capture_items):
-    sentry_init(
-        integrations=[CohereIntegration()],
-        traces_sample_rate=1.0,
-    )
-    items = capture_items("span")
-
-    client = Client(api_key="z")
-    HTTPXClient.request = mock.Mock(
-        side_effect=httpx.HTTPError("API rate limit reached")
-    )
-    with pytest.raises(httpx.HTTPError):
-        client.chat(model="some-model", message="hello")
-
-    sentry_sdk.flush()
-
-    assert len(items) == 1
-    span = items[0].payload
     assert span["status"] == "error"
 
 

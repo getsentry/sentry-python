@@ -825,6 +825,8 @@ def test_http_timeout(monkeypatch, sentry_init, capture_items):
             conn.request("GET", "/bla")
             conn.getresponse()
 
+    conn.close()
+
     sentry_sdk.flush()
     spans = [item.payload for item in items]
     assert len(spans) == 2
@@ -845,6 +847,8 @@ def test_proxy_http_tunnel(sentry_init, capture_items, tunnel_port):
         conn.set_tunnel("api.example.com", tunnel_port)
         conn.request("GET", "/foo?bar=1")
         conn.getresponse()
+
+    conn.close()
 
     sentry_sdk.flush()
     spans = [item.payload for item in items]

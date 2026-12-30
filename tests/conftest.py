@@ -859,7 +859,7 @@ def stdio(
 
             tg.cancel_scope.cancel()
 
-        async with create_task_group() as tg:  # type: ignore
+        async with read_stream_writer, write_stream_reader, create_task_group() as tg:  # type: ignore
             tg.start_soon(run_server)
             tg.start_soon(simulate_client, tg, result)
 
@@ -991,7 +991,8 @@ def json_rpc_sse():
                         await body_sender.aclose()
 
             async def run_app():
-                await self.app(scope, receive, send)
+                async with body_sender:
+                    await self.app(scope, receive, send)
 
             class StreamingBodyStream(AsyncByteStream):  # type: ignore
                 def __init__(self, receiver):
@@ -1003,6 +1004,9 @@ def json_rpc_sse():
                             yield chunk
                     except EndOfStream:  # type: ignore
                         pass
+
+                async def aclose(self):
+                    await self.receiver.aclose()
 
             stream = StreamingBodyStream(body_receiver)
             response = HttpxResponse(status_code=200, headers=[], stream=stream)  # type: ignore
