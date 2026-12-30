@@ -144,11 +144,12 @@ def _get_options(*args: "Optional[str]", **kwargs: "Any") -> "Dict[str, Any]":
     return rv
 
 
-def _reset_batchers_in_child(client_ref: "weakref.ref[_Client]") -> None:
+def _reset_in_child(client_ref: "weakref.ref[_Client]") -> None:
     client = client_ref()
     if client is None:
         return
 
+    client.session_flusher._reset_thread_state()
     for batcher in client._batchers:
         batcher._reset_thread_state()
 
@@ -402,9 +403,7 @@ class _Client(BaseClient):
 
             if hasattr(os, "register_at_fork"):
                 os.register_at_fork(
-                    after_in_child=functools.partial(
-                        _reset_batchers_in_child, weakref.ref(self)
-                    )
+                    after_in_child=functools.partial(_reset_in_child, weakref.ref(self))
                 )
 
             max_request_body_size = ("always", "never", "small", "medium")
