@@ -896,6 +896,219 @@ def test_log_item_limits(capturing_server, response_code, item, make_client):
     } in report["discarded_events"]
 
 
+@pytest.mark.parametrize("response_code", [200, 429])
+@pytest.mark.parametrize(
+    "item",
+    [
+        Item(payload=b"{}", type="log"),
+        Item(
+            type="log",
+            content_type="application/vnd.sentry.items.log+json",
+            headers={
+                "item_count": 2,
+            },
+            payload=PayloadRef(
+                json={
+                    "items": [
+                        {
+                            "body": "This is a 'info' log...",
+                            "level": "info",
+                            "timestamp": datetime(
+                                2025, 1, 1, tzinfo=timezone.utc
+                            ).timestamp(),
+                            "trace_id": "00000000-0000-0000-0000-000000000000",
+                            "attributes": {
+                                ATTRIBUTE.SENTRY_ENVIRONMENT: {
+                                    "value": "production",
+                                    "type": "string",
+                                },
+                                ATTRIBUTE.SENTRY_RELEASE: {
+                                    "value": "1.0.0",
+                                    "type": "string",
+                                },
+                                ATTRIBUTE.SENTRY_SDK_NAME: {
+                                    "value": "sentry.python",
+                                    "type": "string",
+                                },
+                                ATTRIBUTE.SENTRY_SDK_VERSION: {
+                                    "value": "2.45.0",
+                                    "type": "string",
+                                },
+                                ATTRIBUTE.SENTRY_SEVERITY_NUMBER: {
+                                    "value": 9,
+                                    "type": "integer",
+                                },
+                                ATTRIBUTE.SENTRY_SEVERITY_TEXT: {
+                                    "value": "info",
+                                    "type": "string",
+                                },
+                                ATTRIBUTE.SERVER_ADDRESS: {
+                                    "value": "test-server",
+                                    "type": "string",
+                                },
+                            },
+                        },
+                        {
+                            "body": "The recorded value was '2.0'",
+                            "level": "warn",
+                            "timestamp": datetime(
+                                2025, 1, 1, tzinfo=timezone.utc
+                            ).timestamp(),
+                            "trace_id": "00000000-0000-0000-0000-000000000000",
+                            "attributes": {
+                                "sentry.message.parameter.float_var": {
+                                    "value": 2.0,
+                                    "type": "double",
+                                },
+                                ATTRIBUTE.SENTRY_MESSAGE_TEMPLATE: {
+                                    "value": "The recorded value was '{float_var}'",
+                                    "type": "string",
+                                },
+                                ATTRIBUTE.SENTRY_SDK_NAME: {
+                                    "value": "sentry.python",
+                                    "type": "string",
+                                },
+                                ATTRIBUTE.SENTRY_SDK_VERSION: {
+                                    "value": "2.45.0",
+                                    "type": "string",
+                                },
+                                ATTRIBUTE.SERVER_ADDRESS: {
+                                    "value": "test-server",
+                                    "type": "string",
+                                },
+                                ATTRIBUTE.SENTRY_ENVIRONMENT: {
+                                    "value": "production",
+                                    "type": "string",
+                                },
+                                ATTRIBUTE.SENTRY_RELEASE: {
+                                    "value": "1.0.0",
+                                    "type": "string",
+                                },
+                                ATTRIBUTE.SENTRY_SEVERITY_NUMBER: {
+                                    "value": 13,
+                                    "type": "integer",
+                                },
+                                ATTRIBUTE.SENTRY_SEVERITY_TEXT: {
+                                    "value": "warn",
+                                    "type": "string",
+                                },
+                            },
+                        },
+                    ]
+                }
+            ),
+        ),
+    ],
+)
+def test_log_byte_limits(capturing_server, response_code, item, make_client):
+    client = make_client()
+    capturing_server.respond_with(
+        code=response_code,
+        headers={
+            "X-Sentry-Rate-Limits": "4711:log_byte:organization:quota_exceeded:custom"
+        },
+    )
+
+    envelope = Envelope()
+    envelope.add_item(item)
+    client.transport.capture_envelope(envelope)
+    client.flush()
+
+    assert len(capturing_server.captured) == 1
+    assert capturing_server.captured[0].path == "/api/132/envelope/"
+    capturing_server.clear_captured()
+
+    assert set(client.transport._disabled_until) == {"log_byte"}
+
+    client.transport.capture_envelope(envelope)
+    client.flush()
+
+    assert len(capturing_server.captured) == 1
+
+    envelope = capturing_server.captured[0].envelope
+    assert envelope.items[0].type == "client_report"
+    report = parse_json(envelope.items[0].get_bytes())
+
+    assert {
+        "category": "log_item",
+        "reason": "ratelimit_backoff",
+        "quantity": item.headers.get("item_count", 1),
+    } in report["discarded_events"]
+
+    expected_lost_bytes = 1243
+    if item.payload.bytes == b"{}":
+        expected_lost_bytes = 2
+
+    assert {
+        "category": "log_byte",
+        "reason": "ratelimit_backoff",
+        "quantity": expected_lost_bytes,
+    } in report["discarded_events"]
+
+
+@pytest.mark.parametrize("response_code", [200, 429])
+def test_trace_metric_byte_limits(capturing_server, response_code, make_client):
+    client = make_client()
+    capturing_server.respond_with(
+        code=response_code,
+        headers={
+            "X-Sentry-Rate-Limits": "4711:trace_metric_byte:organization:quota_exceeded:custom"
+        },
+    )
+
+    item = Item(
+        type="trace_metric",
+        content_type="application/vnd.sentry.items.trace-metric+json",
+        headers={
+            "item_count": 2,
+        },
+        payload=PayloadRef(
+            json={
+                "items": [
+                    {"name": "test.counter", "type": "counter", "value": 1},
+                    {
+                        "name": "test.gauge",
+                        "type": "gauge",
+                        "value": 42,
+                        "unit": "millisecond",
+                    },
+                ]
+            }
+        ),
+    )
+    envelope = Envelope()
+    envelope.add_item(item)
+    client.transport.capture_envelope(envelope)
+    client.flush()
+
+    assert len(capturing_server.captured) == 1
+    assert capturing_server.captured[0].path == "/api/132/envelope/"
+    capturing_server.clear_captured()
+
+    assert set(client.transport._disabled_until) == {"trace_metric_byte"}
+
+    client.transport.capture_envelope(envelope)
+    client.flush()
+
+    assert len(capturing_server.captured) == 1
+
+    envelope = capturing_server.captured[0].envelope
+    assert envelope.items[0].type == "client_report"
+    report = parse_json(envelope.items[0].get_bytes())
+
+    assert {
+        "category": "trace_metric",
+        "reason": "ratelimit_backoff",
+        "quantity": 2,
+    } in report["discarded_events"]
+
+    assert {
+        "category": "trace_metric_byte",
+        "reason": "ratelimit_backoff",
+        "quantity": len(item.get_bytes()),
+    } in report["discarded_events"]
+
+
 @pytest.mark.parametrize("quantity", (1, 2, 10))
 def test_record_lost_event_quantity(capturing_server, make_client, quantity):
     client = make_client()
