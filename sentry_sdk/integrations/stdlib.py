@@ -269,8 +269,10 @@ def _install_httplib() -> None:
             port = self.port
 
         client = sentry_sdk.get_client()
-        if client.get_integration(StdlibIntegration) is None or is_sentry_url(
-            client, host
+        if (
+            client.get_integration(StdlibIntegration) is None
+            or is_sentry_url(client, host)
+            or (client.spotlight and client.spotlight.is_spotlight_address(host, port))
         ):
             return real_putrequest(self, method, url, *args, **kwargs)
 

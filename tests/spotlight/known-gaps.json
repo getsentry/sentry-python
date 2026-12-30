@@ -1,0 +1,5 @@
+{
+  "no-dsn": "https://github.com/getsentry/sentry-python/pull/8603",
+  "sampling": "https://github.com/getsentry/sentry-python/pull/8604",
+  "no-sample-rate": "https://github.com/getsentry/sentry-python/pull/8604"
+}
