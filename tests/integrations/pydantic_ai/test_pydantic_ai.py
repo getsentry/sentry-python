@@ -1554,7 +1554,7 @@ async def test_update_ai_client_span_with_none_response(
     span = sentry_sdk.start_span(name="test_span")
 
     # Update with None response - should not raise
-    update_ai_client_span(span, None)
+    update_ai_client_span(span, None, PydanticAIIntegration._version)
 
     span.end()
 
@@ -1602,7 +1602,7 @@ async def test_set_usage_data_with_none_usage(
     span = sentry_sdk.start_span(name="test_span")
 
     # Pass None usage - should not raise
-    _set_usage_data(span, None)  # type: ignore[arg-type]
+    _set_usage_data(span, None, PydanticAIIntegration._version)  # type: ignore[arg-type]
 
     span.end()
 
@@ -1633,7 +1633,7 @@ async def test_set_usage_data_with_partial_fields(
     mock_usage.total_tokens = 100
 
     # Should only set the non-None fields
-    _set_usage_data(span, mock_usage)
+    _set_usage_data(span, mock_usage, PydanticAIIntegration._version)
 
     span.end()
 
@@ -1963,11 +1963,11 @@ async def test_ai_client_span_gets_agent_from_scope(
 
 
 @pytest.mark.asyncio
-async def test_set_usage_data_with_cache_tokens(
+async def test_set_usage_data_with_token_details(
     sentry_init: "Callable[..., None]",
     capture_items: "Callable[..., list[UnwrappedItem]]",
 ) -> None:
-    """Test that cache_read_tokens and cache_write_tokens are tracked."""
+    """Test that cache and reasoning token counts are tracked."""
     sentry_init(
         integrations=[PydanticAIIntegration()],
         traces_sample_rate=1.0,
@@ -1977,13 +1977,24 @@ async def test_set_usage_data_with_cache_tokens(
     span = sentry_sdk.start_span(
         name="custom span", attributes={ATTRIBUTE.SENTRY_OP: "test_span"}
     )
-    usage = RequestUsage(
-        input_tokens=100,
-        output_tokens=50,
-        cache_read_tokens=80,
-        cache_write_tokens=20,
-    )
-    _set_usage_data(span, usage)
+    assert PYDANTIC_AI_VERSION is not None
+    has_reasoning_tokens = PYDANTIC_AI_VERSION >= (2, 58)
+    if has_reasoning_tokens:
+        usage = RequestUsage(
+            input_tokens=100,
+            output_tokens=50,
+            cache_read_tokens=80,
+            cache_write_tokens=20,
+            output_reasoning_tokens=30,
+        )
+    else:
+        usage = RequestUsage(
+            input_tokens=100,
+            output_tokens=50,
+            cache_read_tokens=80,
+            cache_write_tokens=20,
+        )
+    _set_usage_data(span, usage, PydanticAIIntegration._version)
     span.end()
 
     sentry_sdk.flush()
@@ -1993,6 +2004,14 @@ async def test_set_usage_data_with_cache_tokens(
     assert (
         spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS] == 20
     )
+    if has_reasoning_tokens:
+        assert (
+            spans[0]["attributes"][ATTRIBUTE.GEN_AI_USAGE_REASONING_OUTPUT_TOKENS] == 30
+        )
+    else:
+        assert (
+            ATTRIBUTE.GEN_AI_USAGE_REASONING_OUTPUT_TOKENS not in spans[0]["attributes"]
+        )
 
 
 @pytest.mark.asyncio

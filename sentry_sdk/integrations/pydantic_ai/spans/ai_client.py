@@ -240,6 +240,7 @@ def ai_client_context(
 def update_ai_client_span(
     span: "Span",
     model_response: "Optional[ModelResponse]",
+    version: "Optional[tuple[int, ...]]",
 ) -> None:
     """Update the AI client span with response data."""
     if not span:
@@ -247,7 +248,7 @@ def update_ai_client_span(
 
     # Set usage data if available
     if model_response and hasattr(model_response, "usage"):
-        _set_usage_data(span, model_response.usage)
+        _set_usage_data(span, model_response.usage, version)
 
     # Set output data
     _set_output_data(span, model_response)

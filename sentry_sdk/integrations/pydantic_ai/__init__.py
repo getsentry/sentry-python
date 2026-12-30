@@ -67,7 +67,9 @@ def register_hooks(hooks: "Hooks") -> None:
         ) as context:
             response = await handler(request_context)
 
-            update_ai_client_span(context.span, response)
+            update_ai_client_span(
+                context.span, response, version=PydanticAIIntegration._version
+            )
             return response
 
     @hooks.on.tool_validate_error
