@@ -354,6 +354,7 @@ TEST_SUITE_CONFIG: dict[str, TestSuiteConfig] = {
         "deps": {
             "*": ["pytest-asyncio", "httpx"],
         },
+        "python": ">=3.12",
     },
     "fastmcp": {
         "package": "fastmcp",
@@ -435,6 +436,14 @@ TEST_SUITE_CONFIG: dict[str, TestSuiteConfig] = {
             "<2.1": ["setuptools<82"],
         },
     },
+    "pytorch": {
+        "package": "torch",
+        "python": {
+            # torch 2.5 claims Python 3.8 support, but has no wheels for it.
+            # https://github.com/pytorch/pytorch/issues/141781
+            ">=2.5": ">=3.9",
+        },
+    },
     "quart": {
         "package": "quart",
         "deps": {
@@ -474,7 +483,7 @@ TEST_SUITE_CONFIG: dict[str, TestSuiteConfig] = {
         "package": "redis",
         "include": "!=8.2.0b1",
         "deps": {
-            "*": ["fakeredis!=1.7.4", "pytest<8.0.0", "pytest-asyncio"],
+            "*": ["fakeredis!=1.7.4", "pytest-asyncio"],
             ">=4.0,<5.0": ["fakeredis<2.31.0"],
             "py3.7,py3.8": ["fakeredis<2.26.0"],
         },

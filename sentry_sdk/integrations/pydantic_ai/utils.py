@@ -8,15 +8,15 @@ import sentry_sdk
 from sentry_sdk.traces import Span
 from sentry_sdk.utils import event_from_exception
 
-from .consts import PYDANTIC_AI_VERSION
-
 if TYPE_CHECKING:
     from typing import Any, Optional, Union
 
     from pydantic_ai import Agent
     from pydantic_ai.models import AbstractModel, Model, ModelRequestParameters
-
-    from sentry_sdk._types import ToolDefinition
+    from sentry_conventions.attributes import (
+        FunctionToolDefinition,
+        ToolDefinitions,
+    )
 
 
 def _set_agent_data(span: "Span", agent: "Optional[Agent]") -> None:
@@ -57,49 +57,39 @@ def _get_model_name(
         return str(model_obj)
 
 
-def _set_available_tools(
-    span: "Span", model_request_parameters: "ModelRequestParameters"
+def _set_tool_definitions(
+    span: "Span",
+    model_request_parameters: "ModelRequestParameters",
+    version: "Optional[tuple[int, ...]]",
 ) -> None:
     if not sentry_sdk.get_client().options["data_collection"]["gen_ai"]["inputs"]:
         return
-
-    has_tool_visibility = PYDANTIC_AI_VERSION is not None and PYDANTIC_AI_VERSION >= (
-        2,
-        26,
-    )
 
     all_tools = itertools.chain(
         model_request_parameters.function_tools or [],
         model_request_parameters.output_tools or [],
     )
 
-    tool_definitions: "list[ToolDefinition]" = []
+    tool_definitions: "ToolDefinitions" = []
     for tool in all_tools:
-        # See https://github.com/pydantic/pydantic-ai/blob/6e2387547f9c478ea4f796399e025f48d63bc655/pydantic_ai_slim/pydantic_ai/_instrumentation.py#L1033-L1038
-        if (
-            has_tool_visibility
-            and model_request_parameters.visibility_of(tool.name) == "withheld"
-        ):
-            continue
-
-        tool_definition: "ToolDefinition" = {"type": "function", "name": tool.name}
+        tool_definition: "FunctionToolDefinition" = {
+            "type": "function",
+            "name": tool.name,
+        }
         if tool.description:
             tool_definition["description"] = tool.description
         if tool.parameters_json_schema:
             tool_definition["parameters"] = tool.parameters_json_schema
         tool_definitions.append(tool_definition)
 
-    if PYDANTIC_AI_VERSION is not None and PYDANTIC_AI_VERSION >= (1, 95):
+    if version is not None and version >= (1, 95):
         server_side_tools = model_request_parameters.native_tools
     else:
         server_side_tools = model_request_parameters.builtin_tools  # type: ignore[attr-defined]
     for server_side_tool in server_side_tools:
         tool_definitions.append({"type": server_side_tool.kind})
 
-    if tool_definitions:
-        span.set_attribute(
-            ATTRIBUTE.GEN_AI_TOOL_DEFINITIONS, json.dumps(tool_definitions)
-        )
+    span.set_attribute(ATTRIBUTE.GEN_AI_TOOL_DEFINITIONS, json.dumps(tool_definitions))
 
 
 def _capture_exception(exc: "Any", handled: bool = False) -> None:
