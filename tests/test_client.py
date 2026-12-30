@@ -663,6 +663,9 @@ def test_client_state_reset_in_child_after_fork(sentry_init):
     original_worker_queue.put_nowait(lambda: None)
     worker._thread_for_pid = os.getpid()
 
+    original_pool = client.transport._pool
+    client.transport.record_lost_event("before_send", "error")
+
     original_thread_lock = session_flusher._thread_lock
     original_thread_lock.acquire()
     original_aggregate_lock = session_flusher._aggregate_lock
@@ -700,6 +703,8 @@ def test_client_state_reset_in_child_after_fork(sentry_init):
             and worker._queue.maxsize == original_worker_queue.maxsize
             and worker._thread is None
             and worker._thread_for_pid is None
+            and client.transport._pool is not original_pool
+            and not client.transport._discarded_events
             and session_flusher._thread_lock is not original_thread_lock
             and session_flusher._thread_lock.acquire(blocking=False)
             and session_flusher._aggregate_lock is not original_aggregate_lock
