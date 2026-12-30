@@ -69,6 +69,14 @@ def _strip_default_port(host: str, scheme: "Optional[str]") -> str:
     return host
 
 
+def _first_forwarded_value(value: str) -> str:
+    """
+    Return the client's value of an `X-Forwarded-*` header, which is the first
+    one if several proxies appended to it.
+    """
+    return value.split(",", 1)[0].strip()
+
+
 # `get_host` comes from `werkzeug.wsgi.get_host`
 # https://github.com/pallets/werkzeug/blob/1.0.1/src/werkzeug/wsgi.py#L145
 
@@ -78,11 +86,12 @@ def get_host(environ: "Dict[str, str]", use_x_forwarded_for: bool = False) -> st
     Return the host for the given WSGI environment.
     """
     scheme = environ.get("wsgi.url_scheme")
-    if use_x_forwarded_for:
-        scheme = environ.get("HTTP_X_FORWARDED_PROTO", scheme)
+    if use_x_forwarded_for and "HTTP_X_FORWARDED_PROTO" in environ:
+        scheme = _first_forwarded_value(environ["HTTP_X_FORWARDED_PROTO"])
 
     if use_x_forwarded_for and "HTTP_X_FORWARDED_HOST" in environ:
-        return _strip_default_port(environ["HTTP_X_FORWARDED_HOST"], scheme)
+        host = _first_forwarded_value(environ["HTTP_X_FORWARDED_HOST"])
+        return _strip_default_port(host, scheme)
     elif environ.get("HTTP_HOST"):
         return _strip_default_port(environ["HTTP_HOST"], scheme)
     elif environ.get("SERVER_NAME"):

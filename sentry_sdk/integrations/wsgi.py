@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
-from sentry_sdk._werkzeug import _get_headers, get_host
+from sentry_sdk._werkzeug import _first_forwarded_value, _get_headers, get_host
 from sentry_sdk.consts import OP
 from sentry_sdk.data_collection import _apply_data_collection_filtering_to_query_string
 from sentry_sdk.integrations._wsgi_common import (
@@ -76,8 +76,8 @@ def get_request_url(
     path = f"{script_name}/{path_info}"
 
     scheme = environ.get("wsgi.url_scheme")
-    if use_x_forwarded_for:
-        scheme = environ.get("HTTP_X_FORWARDED_PROTO", scheme)
+    if use_x_forwarded_for and "HTTP_X_FORWARDED_PROTO" in environ:
+        scheme = _first_forwarded_value(environ["HTTP_X_FORWARDED_PROTO"])
 
     return "%s://%s/%s" % (
         scheme,
