@@ -910,8 +910,7 @@ def _get_db_attributes(
     attributes: "Attributes" = {ATTRIBUTE.DB_SYSTEM_NAME: db.vendor}
 
     try:
-        driver_module = getattr(db, "Database", None)
-        driver_name = getattr(driver_module, "__name__", None)
+        driver_name = db.Database.__name__
         if isinstance(driver_name, str) and driver_name:
             attributes[ATTRIBUTE.DB_DRIVER_NAME] = driver_name.split(".")[0]
     except Exception:
