@@ -40,9 +40,9 @@ jobs:
       pull-requests: read
     outputs:
       code: ${{ github.event_name != 'pull_request' || steps.changes.outputs.code == 'true' }}
+      tox-envs: ${{ steps.tox-envs.outputs.tox-envs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: github.event_name == 'pull_request'
       - name: Check for code changes
         id: changes
         if: github.event_name == 'pull_request'
@@ -60,86 +60,123 @@ jobs:
               - '!.github/ISSUE_TEMPLATE/**'
               - '!.github/CODEOWNERS'
               - '!.git-blame-ignore-revs'
+      - name: Read tox environments
+        id: tox-envs
+        run: |
+          tox_envs=$(jq -c . scripts/split_tox_gh_actions/tox_envs.json)
+          echo "tox-envs=$tox_envs" >> "$GITHUB_OUTPUT"
   common:
     name: Common
     needs: files-changed
     if: ${{ needs.files-changed.outputs.code == 'true' }}
     uses: ./.github/workflows/test-integrations-common.yml
+    with:
+      tox-envs: ${{ toJSON(fromJSON(needs.files-changed.outputs.tox-envs).common) }}
   mcp:
     name: MCP
     needs: files-changed
     if: ${{ needs.files-changed.outputs.code == 'true' }}
     uses: ./.github/workflows/test-integrations-mcp.yml
+    with:
+      tox-envs: ${{ toJSON(fromJSON(needs.files-changed.outputs.tox-envs).mcp) }}
   agents:
     name: Agents
     needs: files-changed
     if: ${{ needs.files-changed.outputs.code == 'true' }}
     uses: ./.github/workflows/test-integrations-agents.yml
+    with:
+      tox-envs: ${{ toJSON(fromJSON(needs.files-changed.outputs.tox-envs).agents) }}
   ai_workflow:
     name: AI Workflow
     needs: files-changed
     if: ${{ needs.files-changed.outputs.code == 'true' }}
     uses: ./.github/workflows/test-integrations-ai-workflow.yml
+    with:
+      tox-envs: ${{ toJSON(fromJSON(needs.files-changed.outputs.tox-envs).ai_workflow) }}
   ai:
     name: AI
     needs: files-changed
     if: ${{ needs.files-changed.outputs.code == 'true' }}
     uses: ./.github/workflows/test-integrations-ai.yml
+    with:
+      tox-envs: ${{ toJSON(fromJSON(needs.files-changed.outputs.tox-envs).ai) }}
   cloud:
     name: Cloud
     needs: files-changed
     if: ${{ needs.files-changed.outputs.code == 'true' }}
     uses: ./.github/workflows/test-integrations-cloud.yml
+    with:
+      tox-envs: ${{ toJSON(fromJSON(needs.files-changed.outputs.tox-envs).cloud) }}
   dbs:
     name: DBs
     needs: files-changed
     if: ${{ needs.files-changed.outputs.code == 'true' }}
     uses: ./.github/workflows/test-integrations-dbs.yml
+    with:
+      tox-envs: ${{ toJSON(fromJSON(needs.files-changed.outputs.tox-envs).dbs) }}
   flags:
     name: Flags
     needs: files-changed
     if: ${{ needs.files-changed.outputs.code == 'true' }}
     uses: ./.github/workflows/test-integrations-flags.yml
+    with:
+      tox-envs: ${{ toJSON(fromJSON(needs.files-changed.outputs.tox-envs).flags) }}
   gevent:
     name: Gevent
     needs: files-changed
     if: ${{ needs.files-changed.outputs.code == 'true' }}
     uses: ./.github/workflows/test-integrations-gevent.yml
+    with:
+      tox-envs: ${{ toJSON(fromJSON(needs.files-changed.outputs.tox-envs).gevent) }}
   graphql:
     name: GraphQL
     needs: files-changed
     if: ${{ needs.files-changed.outputs.code == 'true' }}
     uses: ./.github/workflows/test-integrations-graphql.yml
+    with:
+      tox-envs: ${{ toJSON(fromJSON(needs.files-changed.outputs.tox-envs).graphql) }}
   network:
     name: Network
     needs: files-changed
     if: ${{ needs.files-changed.outputs.code == 'true' }}
     uses: ./.github/workflows/test-integrations-network.yml
+    with:
+      tox-envs: ${{ toJSON(fromJSON(needs.files-changed.outputs.tox-envs).network) }}
   tasks:
     name: Tasks
     needs: files-changed
     if: ${{ needs.files-changed.outputs.code == 'true' }}
     uses: ./.github/workflows/test-integrations-tasks.yml
+    with:
+      tox-envs: ${{ toJSON(fromJSON(needs.files-changed.outputs.tox-envs).tasks) }}
   web_1:
     name: Web 1
     needs: files-changed
     if: ${{ needs.files-changed.outputs.code == 'true' }}
     uses: ./.github/workflows/test-integrations-web-1.yml
+    with:
+      tox-envs: ${{ toJSON(fromJSON(needs.files-changed.outputs.tox-envs).web_1) }}
   web_2:
     name: Web 2
     needs: files-changed
     if: ${{ needs.files-changed.outputs.code == 'true' }}
     uses: ./.github/workflows/test-integrations-web-2.yml
+    with:
+      tox-envs: ${{ toJSON(fromJSON(needs.files-changed.outputs.tox-envs).web_2) }}
   web_3:
     name: Web 3
     needs: files-changed
     if: ${{ needs.files-changed.outputs.code == 'true' }}
     uses: ./.github/workflows/test-integrations-web-3.yml
+    with:
+      tox-envs: ${{ toJSON(fromJSON(needs.files-changed.outputs.tox-envs).web_3) }}
   misc:
     name: Misc
     needs: files-changed
     if: ${{ needs.files-changed.outputs.code == 'true' }}
     uses: ./.github/workflows/test-integrations-misc.yml
+    with:
+      tox-envs: ${{ toJSON(fromJSON(needs.files-changed.outputs.tox-envs).misc) }}
   report:
     name: Combine and report coverage
     needs:
@@ -167,25 +204,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
       - name: Download coverage data
         # Artifacts from the reusable test workflows live in this same run.
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: coverage-*
-          merge-multiple: true
       - name: Combine coverage and generate XML
         run: |
-          uv sync
+          uv sync --locked
           # relative_files + [tool.coverage.paths] let the 3.7 container and
           # the runner data files merge into one source tree.
-          uv run coverage combine .coverage-sentry-*
-          uv run coverage xml
+          uv run --locked coverage combine coverage-*/.coverage-sentry-*
+          uv run --locked coverage xml
       - name: Report coverage and test results
         uses: getsentry/coverage-action@d46dec1f0e6900bbcfac9eef730a6e4dd8f48013 # 0.6.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           files: coverage.xml
-          junit-xml-pattern: .junitxml-*
+          junit-xml-pattern: coverage-*/.junitxml-*
           base-branch: master
           post-pr-comment: true
           verbose: true
