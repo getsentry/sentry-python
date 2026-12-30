@@ -1035,7 +1035,7 @@ class Scope:
             if sample_rate is not None and not keep_incoming_sample_rate:
                 self._update_sample_rate(sample_rate)
 
-            if sampled is False or sampled is None:
+            if not sampled and self.get_client().spotlight is None:
                 return NoOpSpan(
                     name=name,
                     attributes=attributes,
@@ -1065,6 +1065,8 @@ class Scope:
                 sample_rand=sample_rand,
                 sample_rate=sample_rate,
                 links=links,
+                sampled=sampled,
+                unsampled_reason=outcome,
             )
 
         # This is a child span; take propagation context from the parent span
@@ -1102,6 +1104,8 @@ class Scope:
                 parent_span_id=parent_span.span_id,
                 parent_sampled=parent_span.sampled,
                 links=links,
+                sampled=parent_span.sampled,
+                unsampled_reason=parent_span._unsampled_reason,
             )
 
     def _update_sample_rate(self, sample_rate: float) -> None:
@@ -1609,7 +1613,7 @@ class Scope:
             # use the trace_context here because it synthesizes a span_id if there
             # isn't one
             if telemetry.get("span_id") is None:
-                if self._span is not None and not isinstance(self._span, NoOpSpan):
+                if self._span is not None and self._span.sampled:
                     telemetry["span_id"] = self._span.span_id
                 else:
                     external_propagation_context = get_external_propagation_context()
