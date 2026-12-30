@@ -121,8 +121,8 @@ def test_crumb_capture_client_error(sentry_init, capture_events, status_code, le
     url = f"http://localhost:{PORT}/status/{status_code}"
     try:
         urlopen(url)
-    except HTTPError:
-        pass
+    except HTTPError as error:
+        error.close()
 
     capture_message("Testing!")
 
