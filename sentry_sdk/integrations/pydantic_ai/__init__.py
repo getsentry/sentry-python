@@ -23,7 +23,7 @@ from .spans.ai_client import ai_client_context, update_ai_client_span
 from .spans.invoke_agent import invoke_agent_span, update_invoke_agent_span
 
 if TYPE_CHECKING:
-    from typing import Any
+    from typing import Any, Optional
 
     from pydantic import ValidationError
     from pydantic_ai import (
@@ -62,10 +62,14 @@ def register_hooks(hooks: "Hooks") -> None:
             agent=ctx.agent,
             model=request_context.model,
             model_settings=request_context.model_settings,
+            model_request_parameters=request_context.model_request_parameters,
+            version=PydanticAIIntegration._version,
         ) as context:
             response = await handler(request_context)
 
-            update_ai_client_span(context.span, response)
+            update_ai_client_span(
+                context.span, response, version=PydanticAIIntegration._version
+            )
             return response
 
     @hooks.on.tool_validate_error
@@ -95,7 +99,7 @@ def register_hooks(hooks: "Hooks") -> None:
         args: "ValidatedToolArgs",
         handler: "WrapToolExecuteHandler",
     ) -> "Any":
-        with execute_tool_span(
+        with sentry_sdk.new_scope(), execute_tool_span(
             tool_name=call.tool_name,
             tool_args=args,
             agent=ctx.agent,
@@ -166,6 +170,7 @@ class PydanticAIIntegration(Integration):
 
     identifier = "pydantic_ai"
     origin = f"auto.ai.{identifier}"
+    _version: "Optional[tuple[int, ...]]" = None
 
     def __init__(self, handled_tool_call_exceptions: bool = True) -> None:
         """
@@ -196,6 +201,8 @@ class PydanticAIIntegration(Integration):
         _check_minimum_version(PydanticAIIntegration, PYDANTIC_AI_VERSION)
         if PYDANTIC_AI_VERSION is None:
             return
+
+        PydanticAIIntegration._version = PYDANTIC_AI_VERSION
 
         try:
             from pydantic_ai.capabilities import Hooks  # noqa: PLC0415

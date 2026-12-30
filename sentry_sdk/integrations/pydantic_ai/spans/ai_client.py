@@ -4,97 +4,69 @@ from typing import TYPE_CHECKING
 from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
-from sentry_sdk.ai.utils import (
-    normalize_message_roles,
-    set_data_normalized,
-)
 from sentry_sdk.consts import OP
+from sentry_sdk.integrations import DidNotEnable
 from sentry_sdk.traces import Span, _AgentFrameworkChatGenerationContext
-from sentry_sdk.utils import safe_serialize
+from sentry_sdk.utils import capture_internal_exceptions
 
-from ..consts import SPAN_ORIGIN
+from ..consts import OTEL_INSTRUMENTATION_SETTINGS, SPAN_ORIGIN
 from ..utils import (
     _get_model_name,
     _set_agent_data,
-    _set_available_tools,
+    _set_tool_definitions,
 )
 from .utils import (
     _set_usage_data,
 )
 
 if TYPE_CHECKING:
-    from typing import Any, Dict, List, Optional, Union
+    from typing import Any, Optional
 
     from pydantic_ai import Agent
-    from pydantic_ai.messages import ModelMessage, ModelResponse, SystemPromptPart
-    from pydantic_ai.models import Model
+    from pydantic_ai.messages import ModelMessage
+    from pydantic_ai.models import Model, ModelRequestParameters
     from pydantic_ai.settings import ModelSettings
 
-    from sentry_sdk import _types
+try:
+    from pydantic_ai import ModelRequest, ModelResponse
+    from pydantic_ai.messages import RetryPromptPart, ToolReturnPart
+except ImportError:
+    raise DidNotEnable("pydantic-ai not installed")
 
 try:
-    from pydantic_ai.messages import (
-        BaseToolCallPart,
-        BaseToolReturnPart,
-        BinaryContent,
-        ImageUrl,
-        SystemPromptPart,
-        TextPart,
-        ThinkingPart,
-        UserPromptPart,
-    )
+    from pydantic_ai.messages import RetryFeedbackPart
 except ImportError:
-    # Fallback if these classes are not available
-    BaseToolCallPart = None  # type: ignore[misc,assignment]
-    BaseToolReturnPart = None  # type: ignore[misc,assignment]
-    SystemPromptPart = None  # type: ignore[misc,assignment]
-    UserPromptPart = None  # type: ignore[misc,assignment]
-    TextPart = None  # type: ignore[misc,assignment]
-    ThinkingPart = None  # type: ignore[misc,assignment]
-    BinaryContent = None  # type: ignore[misc,assignment]
-    ImageUrl = None  # type: ignore[misc,assignment]
-    ThinkingPart = None  # type: ignore[misc,assignment]
-
-
-def _transform_system_instructions(
-    permanent_instructions: "list[SystemPromptPart]",
-    current_instructions: "list[str]",
-) -> "list[_types.TextPart]":
-    text_parts: "list[_types.TextPart]" = [
-        {
-            "type": "text",
-            "content": instruction.content,
-        }
-        for instruction in permanent_instructions
-    ]
-
-    text_parts.extend(
-        {
-            "type": "text",
-            "content": instruction,
-        }
-        for instruction in current_instructions
-    )
-
-    return text_parts
+    RetryFeedbackPart = None  # type: ignore[misc,assignment]
 
 
 def _get_system_instructions(
     messages: "list[ModelMessage]",
-) -> "tuple[list[SystemPromptPart], list[str]]":
-    permanent_instructions = []
-    current_instructions = []
+) -> "Optional[str]":
+    """
+    Mirrors pydantic-ai's lookup of the instructions in the message history:
+    https://github.com/pydantic/pydantic-ai/blob/3431bf6e615cc7571bb97a272081df311612839b/pydantic_ai_slim/pydantic_ai/_instrumentation.py#L1936-L1990
+    """
+    last_two_requests: "list[ModelRequest]" = []
+    for message in reversed(messages):
+        if isinstance(message, ModelRequest):
+            last_two_requests.append(message)
+            if len(last_two_requests) == 2:
+                break
+            if message.instructions is not None:
+                return message.instructions
 
-    for msg in messages:
-        if hasattr(msg, "parts"):
-            for part in msg.parts:
-                if SystemPromptPart is not None and isinstance(part, SystemPromptPart):
-                    permanent_instructions.append(part)
+    if len(last_two_requests) == 2:
+        most_recent_request, second_most_recent_request = last_two_requests
 
-        if hasattr(msg, "instructions") and msg.instructions is not None:
-            current_instructions.append(msg.instructions)
+        # Tool result requests may not carry instructions, so use the previous request's.
+        if all(
+            isinstance(part, (ToolReturnPart, RetryPromptPart))
+            or (RetryFeedbackPart is not None and isinstance(part, RetryFeedbackPart))
+            for part in most_recent_request.parts
+        ):
+            return second_most_recent_request.instructions
 
-    return permanent_instructions, current_instructions
+    return None
 
 
 def _set_input_messages(span: "Span", messages: "list[ModelMessage]") -> None:
@@ -105,119 +77,29 @@ def _set_input_messages(span: "Span", messages: "list[ModelMessage]") -> None:
     if not messages:
         return
 
-    permanent_instructions, current_instructions = _get_system_instructions(messages)
-    if len(permanent_instructions) > 0 or len(current_instructions) > 0:
+    instructions = _get_system_instructions(messages)
+    if instructions is not None:
         span.set_attribute(
             ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS,
-            json.dumps(
-                _transform_system_instructions(
-                    permanent_instructions, current_instructions
-                )
-            ),
+            json.dumps([{"type": "text", "content": instructions}]),
         )
 
-    try:
-        formatted_messages = []
+    otel_messages = None
+    with capture_internal_exceptions():
+        otel_messages = OTEL_INSTRUMENTATION_SETTINGS.messages_to_otel_messages(
+            messages
+        )
 
-        for msg in messages:
-            if hasattr(msg, "parts"):
-                for part in msg.parts:
-                    role = "user"
-                    # Use isinstance checks with proper base classes
-                    if SystemPromptPart is not None and isinstance(
-                        part, SystemPromptPart
-                    ):
-                        continue
-                    elif (
-                        (TextPart is not None and isinstance(part, TextPart))
-                        or (ThinkingPart is not None and isinstance(part, ThinkingPart))
-                        or (
-                            BaseToolCallPart is not None
-                            and isinstance(part, BaseToolCallPart)
-                        )
-                    ):
-                        role = "assistant"
-                    elif BaseToolReturnPart is not None and isinstance(
-                        part, BaseToolReturnPart
-                    ):
-                        role = "tool"
+    if otel_messages is None:
+        return
 
-                    content: "List[Dict[str, Any] | str]" = []
-                    tool_calls = None
-                    tool_call_id = None
+    for message in otel_messages:
+        for part in message["parts"]:
+            if part["type"] != "thinking":
+                continue
+            part["type"] = "reasoning"  # type: ignore[typeddict-item]
 
-                    # Handle ToolCallPart (assistant requesting tool use)
-                    if BaseToolCallPart is not None and isinstance(
-                        part, BaseToolCallPart
-                    ):
-                        tool_call_data = {}
-                        if hasattr(part, "tool_name"):
-                            tool_call_data["name"] = part.tool_name
-                        if hasattr(part, "args"):
-                            tool_call_data["arguments"] = safe_serialize(part.args)
-                        if tool_call_data:
-                            tool_calls = [tool_call_data]
-                    # Handle ToolReturnPart (tool result)
-                    elif BaseToolReturnPart is not None and isinstance(
-                        part, BaseToolReturnPart
-                    ):
-                        if hasattr(part, "tool_name"):
-                            tool_call_id = part.tool_name
-                        if hasattr(part, "content"):
-                            content.append({"type": "text", "text": str(part.content)})
-                    # Handle regular content
-                    elif hasattr(part, "content"):
-                        if isinstance(part.content, str):
-                            content.append({"type": "text", "text": part.content})
-                        elif isinstance(part.content, list):
-                            for item in part.content:
-                                if isinstance(item, str):
-                                    content.append({"type": "text", "text": item})
-                                elif ImageUrl is not None and isinstance(
-                                    item, ImageUrl
-                                ):
-                                    content.append(
-                                        {
-                                            "type": "uri",
-                                            "modality": "image",
-                                            "uri": item.url,
-                                        }
-                                    )
-                                elif BinaryContent is not None and isinstance(
-                                    item, BinaryContent
-                                ):
-                                    content.append(
-                                        {
-                                            "type": "blob",
-                                            "mime_type": item.media_type,
-                                        }
-                                    )
-                                else:
-                                    content.append(safe_serialize(item))
-                        else:
-                            content.append({"type": "text", "text": str(part.content)})
-                    # Add message if we have content or tool calls
-                    if content or tool_calls:
-                        message: "Dict[str, Any]" = {"role": role}
-                        if content:
-                            message["content"] = content
-                        if tool_calls:
-                            message["tool_calls"] = tool_calls
-                        if tool_call_id:
-                            message["tool_call_id"] = tool_call_id
-                        formatted_messages.append(message)
-
-        if formatted_messages:
-            normalized_messages = normalize_message_roles(formatted_messages)
-            set_data_normalized(
-                span,
-                ATTRIBUTE.GEN_AI_REQUEST_MESSAGES,
-                normalized_messages,
-                unpack=False,
-            )
-    except Exception:
-        # If we fail to format messages, just skip it
-        pass
+    span.set_attribute(ATTRIBUTE.GEN_AI_INPUT_MESSAGES, json.dumps(otel_messages))
 
 
 def _set_output_data(
@@ -230,48 +112,32 @@ def _set_output_data(
 
     span.set_attribute(ATTRIBUTE.GEN_AI_RESPONSE_MODEL, response.model_name)  # type: ignore[arg-type]
 
+    if response.finish_reason is not None:
+        finish_reasons: "list[str]" = [response.finish_reason]
+        span.set_attribute(ATTRIBUTE.GEN_AI_RESPONSE_FINISH_REASONS, finish_reasons)
+
+    if response.provider_response_id is not None:
+        span.set_attribute(ATTRIBUTE.GEN_AI_RESPONSE_ID, response.provider_response_id)
+
     if not sentry_sdk.get_client().options["data_collection"]["gen_ai"]["outputs"]:
         return
 
-    try:
-        if hasattr(response, "parts"):
-            parts: "list[Union[_types.TextPart, _types.ReasoningPart, _types.ToolCallPart]]" = []
+    otel_messages = None
+    with capture_internal_exceptions():
+        otel_messages = OTEL_INSTRUMENTATION_SETTINGS.messages_to_otel_messages(
+            [response]
+        )
 
-            for part in response.parts:
-                if (
-                    TextPart is not None
-                    and isinstance(part, TextPart)
-                    and hasattr(part, "content")
-                ):
-                    parts.append({"type": "text", "content": part.content})
+    if otel_messages is None:
+        return
 
-                elif ThinkingPart is not None and isinstance(part, ThinkingPart):
-                    parts.append(
-                        {
-                            "type": "reasoning",
-                            "content": part.content,
-                        }
-                    )
+    for message in otel_messages:
+        for part in message["parts"]:
+            if part["type"] != "thinking":
+                continue
+            part["type"] = "reasoning"  # type: ignore[typeddict-item]
 
-                elif BaseToolCallPart is not None and isinstance(
-                    part, BaseToolCallPart
-                ):
-                    tool_part: "_types.ToolCallPart" = {"type": "tool_call"}
-                    if hasattr(part, "tool_name"):
-                        tool_part["name"] = part.tool_name
-                    if hasattr(part, "args"):
-                        tool_part["arguments"] = safe_serialize(part.args)
-                    parts.append(tool_part)
-
-            if parts:
-                span.set_attribute(
-                    ATTRIBUTE.GEN_AI_OUTPUT_MESSAGES,
-                    json.dumps([{"role": "assistant", "parts": parts}]),
-                )
-
-    except Exception:
-        # If we fail to format output, just skip it
-        pass
+    span.set_attribute(ATTRIBUTE.GEN_AI_OUTPUT_MESSAGES, json.dumps(otel_messages))
 
 
 def ai_client_context(
@@ -279,6 +145,8 @@ def ai_client_context(
     agent: "Optional[Agent[Any, Any]]",
     model: "Model",
     model_settings: "Optional[ModelSettings]",
+    model_request_parameters: "ModelRequestParameters",
+    version: "Optional[tuple[int, ...]]",
 ) -> "_AgentFrameworkChatGenerationContext":
     """Create a span for an AI client call (model request).
 
@@ -287,6 +155,7 @@ def ai_client_context(
         agent: Agent object
         model: Model object
         model_settings: Model settings
+        model_request_parameters: Model request parameters
     """
     model_name = _get_model_name(model) or "unknown"
 
@@ -321,30 +190,48 @@ def ai_client_context(
     if not settings and agent and hasattr(agent, "model_settings"):
         settings = agent.model_settings
 
-    if settings:
-        settings_map = {
-            "max_tokens": ATTRIBUTE.GEN_AI_REQUEST_MAX_TOKENS,
-            "temperature": ATTRIBUTE.GEN_AI_REQUEST_TEMPERATURE,
-            "top_p": ATTRIBUTE.GEN_AI_REQUEST_TOP_P,
-            "frequency_penalty": ATTRIBUTE.GEN_AI_REQUEST_FREQUENCY_PENALTY,
-            "presence_penalty": ATTRIBUTE.GEN_AI_REQUEST_PRESENCE_PENALTY,
-        }
+    if isinstance(settings, dict):
+        max_tokens = settings.get("max_tokens")
+        if max_tokens is not None:
+            context.span.set_attribute(ATTRIBUTE.GEN_AI_REQUEST_MAX_TOKENS, max_tokens)
 
-        # ModelSettings is a TypedDict (dict at runtime), so use dict access
-        if isinstance(settings, dict):
-            for setting_name, spandata_key in settings_map.items():
-                value = settings.get(setting_name)
-                if value is not None:
-                    context.span.set_attribute(spandata_key, value)  # type: ignore[arg-type]
-        else:
-            # Fallback for object-style settings
-            for setting_name, spandata_key in settings_map.items():
-                if hasattr(settings, setting_name):
-                    value = getattr(settings, setting_name)
-                    if value is not None:
-                        context.span.set_attribute(spandata_key, value)
+        temperature = settings.get("temperature")
+        if temperature is not None:
+            context.span.set_attribute(
+                ATTRIBUTE.GEN_AI_REQUEST_TEMPERATURE, temperature
+            )
 
-    _set_available_tools(context.span, agent)
+        top_p = settings.get("top_p")
+        if top_p is not None:
+            context.span.set_attribute(ATTRIBUTE.GEN_AI_REQUEST_TOP_P, top_p)
+
+        top_k = settings.get("top_k")
+        if top_k is not None:
+            context.span.set_attribute(ATTRIBUTE.GEN_AI_REQUEST_TOP_K, top_k)
+
+        frequency_penalty = settings.get("frequency_penalty")
+        if frequency_penalty is not None:
+            context.span.set_attribute(
+                ATTRIBUTE.GEN_AI_REQUEST_FREQUENCY_PENALTY, frequency_penalty
+            )
+
+        presence_penalty = settings.get("presence_penalty")
+        if presence_penalty is not None:
+            context.span.set_attribute(
+                ATTRIBUTE.GEN_AI_REQUEST_PRESENCE_PENALTY, presence_penalty
+            )
+
+        seed = settings.get("seed")
+        if seed is not None:
+            context.span.set_attribute(ATTRIBUTE.GEN_AI_REQUEST_SEED, seed)
+
+        thinking = settings.get("thinking")
+        if isinstance(thinking, str):
+            context.span.set_attribute(
+                ATTRIBUTE.GEN_AI_REQUEST_REASONING_LEVEL, thinking
+            )
+
+    _set_tool_definitions(context.span, model_request_parameters, version)
 
     # Set input messages (full conversation history)
     if messages:
@@ -356,6 +243,7 @@ def ai_client_context(
 def update_ai_client_span(
     span: "Span",
     model_response: "Optional[ModelResponse]",
+    version: "Optional[tuple[int, ...]]",
 ) -> None:
     """Update the AI client span with response data."""
     if not span:
@@ -363,7 +251,7 @@ def update_ai_client_span(
 
     # Set usage data if available
     if model_response and hasattr(model_response, "usage"):
-        _set_usage_data(span, model_response.usage)
+        _set_usage_data(span, model_response.usage, version)
 
     # Set output data
     _set_output_data(span, model_response)

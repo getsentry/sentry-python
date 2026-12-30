@@ -35,6 +35,7 @@ def test_clickhouse_client_breadcrumbs(sentry_init, capture_events) -> None:
 
     res = client.execute("SELECT sum(x) FROM test WHERE x > %(minv)i", {"minv": 150})
     assert res[0][0] == 370
+    client.disconnect()
 
     capture_message("hi")
 
@@ -140,6 +141,7 @@ def test_clickhouse_client_breadcrumbs_with_data_collection(
 
     res = client.execute("SELECT sum(x) FROM test WHERE x > %(minv)i", {"minv": 150})
     assert res[0][0] == 370
+    client.disconnect()
 
     capture_message("hi")
 
@@ -242,6 +244,7 @@ def test_clickhouse_client_breadcrumbs_with_data_collection_disabled(
 
     res = client.execute("SELECT sum(x) FROM test WHERE x > %(minv)i", {"minv": 150})
     assert res[0][0] == 370
+    client.disconnect()
 
     capture_message("hi")
 
@@ -341,6 +344,7 @@ def test_clickhouse_client(sentry_init, capture_items) -> None:
 
         res = client.execute("SELECT sum(x) FROM test WHERE x > %(minv)i", {"minv": 2})
         assert res[0][0] == 100
+        client.disconnect()
 
     sentry_sdk.flush()
 
@@ -369,6 +373,7 @@ def test_clickhouse_client_send_data_generator(sentry_init, capture_events) -> N
 
     res = client.execute("SELECT sum(x) FROM test")
     assert res[0][0] == 3
+    client.disconnect()
 
     capture_message("hi")
 
@@ -399,6 +404,7 @@ def test_clickhouse_client_send_data_generator_with_data_collection_disabled(
 
     res = client.execute("SELECT sum(x) FROM test")
     assert res[0][0] == 3
+    client.disconnect()
 
     capture_message("hi")
 
@@ -440,6 +446,7 @@ def test_clickhouse_client_spans(
             "SELECT sum(x) FROM test WHERE x > %(minv)i", {"minv": 150}
         )
         assert res[0][0] == 370
+        client.disconnect()
 
     sentry_sdk.flush()
     spans = [item.payload for item in items]
@@ -561,6 +568,7 @@ def test_clickhouse_dbapi_breadcrumbs(sentry_init, capture_events) -> None:
     res = cursor.fetchall()
 
     assert res[0][0] == 370
+    conn.close()
 
     capture_message("hi")
 
@@ -667,6 +675,7 @@ def test_clickhouse_dbapi_spans(
         cursor.executemany("INSERT INTO test (x) VALUES", [{"x": 100}])
         cursor.executemany("INSERT INTO test (x) VALUES", [[170], [200]])
         cursor.execute("SELECT sum(x) FROM test WHERE x > %(minv)i", {"minv": 150})
+        conn.close()
 
     sentry_sdk.flush()
     spans = [item.payload for item in items]
@@ -783,6 +792,7 @@ def test_span_origin(sentry_init, capture_items):
         conn = connect("clickhouse://localhost")
         cursor = conn.cursor()
         cursor.execute("SELECT 1")
+        conn.close()
 
     sentry_sdk.flush()
     spans = [item.payload for item in items]
@@ -807,6 +817,7 @@ def test_ignore_spans_db_attributes(sentry_init, capture_items) -> None:
         client = Client("localhost")
         client.execute("SELECT 1")
         client.execute("SELECT 2")
+        client.disconnect()
 
     sentry_sdk.flush()
 
