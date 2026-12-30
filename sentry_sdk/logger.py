@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
+import sentry_sdk._agent_hint
 from sentry_sdk.utils import capture_internal_exceptions, format_attribute
 
 if TYPE_CHECKING:
@@ -67,6 +68,8 @@ def _capture_log(
 
         with capture_internal_exceptions():
             body = template.format_map(_dict_default_key(kwargs))
+
+    sentry_sdk._agent_hint._sentry_logger_used = True
 
     sentry_sdk.get_current_scope()._capture_log(
         {
