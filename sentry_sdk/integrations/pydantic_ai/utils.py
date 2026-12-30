@@ -15,8 +15,10 @@ if TYPE_CHECKING:
 
     from pydantic_ai import Agent
     from pydantic_ai.models import AbstractModel, Model, ModelRequestParameters
-
-    from sentry_sdk._types import ToolDefinition
+    from sentry_conventions.attributes import (
+        FunctionToolDefinition,
+        ToolDefinitions,
+    )
 
 
 def _set_agent_data(span: "Span", agent: "Optional[Agent]") -> None:
@@ -68,9 +70,12 @@ def _set_tool_definitions(
         model_request_parameters.output_tools or [],
     )
 
-    tool_definitions: "list[ToolDefinition]" = []
+    tool_definitions: "ToolDefinitions" = []
     for tool in all_tools:
-        tool_definition: "ToolDefinition" = {"type": "function", "name": tool.name}
+        tool_definition: "FunctionToolDefinition" = {
+            "type": "function",
+            "name": tool.name,
+        }
         if tool.description:
             tool_definition["description"] = tool.description
         if tool.parameters_json_schema:
