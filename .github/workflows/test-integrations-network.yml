@@ -6,63 +6,54 @@ name: Test Network
 # Reusable workflow. It is invoked by the top-level `test.yml` orchestrator.
 on:
   workflow_call:
+    inputs:
+      tox-envs:
+        description: JSON list of the tox environments to run
+        required: true
+        type: string
 permissions:
   contents: read
   actions: read
 jobs:
   test-network:
-    name: Network
+    name: Network (${{ matrix.tox.env }})
     timeout-minutes: 30
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.7","3.8","3.9","3.10","3.11","3.12","3.13","3.14","3.14t","3.15","3.15t"]
+        tox: ${{ fromJSON(inputs.tox-envs) }}
         os: [ubuntu-22.04]
     env:
       # 3.7 runs in the python:X.Y container; tell uv to use that system Python.
-      TOX_UV_PYTHON_PREFERENCE: ${{ (matrix.python-version == '3.7') && 'only-system' || 'managed' }}
-    container: ${{ (matrix.python-version == '3.7') && format('python:{0}', matrix.python-version) || null }}
+      TOX_UV_PYTHON_PREFERENCE: ${{ (matrix.tox.python == '3.7') && 'only-system' || 'managed' }}
+    container: ${{ (matrix.tox.python == '3.7') && format('python:{0}', matrix.tox.python) || null }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: "0.14.0"
           enable-cache: false
       - name: Mark workspace safe for git (3.7 container)
         # needed to make git rev-parse work in the containers
         # subprocesses (e.g. sentry_sdk.utils.get_git_revision) can run git.
-        if: ${{ matrix.python-version == '3.7' }}
+        if: ${{ matrix.tox.python == '3.7' }}
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Setup Test Env
         run: |
-          uv sync
-      - name: Test grpc
+          uv sync --locked
+      - name: Run tests
+        env:
+          TEST_ENV: ${{ matrix.tox.env }}
         run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-grpc"
-      - name: Test httpx0
-        run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-httpx0"
-      - name: Test httpx2
-        run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-httpx2"
-      - name: Test pyreqwest
-        run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-pyreqwest"
-      - name: Test requests
-        run: |
-          set -x # print commands that are executed
-          ./scripts/runtox.sh "py${{ matrix.python-version }}-requests"
+          uv run --locked env "UV_PYTHON_PREFERENCE=$TOX_UV_PYTHON_PREFERENCE" tox -e "$TEST_ENV"
       - name: Upload coverage data
         if: ${{ !cancelled() }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-network-${{ matrix.python-version }}
+          name: coverage-${{ matrix.tox.env }}
           # .coverage-* / .junitxml-* are dotfiles, excluded by default
           include-hidden-files: true
           path: |

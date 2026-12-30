@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import functools
+import io
 import json
 import logging
 import os
@@ -48,8 +49,11 @@ COOKIE_HEADER = "jwt=tokenval; theme=dark; lang=en; identity=alice"
 # built-in sensitive term, so it is redacted by the default denylist.
 QUERY_STRING = "toy=tennisball&color=red&auth=secret"
 
+with open(PICTURE, "rb") as f:
+    PICTURE_DATA = f.read()
+
 BODY_FORM = """--fd721ef49ea403a6\r\nContent-Disposition: form-data; name="username"\r\n\r\nJane\r\n--fd721ef49ea403a6\r\nContent-Disposition: form-data; name="password"\r\n\r\nhello123\r\n--fd721ef49ea403a6\r\nContent-Disposition: form-data; name="photo"; filename="photo.jpg"\r\nContent-Type: image/jpg\r\nContent-Transfer-Encoding: base64\r\n\r\n{{image_data}}\r\n--fd721ef49ea403a6--\r\n""".replace(
-    "{{image_data}}", str(base64.b64encode(open(PICTURE, "rb").read()))
+    "{{image_data}}", str(base64.b64encode(PICTURE_DATA))
 )
 
 PARSED_FORM = starlette.datastructures.FormData(
@@ -60,7 +64,7 @@ PARSED_FORM = starlette.datastructures.FormData(
             "photo",
             starlette.datastructures.UploadFile(
                 filename="photo.jpg",
-                file=open(PICTURE, "rb"),
+                file=io.BytesIO(PICTURE_DATA),
             ),
         ),
     ]
