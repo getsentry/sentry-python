@@ -153,6 +153,9 @@ def _reset_in_child(client_ref: "weakref.ref[_Client]") -> None:
     for batcher in client._batchers:
         batcher._reset_thread_state()
 
+    if client.transport is not None:
+        client.transport._reset_thread_state()
+
 
 class BaseClient:
     """

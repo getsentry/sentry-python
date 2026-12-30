@@ -46,6 +46,9 @@ class Worker(ABC):
         """Schedule a callback. Returns True if queued, False if full."""
         pass
 
+    def _reset_thread_state(self) -> None:
+        return None
+
 
 class BackgroundWorker(Worker):
     def __init__(self, queue_size: int = DEFAULT_QUEUE_SIZE) -> None:
@@ -53,6 +56,12 @@ class BackgroundWorker(Worker):
         self._lock = threading.Lock()
         self._thread: "Optional[threading.Thread]" = None
         self._thread_for_pid: "Optional[int]" = None
+
+    def _reset_thread_state(self) -> None:
+        self._queue = Queue(self._queue.maxsize)
+        self._lock = threading.Lock()
+        self._thread = None
+        self._thread_for_pid = None
 
     @property
     def is_alive(self) -> bool:

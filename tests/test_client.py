@@ -25,7 +25,7 @@ from sentry_sdk.integrations.asyncio import AsyncioIntegration
 from sentry_sdk.integrations.executing import ExecutingIntegration
 from sentry_sdk.serializer import MAX_DATABAG_BREADTH
 from sentry_sdk.spotlight import DEFAULT_SPOTLIGHT_URL
-from sentry_sdk.transport import AsyncHttpTransport, Transport
+from sentry_sdk.transport import AsyncHttpTransport, HttpTransport, Transport
 from sentry_sdk.utils import capture_internal_exception
 
 try:
@@ -642,8 +642,13 @@ def test_atexit(tmpdir, num_messages, http2):
     reason="requires POSIX fork and os.register_at_fork (Python 3.7+)",
 )
 def test_client_state_reset_in_child_after_fork(sentry_init):
-    sentry_init(traces_sample_rate=1.0)
+    sentry_init(
+        dsn="http://foobar@localhost/123",
+        transport=HttpTransport,
+        traces_sample_rate=1.0,
+    )
     client = sentry_sdk.get_client()
+    worker = client.transport._worker
     session_flusher = client.session_flusher
     log_batcher = client.log_batcher
     metrics_batcher = client.metrics_batcher
@@ -651,6 +656,12 @@ def test_client_state_reset_in_child_after_fork(sentry_init):
     assert log_batcher is not None
     assert metrics_batcher is not None
     assert span_batcher is not None
+
+    original_worker_lock = worker._lock
+    original_worker_lock.acquire()
+    original_worker_queue = worker._queue
+    original_worker_queue.put_nowait(lambda: None)
+    worker._thread_for_pid = os.getpid()
 
     original_thread_lock = session_flusher._thread_lock
     original_thread_lock.acquire()
@@ -682,7 +693,14 @@ def test_client_state_reset_in_child_after_fork(sentry_init):
     pid = os.fork()
     if pid == 0:
         reset = (
-            session_flusher._thread_lock is not original_thread_lock
+            worker._lock is not original_worker_lock
+            and worker._lock.acquire(blocking=False)
+            and worker._queue is not original_worker_queue
+            and worker._queue.qsize() == 0
+            and worker._queue.maxsize == original_worker_queue.maxsize
+            and worker._thread is None
+            and worker._thread_for_pid is None
+            and session_flusher._thread_lock is not original_thread_lock
             and session_flusher._thread_lock.acquire(blocking=False)
             and session_flusher._aggregate_lock is not original_aggregate_lock
             and session_flusher._aggregate_lock.acquire(blocking=False)
@@ -711,6 +729,7 @@ def test_client_state_reset_in_child_after_fork(sentry_init):
         )
         os._exit(0 if reset else 1)
 
+    original_worker_lock.release()
     original_thread_lock.release()
     original_aggregate_lock.release()
     original_metrics_lock.release()
