@@ -57,7 +57,7 @@ def _get_model_name(
         return str(model_obj)
 
 
-def _set_available_tools(
+def _set_tool_definitions(
     span: "Span", model_request_parameters: "ModelRequestParameters"
 ) -> None:
     if not sentry_sdk.get_client().options["data_collection"]["gen_ai"]["inputs"]:

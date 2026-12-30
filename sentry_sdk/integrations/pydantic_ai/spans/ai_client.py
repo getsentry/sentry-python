@@ -13,7 +13,7 @@ from ..consts import OTEL_INSTRUMENTATION_SETTINGS, SPAN_ORIGIN
 from ..utils import (
     _get_model_name,
     _set_agent_data,
-    _set_available_tools,
+    _set_tool_definitions,
 )
 from .utils import (
     _set_usage_data,
@@ -227,7 +227,7 @@ def ai_client_context(
                 ATTRIBUTE.GEN_AI_REQUEST_REASONING_LEVEL, thinking
             )
 
-    _set_available_tools(context.span, model_request_parameters)
+    _set_tool_definitions(context.span, model_request_parameters)
 
     # Set input messages (full conversation history)
     if messages:
