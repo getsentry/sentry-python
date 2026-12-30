@@ -9,9 +9,9 @@ searchstring="$1"
 
 # Filter out -latest environments unless explicitly requested
 if [[ "$searchstring" == *-latest* ]]; then
-    ENV="$(uv run tox -l | grep -- "$searchstring" | tr $'\n' ',')"
+    ENV="$(uv run --locked tox -l | grep -- "$searchstring" | tr $'\n' ',')"
 else
-    ENV="$(uv run tox -l | grep -- "$searchstring" | grep -v -- '-latest$' | tr $'\n' ',')"
+    ENV="$(uv run --locked tox -l | grep -- "$searchstring" | grep -v -- '-latest$' | tr $'\n' ',')"
 fi
 
 if [ -z "${ENV}" ]; then
@@ -31,7 +31,7 @@ fi
 # Django ASGI tests deadlock under tox's parallel env scheduler when multiple
 # Django envs share the same Postgres service container. Run those serially.
 if [[ "$searchstring" == *-django* ]]; then
-    exec uv run "${TOX_ENV[@]}" tox -e "$ENV" -- "${@:2}"
+    exec uv run --locked "${TOX_ENV[@]}" tox -e "$ENV" -- "${@:2}"
 else
-    exec uv run "${TOX_ENV[@]}" tox -p auto -o -e "$ENV" -- "${@:2}"
+    exec uv run --locked "${TOX_ENV[@]}" tox -p auto -o -e "$ENV" -- "${@:2}"
 fi
