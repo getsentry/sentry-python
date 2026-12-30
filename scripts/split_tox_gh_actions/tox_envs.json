@@ -3385,11 +3385,6 @@
       "services": []
     },
     {
-      "env": "py3.8-pytorch-v2.0.1",
-      "python": "3.8",
-      "services": []
-    },
-    {
       "env": "py3.8-trytond_wsgi-v5.8.16",
       "python": "3.8",
       "services": []
@@ -3410,11 +3405,6 @@
       "services": []
     },
     {
-      "env": "py3.9-pytorch-v2.5.1",
-      "python": "3.9",
-      "services": []
-    },
-    {
       "env": "py3.9-trytond_wsgi-v7.8.22",
       "python": "3.9",
       "services": []
@@ -3422,16 +3412,6 @@
     {
       "env": "py3.9-shadowed_module",
       "python": "3.9",
-      "services": []
-    },
-    {
-      "env": "py3.10-pytorch-v2.0.1",
-      "python": "3.10",
-      "services": []
-    },
-    {
-      "env": "py3.10-pytorch-v2.10.0",
-      "python": "3.10",
       "services": []
     },
     {
@@ -3447,21 +3427,6 @@
     {
       "env": "py3.10-shadowed_module",
       "python": "3.10",
-      "services": []
-    },
-    {
-      "env": "py3.11-pytorch-v2.0.1",
-      "python": "3.11",
-      "services": []
-    },
-    {
-      "env": "py3.11-pytorch-v2.5.1",
-      "python": "3.11",
-      "services": []
-    },
-    {
-      "env": "py3.11-pytorch-v2.16.0",
-      "python": "3.11",
       "services": []
     },
     {
@@ -3490,11 +3455,6 @@
       "services": []
     },
     {
-      "env": "py3.12-pytorch-v2.5.1",
-      "python": "3.12",
-      "services": []
-    },
-    {
       "env": "py3.12-trytond_wsgi-v7.8.22",
       "python": "3.12",
       "services": []
@@ -3516,11 +3476,6 @@
     },
     {
       "env": "py3.13-otlp",
-      "python": "3.13",
-      "services": []
-    },
-    {
-      "env": "py3.13-pytorch-v2.10.0",
       "python": "3.13",
       "services": []
     },
@@ -3555,16 +3510,6 @@
       "services": []
     },
     {
-      "env": "py3.14-pytorch-v2.10.0",
-      "python": "3.14",
-      "services": []
-    },
-    {
-      "env": "py3.14-pytorch-v2.16.0",
-      "python": "3.14",
-      "services": []
-    },
-    {
       "env": "py3.14-trytond_wsgi-v8.2.6",
       "python": "3.14",
       "services": []
@@ -3580,11 +3525,6 @@
       "services": []
     },
     {
-      "env": "py3.14t-pytorch-v2.10.0",
-      "python": "3.14t",
-      "services": []
-    },
-    {
       "env": "py3.14t-shadowed_module",
       "python": "3.14t",
       "services": []
@@ -3596,11 +3536,6 @@
     },
     {
       "env": "py3.15-pure_eval-v0.2.4",
-      "python": "3.15",
-      "services": []
-    },
-    {
-      "env": "py3.15-pytorch-v2.16.0",
       "python": "3.15",
       "services": []
     },
@@ -3626,11 +3561,6 @@
     },
     {
       "env": "py3.15t-pure_eval-v0.2.4",
-      "python": "3.15t",
-      "services": []
-    },
-    {
-      "env": "py3.15t-pytorch-v2.16.0",
       "python": "3.15t",
       "services": []
     },

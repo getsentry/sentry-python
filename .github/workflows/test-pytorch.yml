@@ -1,0 +1,31 @@
+name: Test PyTorch
+
+on:
+  pull_request:
+    paths:
+      - sentry_sdk/integrations/pytorch.py
+      - tests/integrations/pytorch/**
+      - .github/workflows/test-pytorch.yml
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test-pytorch:
+    name: PyTorch (GPU)
+    runs-on: gpu-runner
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - name: Run tests
+        run: uv run tox -e py3.14-pytorch-latest

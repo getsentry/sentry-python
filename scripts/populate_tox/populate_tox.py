@@ -1303,7 +1303,7 @@ def main() -> dict[str, list[ResolvedTestSuite]]:
     # Process packages
     packages: defaultdict[str, list[ResolvedTestSuite]] = defaultdict(list)
 
-    for group, integrations in GROUPS.items():
+    for group, integrations in (GROUPS | {"PyTorch": ["pytorch"]}).items():
         for integration in integrations:
             if integration in IGNORE:
                 continue

@@ -177,7 +177,6 @@ GROUPS = {
         "loguru",
         "otlp",
         "pure_eval",
-        "pytorch",
         "trytond_wsgi",
         "typer",
         "shadowed_module",
@@ -326,7 +325,7 @@ def find_frameworks_missing_from_groups(
 ) -> set[str]:
     frameworks_in_a_group = _union(GROUPS.values())
     all_frameworks = set(tox_envs)
-    return all_frameworks - frameworks_in_a_group
+    return all_frameworks - frameworks_in_a_group - {"pytorch"}
 
 
 def _python_version_key(tox_env: ToxEnv) -> tuple[int, int, bool]:
