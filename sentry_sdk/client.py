@@ -862,6 +862,7 @@ class _Client(BaseClient):
         scope.apply_to_telemetry(telemetry)
 
         before_send = None
+        metric_name = None
 
         if ty == "log":
             before_send = get_before_send_log(self.options)
@@ -870,6 +871,8 @@ class _Client(BaseClient):
         elif ty == "metric":
             before_send = get_before_send_metric(self.options)
             serialized = telemetry
+            if self.options["_experiments"].get("metrics_target_per_second"):
+                metric_name = telemetry["name"]  # type: ignore[index, typeddict-item]
 
         elif ty == "span":
             before_send = get_before_send_span(self.options)
@@ -891,6 +894,12 @@ class _Client(BaseClient):
                 if serialized is None:
                     self._record_lost_telemetry("before_send", ty, telemetry)  # type: ignore[arg-type]
                     return
+                if metric_name is not None and serialized.get("name") != metric_name:
+                    logger.debug(
+                        "[Metrics] Changing the metric name in before_send_metric is not supported when metrics_target_per_second is set. Keeping the original name %s.",
+                        metric_name,
+                    )
+                    serialized["name"] = metric_name  # type: ignore[typeddict-unknown-key]
 
             elif ty == "span" and isinstance(telemetry, Span):
                 # Reset the span to its original value before we attempted

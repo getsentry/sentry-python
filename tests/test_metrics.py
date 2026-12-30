@@ -290,6 +290,29 @@ def test_metrics_before_send_returns_none_records_before_send(
     assert item.payload.json["items"][0]["name"] == "test.drop"
 
 
+def test_metrics_before_send_unsupported_edit(sentry_init, capture_items):
+    def _before_metric(record, hint):
+        record["name"] = "test.renamed"
+        return record
+
+    sentry_init(
+        before_send_metric=_before_metric,
+        _experiments={"metrics_target_per_second": {"test.original": 2}},
+    )
+    items = capture_items("trace_metric")
+
+    sentry_sdk.metrics.count("test.original", 1)
+
+    get_client().flush()
+
+    metrics = [item.payload for item in items]
+
+    assert len(metrics) == 1
+    (metric,) = metrics
+
+    assert metric["name"] == "test.original"
+
+
 @pytest.mark.parametrize("window_sampling", [None, {"test.sampled": 2}])
 def test_transport_format(sentry_init, window_sampling, capture_envelopes):
     sentry_init(
