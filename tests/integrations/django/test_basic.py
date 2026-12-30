@@ -713,6 +713,7 @@ def test_django_connect_trace(
         if span["attributes"].get(ATTRIBUTE.SENTRY_OP) == "db":
             attributes = span.get("attributes")
             assert attributes.get(ATTRIBUTE.DB_SYSTEM_NAME) == "postgresql"
+            assert attributes.get(ATTRIBUTE.DB_DRIVER_NAME) in ("psycopg2", "psycopg")
 
     assert '- sentry.op="db": name="connect"' in render_span_tree(spans)
 
@@ -798,6 +799,7 @@ def test_db_connection_span_data(
         if span["attributes"].get(ATTRIBUTE.SENTRY_OP) == "db":
             attributes = span.get("attributes")
             assert attributes.get(ATTRIBUTE.DB_SYSTEM_NAME) == "postgresql"
+            assert attributes.get(ATTRIBUTE.DB_DRIVER_NAME) in ("psycopg2", "psycopg")
             conn_params = connections["postgres"].get_connection_params()
             assert attributes.get(ATTRIBUTE.DB_NAMESPACE) is not None
             assert attributes.get(ATTRIBUTE.DB_NAMESPACE) == conn_params.get(

@@ -415,6 +415,7 @@ VALUES ('password', false, %s, %s, %s, %s, false, true, %s);"""
 
     # Verify other database attributes
     assert commit_span["attributes"].get(ATTRIBUTE.DB_SYSTEM_NAME) == "sqlite"
+    assert commit_span["attributes"].get(ATTRIBUTE.DB_DRIVER_NAME) == "sqlite3"
     conn_params = connection.get_connection_params()
     assert commit_span["attributes"].get(ATTRIBUTE.DB_NAMESPACE) is not None
     assert commit_span["attributes"].get(ATTRIBUTE.DB_NAMESPACE) == conn_params.get(
@@ -709,6 +710,7 @@ VALUES ('password', false, %s, %s, %s, %s, false, true, %s);"""
 
     # Verify other database attributes
     assert commit_span["attributes"].get(ATTRIBUTE.DB_SYSTEM_NAME) == "sqlite"
+    assert commit_span["attributes"].get(ATTRIBUTE.DB_DRIVER_NAME) == "sqlite3"
     conn_params = connection.get_connection_params()
     assert commit_span["attributes"].get(ATTRIBUTE.DB_NAMESPACE) is not None
     assert commit_span["attributes"].get(ATTRIBUTE.DB_NAMESPACE) == conn_params.get(
