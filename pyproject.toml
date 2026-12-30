@@ -153,7 +153,6 @@ filterwarnings = [
     "error::pytest.PytestUnraisableExceptionWarning",
     "ignore:pkg_resources is deprecated as an API::sentry_sdk\\.utils",
     "ignore:coroutine 'patch_loop_close\\.<locals>\\._flush' was never awaited:RuntimeWarning",
-    "ignore:Unclosed <MemoryObject(Send|Receive)Stream:ResourceWarning",
     "ignore:unclosed file <_io\\.BufferedReader name='.*django/asgi/image\\.png':ResourceWarning",
     "ignore:unclosed <socket\\.socket:ResourceWarning",
     "ignore:Implicitly cleaning up <HTTPError:ResourceWarning",
