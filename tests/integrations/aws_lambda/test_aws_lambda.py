@@ -99,6 +99,7 @@ def test_environment():
         stderr=debug_log,
         text=True,  # This makes stdout/stderr return strings instead of bytes
     )
+    debug_log.close()
 
     try:
         # Wait for SAM to be ready
