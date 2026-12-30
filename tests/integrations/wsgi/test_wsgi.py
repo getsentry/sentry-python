@@ -672,6 +672,19 @@ def test_file_response_wrapping(
             True,
             "https://example.com/test",
         ),
+        # Several proxies append to the headers, the first value is the client's
+        (
+            {
+                "wsgi.url_scheme": "http",
+                "SERVER_NAME": "internal",
+                "SERVER_PORT": "80",
+                "PATH_INFO": "/test",
+                "HTTP_X_FORWARDED_PROTO": "https, http",
+                "HTTP_X_FORWARDED_HOST": "example.com:443, proxy.internal",
+            },
+            True,
+            "https://example.com/test",
+        ),
     ],
     ids=[
         "ignores_forwarded_proto_when_disabled",
@@ -680,6 +693,7 @@ def test_file_response_wrapping(
         "strips_default_https_port_from_forwarded_host",
         "preserves_non_default_port_on_forwarded_host",
         "strips_default_port_from_http_host_with_forwarded_proto",
+        "uses_first_value_of_forwarded_lists",
     ],
 )
 def test_get_request_url_x_forwarded_proto(environ, use_x_forwarded_for, expected_url):
