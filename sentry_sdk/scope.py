@@ -45,6 +45,7 @@ from sentry_sdk.utils import (
     exc_info_from_error,
     format_attribute,
     logger,
+    replace_lone_surrogates,
 )
 
 if TYPE_CHECKING:
@@ -1358,8 +1359,15 @@ class Scope:
 
         # This check is just for mypy -
         if not isinstance(event["breadcrumbs"], AnnotatedValue):
-            event["breadcrumbs"].setdefault("values", [])
-            event["breadcrumbs"]["values"].extend(self._breadcrumbs)
+            values = event["breadcrumbs"].setdefault("values", [])
+            for crumb in self._breadcrumbs:
+                message = crumb.get("message")
+                if isinstance(message, str):
+                    scrubbed = replace_lone_surrogates(message)
+                    if scrubbed is not message:
+                        # Copy so the breadcrumb stored on the scope keeps its raw value.
+                        crumb = {**crumb, "message": scrubbed}
+                values.append(crumb)
 
         # Attempt to sort timestamps
         try:
@@ -1409,7 +1417,14 @@ class Scope:
         self, event: "Event", hint: "Hint", options: "Optional[Dict[str, Any]]"
     ) -> None:
         if self._tags:
-            event.setdefault("tags", {}).update(self._tags)
+            tags = {}
+            for key, value in self._tags.items():
+                if isinstance(key, str):
+                    key = replace_lone_surrogates(key)
+                if isinstance(value, str):
+                    value = replace_lone_surrogates(value)
+                tags[key] = value
+            event.setdefault("tags", {}).update(tags)
 
     def _apply_contexts_to_event(
         self, event: "Event", hint: "Hint", options: "Optional[Dict[str, Any]]"

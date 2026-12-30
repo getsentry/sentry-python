@@ -20,6 +20,7 @@ from sentry_sdk.scope import (
     use_isolation_scope,
     use_scope,
 )
+from sentry_sdk.utils import json_dumps
 
 
 def test_copying():
@@ -1038,3 +1039,42 @@ def test_conversation_id_clear():
 
     scope.clear()
     assert scope.get_conversation_id() is None
+
+
+def test_lone_surrogates_in_tags_are_replaced():
+    """Lone surrogates in tag keys and values are replaced in the event.
+
+    json.dumps writes lone surrogates as escape sequences, which Relay
+    rejects, dropping the whole event. The scope keeps the raw value.
+    """
+    scope = Scope()
+    scope.set_tag("tag\udcfckey", "value\udcff")
+    event = scope.apply_to_event({}, {})
+
+    assert event["tags"] == {"tag\ufffdkey": "value\ufffd"}
+    assert scope._tags == {"tag\udcfckey": "value\udcff"}
+    assert b"udcff" not in json_dumps(event)
+
+
+def test_lone_surrogates_in_breadcrumb_messages_are_replaced():
+    """Lone surrogates in breadcrumb messages are replaced in the event.
+
+    Breadcrumbs carry file paths and other strings decoded with
+    surrogateescape, so the message can contain lone surrogates. The
+    scope keeps the raw breadcrumb.
+    """
+    scope = Scope()
+    scope._breadcrumbs.append(
+        {
+            "type": "default",
+            "category": "x",
+            "message": "bad\udcffname",
+            "timestamp": 1.0,
+        }
+    )
+    event = scope.apply_to_event({}, {})
+
+    stored = event["breadcrumbs"]["values"][0]
+    assert stored["message"] == "bad\ufffdname"
+    assert scope._breadcrumbs[0]["message"] == "bad\udcffname"
+    assert b"udcff" not in json_dumps(event)

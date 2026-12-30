@@ -20,6 +20,7 @@ from sentry_sdk.utils import (
     format_attribute,
     get_current_thread_meta,
     logger,
+    replace_lone_surrogates,
     should_be_treated_as_error,
     timestamp_to_datetime,
 )
@@ -577,7 +578,11 @@ class Span:
         res: "SpanJSON" = {
             "trace_id": self.trace_id,
             "span_id": self.span_id,
-            "name": self._name if self._name is not None else "<unlabeled span>",
+            "name": (
+                replace_lone_surrogates(self._name)
+                if self._name is not None
+                else "<unlabeled span>"
+            ),
             "status": self._status,
             "is_segment": self._is_segment(),
             "start_timestamp": self._start_timestamp.timestamp(),
