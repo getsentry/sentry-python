@@ -25,6 +25,7 @@ CODING_AGENT_ENV_VARS = (
     "CODEX_SANDBOX",
     "CURSOR_AGENT",
     "GEMINI_CLI",
+    "ANTIGRAVITY_AGENT",
 )
 
 # Without git we can't tell whose change it is, so the window is shorter.

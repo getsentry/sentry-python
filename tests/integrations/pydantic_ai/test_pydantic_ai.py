@@ -11,8 +11,14 @@ from pydantic_ai.messages import (
     BinaryContent,
     ImageUrl,
     ModelMessage,
+    ModelRequest,
     ModelResponse,
+    TextPart,
+    ThinkingPart,
     ToolCallPart,
+    ToolReturn,
+    ToolReturnPart,
+    UserPromptPart,
 )
 from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.models.function import AgentInfo, FunctionModel
@@ -53,6 +59,7 @@ def get_test_agent() -> "Callable[[], Agent[None, str]]":
             ResponseMetadataTestModel(),
             name="test_agent",
             system_prompt="You are a helpful test assistant.",
+            instructions=["Instruction 1", "Instruction 2"],
         )
 
     return inner
@@ -96,38 +103,33 @@ def sync_event_loop() -> "Iterator[asyncio.AbstractEventLoop]":
 
 
 @pytest.mark.asyncio
-async def test_agent_run_async(
+async def test_agent_run_no_sensitive_data(
     sentry_init: "Callable[..., None]",
     capture_items: "Callable[..., list[UnwrappedItem]]",
+    get_test_agent: "Callable[[], Agent[None, str]]",
 ) -> None:
     """
     Test that the integration creates spans for async agent runs.
     """
-    # pydantic-ai >=2.36.0 joins multiple instructions with a blank line, earlier versions with a single newline
-    assert PYDANTIC_AI_VERSION is not None
-    instructions_separator = "\n\n" if PYDANTIC_AI_VERSION >= (2, 36) else "\n"
-
     sentry_init(
         integrations=[PydanticAIIntegration()],
         traces_sample_rate=1.0,
         data_collection={
             "gen_ai": {
-                "inputs": True,
-                "outputs": True,
+                "inputs": False,
+                "outputs": False,
             }
         },
     )
 
-    test_agent = Agent(
-        "test",
-        name="test_agent",
-        system_prompt="You are a helpful test assistant.",
-        instructions=["Instruction 1", "Instruction 2"],
-    )
+    test_agent = get_test_agent()
     items = capture_items("span")
 
     result = await test_agent.run(
-        ["Message demonstrating the absence of truncation.", "Test input"]
+        [
+            "First part",
+            "Second part",
+        ]
     )
 
     assert result is not None
@@ -152,35 +154,10 @@ async def test_agent_run_async(
     chat_span = chat_spans[0]
     assert "chat" in chat_span["name"]
     assert chat_span["attributes"][ATTRIBUTE.GEN_AI_OPERATION_NAME] == "chat"
-    assert json.loads(chat_span["attributes"][ATTRIBUTE.GEN_AI_INPUT_MESSAGES]) == [
-        {
-            "role": "system",
-            "parts": [{"type": "text", "content": "You are a helpful test assistant."}],
-        },
-        {
-            "role": "user",
-            "parts": [
-                {
-                    "type": "text",
-                    "content": "Message demonstrating the absence of truncation.",
-                },
-                {
-                    "type": "text",
-                    "content": "Test input",
-                },
-            ],
-        },
-    ]
-    assert json.loads(
-        chat_span["attributes"][ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS]
-    ) == [
-        {
-            "type": "text",
-            "content": f"Instruction 1{instructions_separator}Instruction 2",
-        },
-    ]
     assert ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS in chat_span["attributes"]
     assert ATTRIBUTE.GEN_AI_USAGE_OUTPUT_TOKENS in chat_span["attributes"]
+    assert chat_span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_FINISH_REASONS] == ["stop"]
+    assert chat_span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_ID] == "resp_123"
 
 
 @pytest.mark.asyncio
@@ -189,6 +166,10 @@ async def test_agent_run_inputs(
     capture_items: "Callable[..., list[UnwrappedItem]]",
     get_test_agent: "Callable[[], Agent[None, str]]",
 ) -> None:
+    # pydantic-ai >=2.36.0 joins multiple instructions with a blank line, earlier versions with a single newline
+    assert PYDANTIC_AI_VERSION is not None
+    instructions_separator = "\n\n" if PYDANTIC_AI_VERSION >= (2, 36) else "\n"
+
     sentry_init(
         integrations=[PydanticAIIntegration()],
         traces_sample_rate=1.0,
@@ -218,10 +199,12 @@ async def test_agent_run_inputs(
     invoke_agent_spans = [
         s
         for s in spans
-        if s["attributes"][ATTRIBUTE.SENTRY_OP] == "gen_ai.invoke_agent"
+        if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.invoke_agent"
     ]
     chat_spans = [
-        s for s in spans if s["attributes"][ATTRIBUTE.SENTRY_OP] == "gen_ai.chat"
+        s
+        for s in spans
+        if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.chat"
     ]
 
     assert len(invoke_agent_spans) == 1
@@ -251,6 +234,95 @@ async def test_agent_run_inputs(
         },
         {"role": "user", "parts": user_parts},
     ]
+
+    system_instructions = [
+        {
+            "type": "text",
+            "content": f"Instruction 1{instructions_separator}Instruction 2",
+        },
+    ]
+
+    assert (
+        json.loads(
+            invoke_agent_spans[0]["attributes"][ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS]
+        )
+        == system_instructions
+    )
+    assert (
+        json.loads(chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS])
+        == system_instructions
+    )
+
+
+@pytest.mark.asyncio
+async def test_agent_run_outputs(
+    sentry_init: "Callable[..., None]",
+    capture_items: "Callable[..., list[UnwrappedItem]]",
+    get_test_agent: "Callable[[], Agent[None, str]]",
+) -> None:
+    sentry_init(
+        integrations=[PydanticAIIntegration()],
+        traces_sample_rate=1.0,
+        data_collection={
+            "gen_ai": {
+                "inputs": False,
+                "outputs": True,
+            }
+        },
+    )
+
+    def response_model(
+        messages: "list[ModelMessage]", info: "AgentInfo"
+    ) -> ModelResponse:
+        return ModelResponse(
+            parts=[
+                ThinkingPart(content="Let me reason step by step..."),
+                TextPart(content="the model response"),
+            ]
+        )
+
+    test_agent = get_test_agent()
+    items = capture_items("span")
+
+    await test_agent.run("Test input", model=FunctionModel(response_model))
+
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+
+    invoke_agent_spans = [
+        s
+        for s in spans
+        if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.invoke_agent"
+    ]
+    chat_spans = [
+        s
+        for s in spans
+        if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.chat"
+    ]
+
+    assert len(invoke_agent_spans) == 1
+    assert len(chat_spans) == 1
+
+    output_messages = [
+        {
+            "role": "assistant",
+            "parts": [
+                {"type": "reasoning", "content": "Let me reason step by step..."},
+                {"type": "text", "content": "the model response"},
+            ],
+        },
+    ]
+
+    assert (
+        json.loads(
+            invoke_agent_spans[0]["attributes"][ATTRIBUTE.GEN_AI_OUTPUT_MESSAGES]
+        )
+        == output_messages
+    )
+    assert (
+        json.loads(chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_OUTPUT_MESSAGES])
+        == output_messages
+    )
 
 
 @pytest.mark.asyncio
@@ -329,10 +401,6 @@ def test_agent_run_sync(
         if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.chat"
     ]
     assert len(chat_spans) == 1
-    assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_FINISH_REASONS] == [
-        "stop"
-    ]
-    assert chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_ID] == "resp_123"
 
 
 def test_agent_run_sync_model_error(
@@ -432,11 +500,7 @@ async def test_agent_run_stream(
         },
     ]
     assert ATTRIBUTE.GEN_AI_USAGE_INPUT_TOKENS in chat_spans[0]["attributes"]
-    # Streaming responses should still have output data
-    assert (
-        ATTRIBUTE.GEN_AI_RESPONSE_TEXT in chat_spans[0]["attributes"]
-        or ATTRIBUTE.GEN_AI_RESPONSE_MODEL in chat_spans[0]["attributes"]
-    )
+    assert ATTRIBUTE.GEN_AI_RESPONSE_MODEL in chat_spans[0]["attributes"]
 
 
 @pytest.mark.asyncio
@@ -490,7 +554,7 @@ async def test_agent_run_stream_events(
 
 
 @pytest.mark.asyncio
-async def test_agent_with_tools(
+async def test_agent_with_tools_no_sensitive_data(
     sentry_init: "Callable[..., None]",
     capture_items: "Callable[..., list[UnwrappedItem]]",
     get_test_agent: "Callable[[], Agent[None, str]]",
@@ -503,8 +567,8 @@ async def test_agent_with_tools(
         traces_sample_rate=1.0,
         data_collection={
             "gen_ai": {
-                "inputs": True,
-                "outputs": True,
+                "inputs": False,
+                "outputs": False,
             }
         },
     )
@@ -526,11 +590,6 @@ async def test_agent_with_tools(
     spans = [item.payload for item in items]
 
     # Find child span types (invoke_agent is the transaction, not a child span)
-    chat_spans = [
-        s
-        for s in spans
-        if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.chat"
-    ]
     tool_spans = [
         s
         for s in spans
@@ -545,14 +604,6 @@ async def test_agent_with_tools(
     assert "execute_tool" in tool_span["name"]
     assert tool_span["attributes"][ATTRIBUTE.GEN_AI_OPERATION_NAME] == "execute_tool"
     assert tool_span["attributes"][ATTRIBUTE.GEN_AI_TOOL_NAME] == "add_numbers"
-    assert ATTRIBUTE.GEN_AI_TOOL_CALL_ARGUMENTS in tool_span["attributes"]
-    assert ATTRIBUTE.GEN_AI_TOOL_CALL_RESULT in tool_span["attributes"]
-
-    for chat_span in chat_spans:
-        (tool_definition,) = json.loads(
-            chat_span["attributes"][ATTRIBUTE.GEN_AI_TOOL_DEFINITIONS]
-        )
-        assert tool_definition["name"] == "add_numbers"
 
 
 @pytest.mark.parametrize(
@@ -822,6 +873,7 @@ async def test_system_prompt_attribute_no_sensitive_data(
         "test",
         name="test_system",
         system_prompt="You are a helpful assistant specialized in testing.",
+        instructions=["Instruction 1", "Instruction 2"],
     )
 
     sentry_init(
@@ -883,48 +935,6 @@ async def test_error_handling(
 
     assert spans[1]["is_segment"] is True
     assert spans[1]["status"] != "error"  # Could be None or some other status
-
-
-@pytest.mark.asyncio
-async def test_no_sensitive_data(
-    sentry_init: "Callable[..., None]",
-    capture_items: "Callable[..., list[UnwrappedItem]]",
-) -> None:
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": False,
-                "outputs": False,
-            }
-        },
-    )
-    items = capture_items("span")
-
-    test_agent = Agent(
-        "test",
-        name="test_agent",
-        system_prompt="You are a helpful test assistant.",
-        instructions=["Instruction 1", "Instruction 2"],
-    )
-    await test_agent.run("Sensitive input")
-
-    sentry_sdk.flush()
-    spans = [item.payload for item in items]
-
-    # Find child spans (invoke_agent is the transaction, not a child span)
-    chat_spans = [
-        s
-        for s in spans
-        if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.chat"
-    ]
-
-    # Verify that messages and response text are not captured
-    for span in chat_spans:
-        assert ATTRIBUTE.GEN_AI_INPUT_MESSAGES not in span["attributes"]
-        assert ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS not in span["attributes"]
-        assert ATTRIBUTE.GEN_AI_RESPONSE_TEXT not in span["attributes"]
 
 
 @pytest.mark.asyncio
@@ -1212,6 +1222,64 @@ async def test_context_isolation_concurrent_agents(
 
 
 @pytest.mark.asyncio
+async def test_instructions_from_message_history(
+    sentry_init: "Callable[..., None]",
+    capture_items: "Callable[..., list[UnwrappedItem]]",
+) -> None:
+    """
+    Test that instructions from the message history are recorded when resuming from a tool return.
+    Specifically, the case where instructions are grabbed from the second-to-last request when the last
+    request only contains tool returns.
+    """
+    sentry_init(
+        integrations=[PydanticAIIntegration()],
+        traces_sample_rate=1.0,
+        data_collection={
+            "gen_ai": {
+                "inputs": True,
+            }
+        },
+    )
+
+    agent = Agent("test", name="test_agent")
+    items = capture_items("span")
+
+    await agent.run(
+        message_history=[
+            ModelRequest(
+                parts=[UserPromptPart(content="Test input")],
+                instructions="Instruction 1",
+            ),
+            ModelResponse(
+                parts=[
+                    ToolCallPart(
+                        tool_name="multiply", args={"a": 5, "b": 3}, tool_call_id="1"
+                    )
+                ]
+            ),
+            ModelRequest(
+                parts=[
+                    ToolReturnPart(tool_name="multiply", content=15, tool_call_id="1")
+                ]
+            ),
+        ]
+    )
+
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+    chat_spans = [
+        s
+        for s in spans
+        if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.chat"
+    ]
+    assert len(chat_spans) == 1
+
+    assert json.loads(
+        chat_spans[0]["attributes"][ATTRIBUTE.GEN_AI_SYSTEM_INSTRUCTIONS]
+    ) == [{"type": "text", "content": "Instruction 1"}]
+
+
+@pytest.mark.asyncio
 async def test_model_name_extraction_with_callable(
     sentry_init: "Callable[..., None]",
 ) -> None:
@@ -1488,7 +1556,7 @@ async def test_update_ai_client_span_with_none_response(
     span = sentry_sdk.start_span(name="test_span")
 
     # Update with None response - should not raise
-    update_ai_client_span(span, None)
+    update_ai_client_span(span, None, PydanticAIIntegration._version)
 
     span.end()
 
@@ -1536,7 +1604,7 @@ async def test_set_usage_data_with_none_usage(
     span = sentry_sdk.start_span(name="test_span")
 
     # Pass None usage - should not raise
-    _set_usage_data(span, None)  # type: ignore[arg-type]
+    _set_usage_data(span, None, PydanticAIIntegration._version)  # type: ignore[arg-type]
 
     span.end()
 
@@ -1567,57 +1635,9 @@ async def test_set_usage_data_with_partial_fields(
     mock_usage.total_tokens = 100
 
     # Should only set the non-None fields
-    _set_usage_data(span, mock_usage)
+    _set_usage_data(span, mock_usage, PydanticAIIntegration._version)
 
     span.end()
-
-
-@pytest.mark.asyncio
-async def test_message_parts_with_tool_return(
-    sentry_init: "Callable[..., None]",
-    capture_items: "Callable[..., list[UnwrappedItem]]",
-) -> None:
-    """
-    Test that ToolReturnPart messages are handled correctly.
-    """
-    from pydantic_ai import Agent
-
-    agent = Agent(
-        "test",
-        name="test_tool_return",
-    )
-
-    @agent.tool_plain
-    def test_tool(x: int) -> int:
-        """Test tool."""
-        return x * 2
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": True,
-                "outputs": True,
-            }
-        },
-    )
-    items = capture_items("span")
-
-    # Run with history containing tool return
-    await agent.run("Use test_tool with 5")
-
-    sentry_sdk.flush()
-    spans = [item.payload for item in items]
-
-    chat_spans = [
-        s
-        for s in spans
-        if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.chat"
-    ]
-
-    # Should have chat spans
-    assert len(chat_spans) == 2
 
 
 @pytest.mark.asyncio
@@ -1877,75 +1897,6 @@ async def test_tool_execution_without_span_context(
 
 
 @pytest.mark.asyncio
-async def test_invoke_agent_span_with_callable_instruction(
-    sentry_init: "Callable[..., None]",
-) -> None:
-    """
-    Test that invoke_agent_span skips callable instructions correctly.
-    """
-    from unittest.mock import MagicMock
-
-    from sentry_sdk.integrations.pydantic_ai.spans.invoke_agent import invoke_agent_span
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": True,
-                "outputs": True,
-            }
-        },
-    )
-
-    # Create mock agent with callable instruction
-    mock_agent = MagicMock()
-    mock_agent.name = "test_agent"
-    mock_agent._system_prompts = []
-
-    # Add both string and callable instructions
-    mock_callable = lambda: "Dynamic instruction"
-    mock_agent._instructions = ["Static instruction", mock_callable]
-
-    # Create span
-    span = invoke_agent_span("Test prompt", mock_agent, None)
-    span.end()
-
-
-@pytest.mark.asyncio
-async def test_invoke_agent_span_with_string_instructions(
-    sentry_init: "Callable[..., None]",
-) -> None:
-    """
-    Test that invoke_agent_span handles string instructions (not list).
-    """
-    from unittest.mock import MagicMock
-
-    from sentry_sdk.integrations.pydantic_ai.spans.invoke_agent import invoke_agent_span
-
-    sentry_init(
-        integrations=[PydanticAIIntegration()],
-        traces_sample_rate=1.0,
-        data_collection={
-            "gen_ai": {
-                "inputs": True,
-                "outputs": True,
-            }
-        },
-    )
-
-    # Create mock agent with string instruction
-    mock_agent = MagicMock()
-    mock_agent.name = "test_agent"
-    mock_agent._system_prompts = []
-    mock_agent._instructions = "Single instruction string"
-
-    # Create span
-    span = invoke_agent_span("Test prompt", mock_agent, None)
-    span.end()
-
-
-@pytest.mark.asyncio
 async def test_ai_client_span_with_streaming_flag(
     sentry_init: "Callable[..., None]",
 ) -> None:
@@ -1965,7 +1916,14 @@ async def test_ai_client_span_with_streaming_flag(
     scope._contexts["pydantic_ai_agent"] = {"_streaming": True}
 
     # Create ai_client span
-    span = ai_client_context([], None, None, None, ModelRequestParameters()).span  # type: ignore[arg-type]
+    span = ai_client_context(
+        [],
+        None,
+        None,  # type: ignore[arg-type]
+        None,
+        ModelRequestParameters(),
+        version=PydanticAIIntegration._version,
+    ).span
     span.end()
 
 
@@ -1995,7 +1953,14 @@ async def test_ai_client_span_gets_agent_from_scope(
     scope._contexts["pydantic_ai_agent"] = {"_agent": mock_agent}
 
     # Create ai_client span without passing agent
-    span = ai_client_context([], None, None, None, ModelRequestParameters()).span  # type: ignore[arg-type]
+    span = ai_client_context(
+        [],
+        None,
+        None,  # type: ignore[arg-type]
+        None,
+        ModelRequestParameters(),
+        version=PydanticAIIntegration._version,
+    ).span
     span.end()
 
 
@@ -2031,7 +1996,7 @@ async def test_set_usage_data_with_token_details(
             cache_read_tokens=80,
             cache_write_tokens=20,
         )
-    _set_usage_data(span, usage)
+    _set_usage_data(span, usage, PydanticAIIntegration._version)
     span.end()
 
     sentry_sdk.flush()
@@ -2137,6 +2102,11 @@ async def test_agent_with_tools_outputs(
     sentry_sdk.flush()
     spans = [item.payload for item in items]
 
+    invoke_agent_spans = [
+        s
+        for s in spans
+        if s["attributes"].get(ATTRIBUTE.SENTRY_OP, "") == "gen_ai.invoke_agent"
+    ]
     chat_spans = [
         s
         for s in spans
@@ -2163,8 +2133,16 @@ async def test_agent_with_tools_outputs(
     assert tool_calls[0]["name"] == "add_numbers"
     assert tool_calls[0]["arguments"]
 
-    for chat_span in chat_spans:
-        assert ATTRIBUTE.GEN_AI_RESPONSE_MODEL in chat_span["attributes"]
+    assert len(invoke_agent_spans) == 1
+    assert json.loads(
+        invoke_agent_spans[0]["attributes"][ATTRIBUTE.GEN_AI_OUTPUT_MESSAGES]
+    ) == [
+        {
+            "role": "assistant",
+            "parts": [{"type": "text", "content": result.output}],
+            "finish_reason": "stop",
+        },
+    ]
 
 
 @pytest.mark.asyncio
@@ -2220,23 +2198,15 @@ async def test_agent_with_tools_inputs(
     )
     expected_tool_return = tool_input["a"] + tool_input["b"]
 
-    tool_messages = [
-        message
-        for chat_span in chat_spans
-        for message in json.loads(
-            chat_span["attributes"][ATTRIBUTE.GEN_AI_INPUT_MESSAGES]
-        )
-        if any(
-            part["type"] == "tool_call_response" for part in message.get("parts", [])
-        )
-    ]
+    tool_message = json.loads(
+        chat_spans[-1]["attributes"][ATTRIBUTE.GEN_AI_INPUT_MESSAGES]
+    )[-1]
 
     assert PYDANTIC_AI_VERSION is not None
-    assert len(tool_messages) >= 1
-    assert tool_messages[0]["role"] == (
+    assert tool_message["role"] == (
         "tool" if PYDANTIC_AI_VERSION >= (2, 32) else "user"
     )
-    assert tool_messages[0]["parts"] == [
+    assert tool_message["parts"] == [
         {
             "type": "tool_call_response",
             "id": "pyd_ai_tool_call_id__add_numbers",
@@ -2244,3 +2214,65 @@ async def test_agent_with_tools_inputs(
             "result": expected_tool_return,
         }
     ]
+
+
+@pytest.mark.parametrize(
+    "tool_result, expected_attribute",
+    [
+        pytest.param("sunny", "sunny", id="str"),
+        pytest.param({"sky": "clear"}, '{"sky": "clear"}', id="dict"),
+        pytest.param(
+            ToolReturn("sunny", content="From station 7.", metadata={"raw": "0x1f"}),
+            "sunny",
+            id="tool_return_str",
+        ),
+        pytest.param(
+            ToolReturn({"sky": "clear"}, metadata={"raw": "0x1f"}),
+            '{"sky": "clear"}',
+            id="tool_return_dict",
+        ),
+        pytest.param(
+            ToolReturn(None, metadata={"raw": "0x1f"}), None, id="tool_return_none"
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_tool_span_records_result_sent_to_model(
+    sentry_init: "Callable[..., None]",
+    capture_items: "Callable[..., list[UnwrappedItem]]",
+    get_test_agent: "Callable[[], Agent[None, str]]",
+    tool_result: object,
+    expected_attribute: "str | None",
+) -> None:
+    sentry_init(
+        integrations=[PydanticAIIntegration()],
+        traces_sample_rate=1.0,
+        data_collection={
+            "gen_ai": {
+                "inputs": False,
+                "outputs": True,
+            }
+        },
+    )
+
+    test_agent = get_test_agent()
+
+    @test_agent.tool_plain
+    def get_weather() -> object:
+        return tool_result
+
+    items = capture_items("span")
+
+    await test_agent.run("What is the weather?")
+
+    sentry_sdk.flush()
+    (tool_span,) = (
+        item.payload
+        for item in items
+        if item.payload["attributes"].get(ATTRIBUTE.SENTRY_OP) == "gen_ai.execute_tool"
+    )
+
+    assert (
+        tool_span["attributes"].get(ATTRIBUTE.GEN_AI_TOOL_CALL_RESULT)
+        == expected_attribute
+    )

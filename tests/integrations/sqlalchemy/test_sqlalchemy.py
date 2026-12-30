@@ -79,6 +79,8 @@ def test_orm_queries(
         },
     ]
 
+    engine.dispose()
+
 
 def test_transactions(
     sentry_init,
@@ -161,6 +163,8 @@ def test_transactions(
 """
     )
 
+    engine.dispose()
+
 
 def test_transactions_no_engine_url(
     sentry_init,
@@ -224,6 +228,8 @@ def test_transactions_no_engine_url(
         assert ATTRIBUTE.DB_NAME not in span["attributes"]
         assert ATTRIBUTE.SERVER_PORT not in span["attributes"]
 
+    engine.dispose()
+
 
 def test_long_sql_query_preserved(
     sentry_init,
@@ -248,6 +254,8 @@ def test_long_sql_query_preserved(
     assert name.startswith("SELECT 0 UNION SELECT 1")
     assert name.endswith("SELECT 98 UNION SELECT 99")
 
+    engine.dispose()
+
 
 def test_engine_name_not_string(
     sentry_init,
@@ -263,6 +271,8 @@ def test_engine_name_not_string(
 
     with engine.connect() as con:
         con.execute(text("SELECT 0"))
+
+    engine.dispose()
 
 
 def test_query_source_disabled(
@@ -316,6 +326,8 @@ def test_query_source_disabled(
             break
     else:
         raise AssertionError("No db span found")
+
+    engine.dispose()
 
 
 @pytest.mark.parametrize("enable_db_query_source", [None, True])
@@ -373,6 +385,8 @@ def test_query_source_enabled(
             break
     else:
         raise AssertionError("No db span found")
+
+    engine.dispose()
 
 
 def test_query_source(
@@ -439,6 +453,8 @@ def test_query_source(
     else:
         raise AssertionError("No db span found")
 
+    engine.dispose()
+
 
 def test_query_source_through_async_bridge(sentry_init, capture_items):
     sentry_init(
@@ -467,6 +483,8 @@ def test_query_source_through_async_bridge(sentry_init, capture_items):
         if item.payload["name"] == "SELECT 1"
     ]
     assert sources == ["query_from_coroutine"]
+
+    engine.dispose()
 
 
 def test_query_source_with_module_in_search_path(
@@ -545,6 +563,8 @@ def test_query_source_with_module_in_search_path(
     else:
         raise AssertionError("No db span found")
 
+    engine.dispose()
+
 
 def test_no_query_source_if_duration_too_short(
     sentry_init,
@@ -612,6 +632,8 @@ def test_no_query_source_if_duration_too_short(
             break
     else:
         raise AssertionError("No db span found")
+
+    engine.dispose()
 
 
 def test_query_source_if_duration_over_threshold(
@@ -700,6 +722,8 @@ def test_query_source_if_duration_over_threshold(
     else:
         raise AssertionError("No db span found")
 
+    engine.dispose()
+
 
 def test_span_origin(
     sentry_init,
@@ -723,6 +747,8 @@ def test_span_origin(
 
     assert spans[0]["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.db.sqlalchemy"
     assert spans[1]["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "manual"
+
+    engine.dispose()
 
 
 def test_ignore_spans_db_attributes(sentry_init, capture_items, tmp_path):
@@ -753,3 +779,6 @@ def test_ignore_spans_db_attributes(sentry_init, capture_items, tmp_path):
     assert len(db_spans) == 1
     assert db_spans[0]["name"] == "SELECT 1"
     assert db_spans[0]["attributes"]["db.namespace"] == db_path
+
+    ignored_engine.dispose()
+    kept_engine.dispose()
