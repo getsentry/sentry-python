@@ -851,7 +851,11 @@ def _sentry_patched_create_sync(f: "Any", *args: "Any", **kwargs: "Any") -> "Any
             ) = _get_token_usage(result)
 
             content_blocks = []
-            for content_block in result.content:
+            # A reply that stops at max_tokens with nothing to show carries
+            # "content": null, which the client parses as None. Iterating it
+            # would raise inside capture_internal_exceptions and lose the
+            # span, so treat a null content list as no content blocks.
+            for content_block in result.content or ():
                 if hasattr(content_block, "to_dict"):
                     content_blocks.append(content_block.to_dict())
                 elif hasattr(content_block, "model_dump"):
@@ -952,7 +956,11 @@ async def _sentry_patched_create_async(
             ) = _get_token_usage(result)
 
             content_blocks = []
-            for content_block in result.content:
+            # A reply that stops at max_tokens with nothing to show carries
+            # "content": null, which the client parses as None. Iterating it
+            # would raise inside capture_internal_exceptions and lose the
+            # span, so treat a null content list as no content blocks.
+            for content_block in result.content or ():
                 if hasattr(content_block, "to_dict"):
                     content_blocks.append(content_block.to_dict())
                 elif hasattr(content_block, "model_dump"):

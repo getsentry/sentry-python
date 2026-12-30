@@ -414,6 +414,40 @@ def test_nonstreaming_create_message(
     assert span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_FINISH_REASONS] == ["end_turn"]
 
 
+def test_nonstreaming_create_message_with_null_content(
+    sentry_init,
+    capture_items,
+):
+    """A reply with "content": null still produces the gen_ai.chat span."""
+    sentry_init(
+        integrations=[AnthropicIntegration()],
+        disabled_integrations=[StdlibIntegration],
+        traces_sample_rate=1.0,
+    )
+
+    client = Anthropic(api_key="z")
+    client.messages._post = mock.Mock(
+        return_value=EXAMPLE_MESSAGE.model_copy(update={"content": None})
+    )
+
+    items = capture_items("span")
+
+    response = client.messages.create(
+        max_tokens=9, messages=[{"role": "user", "content": "go"}], model="model"
+    )
+
+    assert response.content is None
+
+    sentry_sdk.flush()
+    spans = [item.payload for item in items]
+    assert len(spans) == 1
+
+    (span,) = spans
+    assert span["attributes"][ATTRIBUTE.SENTRY_OP] == OP.GEN_AI_CHAT
+    assert span["attributes"][ATTRIBUTE.GEN_AI_PROVIDER_NAME] == "anthropic"
+    assert span["attributes"][ATTRIBUTE.GEN_AI_RESPONSE_FINISH_REASONS] == ["end_turn"]
+
+
 def test_nonstreaming_create_message_no_sensitive_data(
     sentry_init,
     capture_items,
