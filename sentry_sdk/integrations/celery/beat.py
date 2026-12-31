@@ -183,7 +183,7 @@ def _wrap_beat_scheduler(
     Celery Beat will call apply_async to put the task in the queue.
     """
     # Patch only once
-    # Can't use __name__ here, because some of our tests mock original_apply_entry
+    # Can't use __name__ here, because some of our tests mock original_function
     already_patched = "sentry_patched_scheduler" in str(original_function)
     if already_patched:
         return original_function
