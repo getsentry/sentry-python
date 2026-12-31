@@ -1971,11 +1971,15 @@ def format_attribute(val: "Any") -> "AttributeValue":
         return []
     elif isinstance(val, list):
         ty = type(val[0])
-        if ty in (str, int, float, bool) and all(type(v) is ty for v in val):
+        if ty in (str, int, bool) and all(type(v) is ty for v in val):
+            return copy.deepcopy(val)
+        if ty is float and all(type(v) is float and math.isfinite(v) for v in val):
             return copy.deepcopy(val)
     elif isinstance(val, tuple):
         ty = type(val[0])
-        if ty in (str, int, float, bool) and all(type(v) is ty for v in val):
+        if ty in (str, int, bool) and all(type(v) is ty for v in val):
+            return list(val)
+        if ty is float and all(type(v) is float and math.isfinite(v) for v in val):
             return list(val)
 
     return safe_repr(val)
@@ -2009,7 +2013,9 @@ def serialize_attribute(val: "AttributeValue") -> "SerializedAttributeValue":
     if isinstance(val, int):
         return {"value": val, "type": "integer"}
     if isinstance(val, float):
-        return {"value": val, "type": "double"}
+        if math.isfinite(val):
+            return {"value": val, "type": "double"}
+        return {"value": str(val), "type": "string"}
     if isinstance(val, str):
         return {"value": replace_lone_surrogates(val), "type": "string"}
 
@@ -2024,7 +2030,9 @@ def serialize_attribute(val: "AttributeValue") -> "SerializedAttributeValue":
                 "value": [replace_lone_surrogates(str(v)) for v in val],
                 "type": "array",
             }
-        if ty in (int, bool, float) and all(type(v) is ty for v in val):
+        if ty in (int, bool) and all(type(v) is ty for v in val):
+            return {"value": val, "type": "array"}
+        if ty is float and all(type(v) is float and math.isfinite(v) for v in val):
             return {"value": val, "type": "array"}
 
     # Coerce to string if we don't know what to do with the value. This should
