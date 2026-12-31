@@ -7,6 +7,7 @@ import pytest
 from celery import VERSION, Celery
 from celery.bin import worker
 from celery.exceptions import Ignore, Reject, Retry
+from celery.signals import before_task_publish
 from sentry_conventions.attributes import ATTRIBUTE
 
 import sentry_sdk
@@ -619,6 +620,49 @@ def test_sentry_propagate_traces_override(init_celery):
             headers={"sentry-propagate-traces": False},
         ).get()
         assert parent_trace_id != task_trace_id
+
+
+@pytest.mark.parametrize("propagate_traces", [True, False])
+def test_sentry_propagate_traces_override_when_published(init_celery, propagate_traces):
+    """
+    `apply_async` publishes through `Celery.send_task`, which eager tasks skip.
+    Both are patched, and both must respect the `sentry-propagate-traces` header.
+    """
+    celery = init_celery(propagate_traces=not propagate_traces, traces_sample_rate=1.0)
+    celery.conf.task_always_eager = False
+    celery.conf.broker_url = "memory://"
+
+    @celery.task(name="dummy_task")
+    def dummy_task(): ...
+
+    published = []
+
+    def on_publish(headers, **kwargs):
+        published.append(headers)
+
+    user_headers = {"sentry-propagate-traces": propagate_traces, "custom": "value"}
+
+    before_task_publish.connect(on_publish)
+    try:
+        with sentry_sdk.start_span(name="parent") as span:
+            dummy_task.apply_async(headers=user_headers)
+    finally:
+        before_task_publish.disconnect(on_publish)
+
+    (headers,) = published
+    assert headers["custom"] == "value"
+    assert "sentry-propagate-traces" not in headers
+    if propagate_traces:
+        assert headers["sentry-trace"].startswith(span.trace_id)
+    else:
+        assert "sentry-trace" not in headers
+        assert "baggage" not in headers
+
+    # The caller may reuse the same headers for another task.
+    assert user_headers == {
+        "sentry-propagate-traces": propagate_traces,
+        "custom": "value",
+    }
 
 
 def test_apply_async_manually_span(sentry_init):
