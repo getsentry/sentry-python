@@ -1945,6 +1945,10 @@ class ClientConstructor:
 
             Can also be used for filtering service spans, by returning `0` for those that are unwanted.
 
+            To follow the decision of an incoming trace, return `sampling_context["parent_sample_rate"]` if it is
+            not `None`. This keeps the sample rate that Sentry uses to extrapolate counts correct, which returning
+            `sampling_context["parent_sampled"]` does not.
+
             Either this or `traces_sample_rate` must be defined to enable tracing.
 
         :param trace_propagation_targets: An optional property that controls which downstream services receive tracing

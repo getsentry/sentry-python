@@ -1166,6 +1166,7 @@ def _make_sampling_decision(
                 "data": attributes,
             },
             "parent_sampled": propagation_context.parent_sampled,
+            "parent_sample_rate": propagation_context._sample_rate(),
         }
 
         if propagation_context.custom_sampling_context:
