@@ -251,12 +251,17 @@ def _wrap_task_run(f: "F") -> "F":
         if integration is None:
             return f(*args, **kwargs)
 
-        kwarg_headers = kwargs.get("headers") or {}
+        # Copied so that the header isn't removed from the user's dict.
+        kwarg_headers = dict(kwargs.get("headers") or {})
         propagate_traces = kwarg_headers.pop(
             "sentry-propagate-traces", integration.propagate_traces
         )
 
         if not propagate_traces:
+            # Task.apply_async calls Celery.send_task, which is wrapped as well.
+            # Leave the header in place there, so that send_task sees it too.
+            if kwargs.get("headers") and not isinstance(args[0], Task):
+                kwargs["headers"] = kwarg_headers
             return f(*args, **kwargs)
 
         if isinstance(args[0], Task):
