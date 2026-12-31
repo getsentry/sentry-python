@@ -18,7 +18,7 @@ from sentry_sdk.integrations.asyncio import (
 )
 
 try:
-    from contextvars import Context, ContextVar
+    from contextvars import Context, ContextVar, copy_context
 except ImportError:
     pass  # All tests will be skipped with incompatible versions
 
@@ -399,6 +399,94 @@ async def test_span_origin(
     spans = [item.payload for item in items]
     assert len(spans) == 1
     assert spans[0]["attributes"][ATTRIBUTE.SENTRY_ORIGIN] == "auto.function.asyncio"
+
+
+@minimum_python_38
+@pytest.mark.asyncio(loop_scope="module")
+async def test_task_span_parent_is_span_current_at_create_task(
+    sentry_init,
+    capture_items,
+):
+    sentry_init(
+        traces_sample_rate=1.0,
+        integrations=[AsyncioIntegration()],
+    )
+
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name="request"):
+        task = asyncio.create_task(foo())
+
+        # The task first runs inside another span.
+        with sentry_sdk.start_span(name="db.query"):
+            await task
+
+    sentry_sdk.flush()
+
+    spans = {item.payload["name"]: item.payload for item in items}
+    assert spans["foo"]["parent_span_id"] == spans["request"]["span_id"]
+
+
+@minimum_python_38
+@pytest.mark.asyncio(loop_scope="module")
+async def test_task_span_parent_ended_before_task_runs(
+    sentry_init,
+    capture_items,
+):
+    sentry_init(
+        traces_sample_rate=1.0,
+        integrations=[AsyncioIntegration()],
+    )
+
+    items = capture_items("span")
+
+    with sentry_sdk.start_span(name="request"):
+        task = asyncio.create_task(foo())
+
+    # The task first runs after its parent has ended.
+    await task
+
+    sentry_sdk.flush()
+
+    spans = {item.payload["name"]: item.payload for item in items}
+    assert set(spans) == {"request", "foo"}
+    assert spans["foo"]["parent_span_id"] == spans["request"]["span_id"]
+    assert spans["foo"]["trace_id"] == spans["request"]["trace_id"]
+
+
+@minimum_python_311
+@pytest.mark.parametrize("context_entered", [False, True])
+@pytest.mark.asyncio(loop_scope="module")
+async def test_task_scope_forked_from_context_at_create_task(
+    sentry_init,
+    capture_events,
+    context_entered,
+):
+    sentry_init(
+        integrations=[AsyncioIntegration()],
+    )
+
+    events = capture_events()
+
+    async def capture():
+        sentry_sdk.capture_message("task")
+
+    with sentry_sdk.new_scope() as context_scope:
+        context_scope.set_tag("source", "context")
+        ctx = copy_context()
+
+    sentry_sdk.get_current_scope().set_tag("source", "caller")
+
+    if context_entered:
+        task = ctx.run(asyncio.create_task, capture(), context=ctx)
+    else:
+        task = asyncio.create_task(capture(), context=ctx)
+
+    context_scope.set_tag("source", "changed")
+    await task
+
+    (event,) = events
+    assert event["tags"] == {"source": "context"}
 
 
 @minimum_python_38
