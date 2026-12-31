@@ -162,6 +162,66 @@ def test_prefers_traces_sampler_to_traces_sample_rate(
     assert span.sampled is traces_sampler_return_value
 
 
+@pytest.mark.parametrize(
+    "parent_sampled,baggage_sample_rate,expected",
+    [
+        (1, "0.1", 0.1),
+        (0, "0.1", 0.1),
+        (1, None, None),
+        (1, "not a number", None),
+    ],
+)
+def test_traces_sampler_can_inherit_parent_sample_rate(
+    sentry_init, capture_envelopes, parent_sampled, baggage_sample_rate, expected
+):
+    sampling_contexts = []
+
+    def traces_sampler(sampling_context):
+        sampling_contexts.append(sampling_context)
+        if sampling_context["parent_sample_rate"] is not None:
+            return sampling_context["parent_sample_rate"]
+        return 1.0
+
+    sentry_init(traces_sampler=traces_sampler)
+    envelopes = capture_envelopes()
+
+    baggage = "sentry-trace_id=771a43a4192642f0b136d5159a501700"
+    if baggage_sample_rate is not None:
+        baggage += f",sentry-sample_rate={baggage_sample_rate}"
+
+    sentry_sdk.continue_trace(
+        {
+            "sentry-trace": f"771a43a4192642f0b136d5159a501700-1234567890abcdef-{parent_sampled}",
+            "baggage": baggage,
+        }
+    )
+    with sentry_sdk.start_span(name="child") as span:
+        pass
+
+    sentry_sdk.flush()
+
+    (sampling_context,) = sampling_contexts
+    assert sampling_context["parent_sample_rate"] == expected
+
+    # Returning the parent's rate reproduces the parent's decision.
+    assert span.sampled is (parent_sampled == 1)
+    assert len(envelopes) == parent_sampled
+
+    if span.sampled and expected is not None:
+        assert envelopes[0].headers["trace"]["sample_rate"] == str(expected)
+
+
+def test_traces_sampler_parent_sample_rate_without_parent(sentry_init):
+    traces_sampler = mock.Mock(return_value=1.0)
+    sentry_init(traces_sampler=traces_sampler)
+
+    with sentry_sdk.start_span(name="segment"):
+        pass
+
+    (sampling_context,) = traces_sampler.call_args[0]
+    assert sampling_context["parent_sample_rate"] is None
+
+
 @pytest.mark.parametrize("parent_sampling_decision", ["1", "0"])
 def test_ignores_inherited_sample_decision_when_traces_sampler_defined(
     sentry_init, parent_sampling_decision
