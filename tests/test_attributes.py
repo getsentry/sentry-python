@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from sentry_conventions.attributes import ATTRIBUTE
 
@@ -279,3 +281,88 @@ def test_lone_surrogates_in_attributes_replaced(sentry_init, capture_items):
         assert attributes["file.name"] == "report-\ufffd.csv"
         assert attributes["file.names"] == ["report-\ufffd.csv", "ok-\U0001f600.csv"]
         assert attributes["valid"] == "Grüße \U0001f600"
+
+
+def _reject_nonstandard_number(token):
+    raise ValueError(f"Not a JSON number: {token}")
+
+
+@pytest.mark.parametrize(
+    "bad_value, expected",
+    [
+        ([1.25, float("nan")], "[1.25, nan]"),
+        ([float("nan")], "[nan]"),
+        ((1.25, float("inf")), "(1.25, inf)"),
+        ([float("-inf"), 0.0], "[-inf, 0.0]"),
+        ((float("nan"), float("inf")), "(nan, inf)"),
+    ],
+)
+def test_non_finite_float_array_attributes(
+    sentry_init, capture_envelopes, bad_value, expected
+):
+    sentry_init(traces_sample_rate=1.0)
+    envelopes = capture_envelopes()
+
+    sentry_sdk.logger.info("healthy sibling", attributes={"finite": (1.25, -0.0)})
+    sentry_sdk.logger.info("non-finite array", attributes={"samples": bad_value})
+    sentry_sdk.metrics.count("metric", 1, attributes={"samples": bad_value})
+    with sentry_sdk.traces.start_span(name="span", attributes={"samples": bad_value}):
+        pass
+
+    sentry_sdk.flush()
+
+    by_type = {}
+    for envelope in envelopes:
+        for item in envelope.items:
+            if item.type in ("log", "trace_metric", "span"):
+                parsed = json.loads(
+                    item.get_bytes(), parse_constant=_reject_nonstandard_number
+                )
+                by_type.setdefault(item.type, []).extend(parsed["items"])
+
+    assert len(by_type["log"]) == 2
+    assert by_type["log"][0]["body"] == "healthy sibling"
+    assert by_type["log"][0]["attributes"]["finite"] == {
+        "value": [1.25, -0.0],
+        "type": "array",
+    }
+    assert by_type["log"][1]["attributes"]["samples"] == {
+        "value": expected,
+        "type": "string",
+    }
+    assert by_type["trace_metric"][0]["attributes"]["samples"] == {
+        "value": expected,
+        "type": "string",
+    }
+    assert by_type["span"][0]["attributes"]["samples"] == {
+        "value": expected,
+        "type": "string",
+    }
+
+
+def test_non_finite_floats_injected_in_before_send_log(sentry_init, capture_envelopes):
+    def before_send_log(log, _):
+        log["attributes"]["scalar_nan"] = float("nan")
+        log["attributes"]["scalar_inf"] = float("-inf")
+        log["attributes"]["array_nan"] = [1.25, float("nan")]
+        log["attributes"]["array_finite"] = [1.25, -0.0]
+        return log
+
+    sentry_init(before_send_log=before_send_log)
+    envelopes = capture_envelopes()
+
+    sentry_sdk.logger.info("before_send mutation")
+    sentry_sdk.flush()
+
+    log_items = [
+        item for envelope in envelopes for item in envelope.items if item.type == "log"
+    ]
+    assert len(log_items) == 1
+    parsed = json.loads(
+        log_items[0].get_bytes(), parse_constant=_reject_nonstandard_number
+    )
+    attrs = parsed["items"][0]["attributes"]
+    assert attrs["scalar_nan"] == {"value": "nan", "type": "string"}
+    assert attrs["scalar_inf"] == {"value": "-inf", "type": "string"}
+    assert attrs["array_nan"] == {"value": "[1.25, nan]", "type": "string"}
+    assert attrs["array_finite"] == {"value": [1.25, -0.0], "type": "array"}
