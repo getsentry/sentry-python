@@ -964,11 +964,18 @@ def create_span_decorator(
         async def async_wrapper(*args: "Any", **kwargs: "Any") -> "Any":
             span_name = name or qualname_from_function(f) or ""
 
-            with sentry_sdk.start_span(
-                name=span_name, attributes=new_attributes, active=active
-            ):
-                result = await f(*args, **kwargs)
-                return result
+            # Root segments write scope state; fork so it doesn't outlive the call.
+            scope = (
+                sentry_sdk.isolation_scope()
+                if sentry_sdk.get_current_span() is None
+                else contextlib.nullcontext()
+            )
+            with scope:
+                with sentry_sdk.start_span(
+                    name=span_name, attributes=new_attributes, active=active
+                ):
+                    result = await f(*args, **kwargs)
+                    return result
 
         try:
             async_wrapper.__signature__ = inspect.signature(f)  # type: ignore[attr-defined]
@@ -979,10 +986,17 @@ def create_span_decorator(
         def sync_wrapper(*args: "Any", **kwargs: "Any") -> "Any":
             span_name = name or qualname_from_function(f) or ""
 
-            with sentry_sdk.start_span(
-                name=span_name, attributes=new_attributes, active=active
-            ):
-                return f(*args, **kwargs)
+            # Root segments write scope state; fork so it doesn't outlive the call.
+            scope = (
+                sentry_sdk.isolation_scope()
+                if sentry_sdk.get_current_span() is None
+                else contextlib.nullcontext()
+            )
+            with scope:
+                with sentry_sdk.start_span(
+                    name=span_name, attributes=new_attributes, active=active
+                ):
+                    return f(*args, **kwargs)
 
         try:
             sync_wrapper.__signature__ = inspect.signature(f)  # type: ignore[attr-defined]
