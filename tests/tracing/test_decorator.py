@@ -209,6 +209,30 @@ def test_trace_decorator_child(sentry_init, capture_items):
     assert "parent_span_id" not in segment_span
 
 
+@pytest.mark.parametrize("traces_sample_rate", [1.0, None])
+def test_trace_decorator_does_not_leak_transaction(
+    sentry_init, capture_items, traces_sample_rate
+):
+    sentry_init(traces_sample_rate=traces_sample_rate)
+    items = capture_items("event")
+
+    @sentry_sdk.trace
+    def traced_function():
+        sentry_sdk.capture_message("inside")
+
+    traced_function()
+    sentry_sdk.capture_message("outside")
+    sentry_sdk.flush()
+
+    inside, outside = [item.payload for item in items]
+    assert (
+        inside["transaction"]
+        == "test_decorator.test_trace_decorator_does_not_leak_transaction.<locals>.traced_function"
+    )
+    assert outside.get("transaction") is None
+    assert not outside.get("transaction_info")
+
+
 @pytest.mark.asyncio
 async def test_trace_decorator_async_child(sentry_init, capture_items):
     """Spans created with @trace show up as children if a span is active."""
@@ -239,6 +263,30 @@ async def test_trace_decorator_async_child(sentry_init, capture_items):
     assert child_span["parent_span_id"] == segment.span_id
     assert segment_span["name"] == "segment"
     assert "parent_span_id" not in segment_span
+
+
+@pytest.mark.asyncio
+async def test_trace_decorator_async_does_not_leak_transaction(
+    sentry_init, capture_items
+):
+    sentry_init(traces_sample_rate=1.0)
+    items = capture_items("event")
+
+    @sentry_sdk.trace
+    async def traced_function():
+        sentry_sdk.capture_message("inside")
+
+    await traced_function()
+    sentry_sdk.capture_message("outside")
+    sentry_sdk.flush()
+
+    inside, outside = [item.payload for item in items]
+    assert (
+        inside["transaction"]
+        == "test_decorator.test_trace_decorator_async_does_not_leak_transaction.<locals>.traced_function"
+    )
+    assert outside.get("transaction") is None
+    assert not outside.get("transaction_info")
 
 
 def test_functions_to_trace_signature_unchanged_sync(sentry_init):
