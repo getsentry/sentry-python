@@ -1,5 +1,6 @@
 from typing import TYPE_CHECKING, Any
 
+import pytest
 import torch
 from torch.distributed.launcher.api import LaunchConfig, elastic_launch
 
@@ -7,6 +8,8 @@ import sentry_sdk
 from sentry_sdk.integrations.pytorch import PyTorchIntegration
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from sentry_sdk._types import Event
 
 
@@ -22,6 +25,7 @@ def worker() -> "dict[str, Any]":
         sentry_sdk.capture_exception()
 
     (event,) = events
+    assert "fingerprint" not in event
     return dict(event["contexts"])
 
 
@@ -54,3 +58,82 @@ def test_torchrun_context() -> None:
         "world_size": "2",
         "restart_count": "0",
     }
+
+
+@pytest.mark.parametrize(
+    "prefix", ["CUDA error", "CUDA driver error", "Triton Error [CUDA]"]
+)
+def test_cuda_runtime_error(
+    sentry_init: "Callable[..., None]",
+    capture_events: "Callable[[], list[Event]]",
+    prefix: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("RANK", "3")
+    sentry_init(integrations=[PyTorchIntegration()])
+    events = capture_events()
+
+    sentry_sdk.capture_exception(
+        RuntimeError(
+            f"{prefix}: an illegal memory access was encountered\n"
+            "CUDA kernel errors might be asynchronously reported at some other API call."
+        )
+    )
+
+    (event,) = events
+    assert event["level"] == "fatal"
+    pytorch_context = event["contexts"]["pytorch"]
+    assert pytorch_context["rank"] == "3"
+    assert pytorch_context["cuda_error_code"] == "700"
+    assert pytorch_context["cuda_error"] == "cudaErrorIllegalAddress"
+    assert event["fingerprint"] == ["cuda", "700"]
+
+
+@pytest.mark.skipif(
+    not hasattr(torch, "AcceleratorError"), reason="Requires torch 2.8+"
+)
+@pytest.mark.parametrize(
+    "message, code",
+    [
+        ("assertion failed in kernel", 710),
+        ("device-side assert triggered\nDetails", None),
+    ],
+)
+def test_wrapped_accelerator_error(
+    sentry_init: "Callable[..., None]",
+    capture_events: "Callable[[], list[Event]]",
+    message: str,
+    code: "int | None",
+) -> None:
+    sentry_init(integrations=[PyTorchIntegration()])
+    events = capture_events()
+
+    exc = torch.AcceleratorError(message)
+    if code is not None:
+        exc.error_code = code  # type: ignore[attr-defined]
+    try:
+        raise ValueError("Training step failed") from exc
+    except ValueError:
+        sentry_sdk.capture_exception()
+
+    (event,) = events
+    assert event["level"] == "fatal"
+    assert event["contexts"]["pytorch"]["cuda_error_code"] == "710"
+    assert event["contexts"]["pytorch"]["cuda_error"] == "cudaErrorAssert"
+    assert event["fingerprint"] == ["cuda", "710"]
+
+
+def test_unknown_cuda_error(
+    sentry_init: "Callable[..., None]",
+    capture_events: "Callable[[], list[Event]]",
+) -> None:
+    sentry_init(integrations=[PyTorchIntegration()])
+    events = capture_events()
+
+    sentry_sdk.capture_exception(RuntimeError("CUDA error: out of memory"))
+
+    (event,) = events
+    assert event["level"] == "error"
+    assert event["contexts"]["pytorch"]["cuda_error_code"] == "unknown"
+    assert "cuda_error" not in event["contexts"]["pytorch"]
+    assert event["fingerprint"] == ["cuda", "out of memory"]
