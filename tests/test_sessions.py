@@ -1,3 +1,4 @@
+import sys
 from unittest import mock
 
 import sentry_sdk
@@ -40,6 +41,32 @@ def test_basic(sentry_init, capture_envelopes):
     assert sess_event["did"] == "42"
     assert sess_event["init"]
     assert sess_event["status"] == "exited"
+    assert sess_event["errors"] == 1
+
+
+def test_unhandled_duplicate_marks_session_crashed(sentry_init, capture_envelopes):
+    sentry_init(release="fun-release")
+    envelopes = capture_envelopes()
+
+    sentry_sdk.get_isolation_scope().start_session()
+
+    try:
+        raise ValueError("all is wrong")
+    except ValueError:
+        # Capture the exception as handled first, then let it crash the app.
+        # The second, unhandled capture is deduplicated.
+        sentry_sdk.capture_exception()
+        sys.excepthook(*sys.exc_info())
+
+    sentry_sdk.get_isolation_scope().end_session()
+    sentry_sdk.flush()
+
+    (event_envelope, session_envelope) = envelopes
+    event = event_envelope.get_event()
+    assert event["exception"]["values"][0]["mechanism"]["handled"] is True
+
+    sess_event = session_envelope.items[0].payload.json
+    assert sess_event["status"] == "crashed"
     assert sess_event["errors"] == 1
 
 

@@ -32,6 +32,19 @@ class DedupeIntegration(Integration):
             exc = exc_info[1]
 
             if getattr(exc, "_handled_by_sentry", False):
+                # The exception might have been captured as handled first, e.g.
+                # logged and then re-raised. We don't want to report it twice,
+                # but the session should still reflect that it crashed.
+                with capture_internal_exceptions():
+                    session = sentry_sdk.get_isolation_scope()._session
+                    if session is not None:
+                        exceptions = (event.get("exception") or {}).get("values") or ()
+                        for error in exceptions:
+                            mechanism = error.get("mechanism") or {}
+                            if mechanism.get("handled") is False:
+                                session.update(status="crashed")
+                                break
+
                 logger.info("DedupeIntegration dropped duplicated error event %s", exc)
                 return None
             else:
